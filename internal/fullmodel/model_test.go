@@ -55,6 +55,68 @@ func TestWorkflowValidation(t *testing.T) {
 	}
 }
 
+func TestCompleteTransactionAllIncomingPaths(t *testing.T) {
+	for _, action := range []string{"read", "write", "enqueue"} {
+		t.Run(action, func(t *testing.T) {
+			work := row{"id": "step:work", "kind": action, "transaction": "order"}
+			edge := row{"from": "step:open", "to": "step:work"}
+			workflow := row{"complete": true, "steps": []any{
+				row{"id": "step:open", "kind": "begin", "transaction": "order"},
+				work, row{"id": "step:save", "kind": "commit", "transaction": "order"},
+			}, "edges": []any{edge, row{"from": "step:work", "to": "step:save"}}}
+			if err := validateWorkflow(workflow); err != nil {
+				t.Fatal(err)
+			}
+			for _, on := range []string{"failure", "timeout"} {
+				edge["on"] = on
+				if err := validateWorkflow(workflow); err == nil || !strings.Contains(err.Error(), "requires active") {
+					t.Fatalf("transaction opened on %s: %v", on, err)
+				}
+			}
+			delete(edge, "on")
+			workflow["steps"] = append(workflow["steps"].([]any), row{"id": "step:skip", "kind": "start"})
+			workflow["edges"] = append(workflow["edges"].([]any), row{"from": "step:skip", "to": "step:work"})
+			if err := validateWorkflow(workflow); err == nil || !strings.Contains(err.Error(), "requires active") {
+				t.Fatalf("accepted a path bypassing begin: %v", err)
+			}
+			incomplete := row{"complete": false, "evidence": "inferred", "steps": []any{work}}
+			if err := validateWorkflow(incomplete); err != nil {
+				t.Fatalf("partial evidence must remain usable: %v", err)
+			}
+			incomplete["complete"] = true
+			if err := validateWorkflow(incomplete); err == nil || !strings.Contains(err.Error(), "inferred") {
+				t.Fatalf("accepted complete inferred workflow: %v", err)
+			}
+		})
+	}
+}
+
+func TestDurationEvidence(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "tests", "model", "go.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model row
+	if err := json.Unmarshal(data, &model); err != nil {
+		t.Fatal(err)
+	}
+	duration := rows(model, "telemetry")[0]
+	duration["unit"] = "ms"
+	if err := Validate(model); err == nil {
+		t.Fatal("accepted milliseconds for the standard histogram")
+	}
+	duration["unit"] = "s"
+	duration["operationIds"] = []any{}
+	if err := Validate(model); err == nil {
+		t.Fatal("allowed a standard histogram to omit a registered operation")
+	}
+	delete(duration, "operationIds")
+	projectRuntimeTelemetry(model)
+	if err := Validate(model); err != nil || len(rows(model, "telemetry")) != 1 {
+		t.Fatalf("a matching declaration should yield one instrument: %v", err)
+	}
+}
+
 func TestBuildAndAuthoredModel(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "internal", "shipping")

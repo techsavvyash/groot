@@ -79,6 +79,13 @@ def exercise(cli, work, language):
     op = next(x for x in doc["operations"] if x["id"] == "operation:shipping/quote")
     assert op["timeoutMs"] == 800 and op["permissions"] == ["shipping.read"]
     assert doc["workflows"][0]["evidence"] == "declared"
+    step = doc["workflows"][0]["steps"][0]
+    assert step["source"]["file"] == model.relative_to(app).as_posix()
+    assert "step:quote/start" in MODEL.splitlines()[step["source"]["line"] - 1]
+    duration, = doc["telemetry"]
+    assert duration == {"id": "telemetry:duration", "kind": "histogram", "name": "groot.operation.duration",
+                        "evidence": "generated", "unit": "s", "operationIds": [op["id"]],
+                        "attributes": ["transport", "operation.id", "outcome", "error.code", "error.type"]}
     assert any(t["id"] == "type:shipping/Weight" for t in doc["types"])
     assert json.loads(invoke("inspect", "--json")) == v1
     for invalid in (
@@ -86,6 +93,10 @@ def exercise(cli, work, language):
         MODEL.replace("module:shipping", "module:other"),
         MODEL.replace("to: step:quote/end", "to: step:quote/missing"),
         MODEL.replace("timeoutMs: 800", "kind: command\n    source: {file: fake.go, line: 1}"),
+        MODEL.replace("kind: authorize", "kind: write, transaction: order"),
+        MODEL.replace("kind: authorize", "kind: write, targetId: 'module:shipping'"),
+        MODEL.replace("kind: authorize", "kind: authorize, source: {file: fake.go, line: 7}"),
+        MODEL + "telemetry:\n  - {id: 'telemetry:custom', name: groot.operation.duration, kind: histogram, unit: ms, attributes: [user_id]}\n",
         MODEL + "providers: []\n",
     ):
         model.write_text(invalid)

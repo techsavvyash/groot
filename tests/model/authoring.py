@@ -29,12 +29,16 @@ def module_schema():
         definition = IR["properties"][section]["items"]["$ref"]
         ref = "application.schema.json" + definition
         item = {"allOf": [{"$ref": ref}, {"$ref": "#/$defs/declaration"}]}
+        owned = {"items": {"not": {"required": ["source"]}}}
+        if section == "types":
+            item["allOf"].append({"properties": {"fields": owned}})
         if section in ("operations", "workflows"):
             native = IR["$defs"][definition.split("/")[-1]]
             required = ["id"] if section == "operations" else [key for key in native["required"] if key != "evidence"]
             properties = {key: {"$ref": ref + "/properties/" + key}
                           for key in native["properties"] if key not in ("source", "evidence")}
             if section == "workflows":
+                properties["steps"] = {"allOf": [properties["steps"], owned]}
                 properties["evidence"] = {"const": "declared"}
             item = {"type": "object", "additionalProperties": False,
                     "required": required, "properties": properties}
@@ -54,6 +58,10 @@ def main():
     model = {k: sample[k] for k in schema["properties"] if k != "version"}
     model["version"] = 2
     module.validate(model)
+    for section, child in (("workflows", "steps"), ("types", "fields")):
+        parent = next(r for r in model[section] if r.get(child))
+        nested = {**parent[child][0], "source": {"file": "fake.go", "line": 7}}
+        assert not module.is_valid({"version": 2, section: [{**parent, child: [nested]}]})
     op = {"id": "operation:shipping/quote", "timeoutMs": 800}
     module.validate({"version": 2, "operations": [op]})
     for bad in [{"version": 1}, {"version": 2, "routes": []}, {"version": 2, "providers": []},

@@ -277,12 +277,14 @@ func runWorkspace(args []string, options map[string]bool) error {
 
 func runModelDiff(args []string) error {
 	base, failOn := "", ""
-	asJSON := false
+	asJSON, workspace := false, false
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		switch {
 		case arg == "--json":
 			asJSON = true
+		case arg == "--workspace":
+			workspace = true
 		case arg == "--base" || arg == "--fail-on":
 			index++
 			if index >= len(args) || strings.HasPrefix(args[index], "--") {
@@ -304,15 +306,32 @@ func runModelDiff(args []string) error {
 	if base == "" || failOn != "" && failOn != "breaking" {
 		return errors.New(usage)
 	}
-	previous, err := readBaseline(base)
-	if err != nil {
-		return err
+	var result modelquery.Diff
+	if workspace {
+		data, err := readBaselineBytes(base, []string{"groot.workspace.json", ".groot/workspace.json"})
+		if err != nil {
+			return err
+		}
+		previous, err := decodeWorkspaceBaseline(data)
+		if err != nil {
+			return err
+		}
+		current, err := modelquery.ReadWorkspace(".", fullModel)
+		if err != nil {
+			return err
+		}
+		result = modelquery.CompareWorkspaces(previous, current)
+	} else {
+		previous, err := readBaseline(base)
+		if err != nil {
+			return err
+		}
+		current, err := fullModel(".")
+		if err != nil {
+			return err
+		}
+		result = modelquery.Compare(previous, current)
 	}
-	current, err := fullModel(".")
-	if err != nil {
-		return err
-	}
-	result := modelquery.Compare(previous, current)
 	if asJSON {
 		if err := writeConfigJSON(result); err != nil {
 			return err
@@ -336,6 +355,14 @@ func runModelDiff(args []string) error {
 }
 
 func readBaseline(source string) (map[string]any, error) {
+	data, err := readBaselineBytes(source, []string{"groot.ir.json", ".groot/ir.json", "dist/groot/ir.json"})
+	if err != nil {
+		return nil, err
+	}
+	return decodeBaseline(data)
+}
+
+func readBaselineBytes(source string, files []string) ([]byte, error) {
 	base := filepath.Base(source)
 	if base != "." && base != ".." {
 		root, err := os.OpenRoot(filepath.Dir(source))
@@ -346,7 +373,7 @@ func readBaseline(source string) (map[string]any, error) {
 				return nil, readErr
 			}
 			if file.Exists() {
-				return decodeBaseline(file.Data)
+				return file.Data, nil
 			}
 		} else if !os.IsNotExist(err) {
 			return nil, err
@@ -361,7 +388,6 @@ func readBaseline(source string) (map[string]any, error) {
 		return nil, errors.New("baseline must be an IR file or Git reference")
 	}
 	commit := strings.TrimSpace(string(revision))
-	files := []string{"groot.ir.json", ".groot/ir.json", "dist/groot/ir.json"}
 	if explicit {
 		if !filepath.IsLocal(file) || file != path.Clean(file) || file == "." || strings.Contains(file, "\\") {
 			return nil, errors.New("invalid Git baseline snapshot path")
@@ -371,7 +397,7 @@ func readBaseline(source string) (map[string]any, error) {
 	for _, candidate := range files {
 		data, err := exec.Command("git", "cat-file", "blob", commit+":"+candidate).Output()
 		if err == nil {
-			return decodeBaseline(data)
+			return data, nil
 		}
 	}
 	return nil, errors.New("Git reference has no IR snapshot; provide REF:PATH")
@@ -396,6 +422,46 @@ func decodeBaseline(data []byte) (map[string]any, error) {
 		return nil, err
 	}
 	return fullmodel.Normalize(model)
+}
+
+func decodeWorkspaceBaseline(data []byte) (modelquery.Workspace, error) {
+	var workspace modelquery.Workspace
+	shape := json.NewDecoder(strings.NewReader(string(data)))
+	shape.UseNumber()
+	if err := strictJSON(shape); err != nil {
+		return workspace, err
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.UseNumber()
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&workspace); err != nil || workspace.Version != 1 || len(workspace.Services) == 0 {
+		return workspace, errors.New("invalid workspace baseline, expected workspace inspect JSON")
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return workspace, errors.New("baseline must contain one JSON document")
+	}
+	names, paths := map[string]bool{}, map[string]bool{}
+	for i := range workspace.Services {
+		service := &workspace.Services[i]
+		if !filepath.IsLocal(service.Path) || filepath.Clean(service.Path) != service.Path || paths[service.Path] {
+			return workspace, errors.New("workspace baseline contains an invalid or duplicate service path")
+		}
+		paths[service.Path] = true
+		if err := fullmodel.Validate(service.Model); err != nil {
+			return workspace, fmt.Errorf("validate baseline service %s: %w", service.Path, err)
+		}
+		model, err := fullmodel.Normalize(service.Model)
+		if err != nil {
+			return workspace, err
+		}
+		name := modelquery.Text(model, "name")
+		if names[name] {
+			return workspace, fmt.Errorf("duplicate baseline service %s", name)
+		}
+		names[name] = true
+		service.Model = model
+	}
+	return workspace, nil
 }
 
 // strictJSON rejects duplicate object keys before the schema sees a map.

@@ -83,7 +83,7 @@ class QueryTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "GIT_"))}
         env.update(GROOT_FRAMEWORK=str(ROOT), GROOT_SHOP__TOKEN=CANARY)
         result = subprocess.run(
-            [self.cli, *args, "--json"], cwd=self.root if args[0] == "workspace" else self.app,
+            [self.cli, *args, "--json"], cwd=self.root if args[0] == "workspace" or "--workspace" in args else self.app,
             env=env, capture_output=True, text=True, timeout=45,
         )
         self.assertFalse(CANARY in result.stdout + result.stderr, "configuration disclosed")
@@ -135,6 +135,39 @@ class QueryTests(unittest.TestCase):
         before["configuration"][0]["default"] = 10
         self.assertTrue(self.diff(before, fail=True)["breaking"])
 
+    def test_conditional_required_and_new_selector_default_are_breaking(self):
+        config = self.app / "src/modules/shop/config.ts"
+        config.write_text("""import { Config } from "@groot/typescript-runtime"
+export const Settings = Config.group("shop", {
+  driver: Config.provider("driver", { values: ["memory", "postgres"], default: "memory" }),
+  dsn: Config.secret("dsn", { required: true, when: { key: "shop.driver", equals: "postgres" } })
+})
+""")
+        before = self.snapshot()
+        text = config.read_text()
+        config.write_text(text.replace(', when: { key: "shop.driver", equals: "postgres" }', ''))
+        changes = self.diff(before, fail=True)["changes"]
+        self.assertTrue(any(c["id"] == "config:shop.dsn" and c["breaking"] for c in changes))
+        config.write_text(text.replace('default: "memory"', 'default: "postgres"'))
+        changes = self.diff(before, fail=True)["changes"]
+        self.assertTrue(any(c["id"] == "config:shop.dsn" and c["breaking"] for c in changes))
+
+    def test_diff_reports_event_and_link_withdrawal(self):
+        current = model()
+        current["events"] = [{"id": "event:shop/authorized", "moduleId": "module:shop",
+                              "name": "shop.authorized", "channel": "receipts",
+                              "version": "2.0.0", "payloadTypeId": "type:shop/Request"}]
+        current["links"] = [{"id": "link:shop/charge", "fromId": OPERATION, "toService": "checkout",
+                             "toId": "event:shop/authorized", "transport": "queue", "queue": "receipts"}]
+        author(self.app, current)
+        before = self.snapshot()
+        current["events"][0]["channel"] = "payments"
+        del current["links"]
+        author(self.app, current)
+        changes = self.diff(before, fail=True)["changes"]
+        self.assertTrue(any(c["section"] == "events" and c["breaking"] for c in changes))
+        self.assertTrue(any(c["section"] == "links" and c["breaking"] for c in changes))
+
     def test_diff_tighter_field_constraint(self):
         before = self.snapshot()
         before["types"][0]["fields"][0]["constraints"]["minLength"] = 1
@@ -161,6 +194,32 @@ class QueryTests(unittest.TestCase):
         current["links"][0]["toId"] = "event:shop/unknown"
         author(self.app, current)
         self.run_cli("workspace", "check", fail=True)
+
+    def test_workspace_baseline_uses_declared_incoming_output_values(self):
+        remote_app = app(self.root, "checkout")
+        remote = model()
+        target = "event:shop/authorized"
+        remote["types"][1].update(kind="enum", values=["authorized"])
+        remote["events"] = [{"id": target, "moduleId": "module:shop", "name": "shop.authorized",
+                             "version": "2.0.0", "payloadTypeId": "type:shop/Request", "channel": "receipts"}]
+        author(remote_app, remote)
+        local = model()
+        local["links"] = [{"id": "link:shop/charge", "fromId": OPERATION, "toService": "checkout",
+                           "toId": target, "transport": "queue", "queue": "receipts", "accepts": ["authorized"]}]
+        author(self.app, local)
+        (self.root / "groot.work.yaml").write_text("version: 1\nservices: [shop, checkout]\n")
+        self.run_cli("workspace", "check")
+        baseline = self.run_cli("workspace", "inspect")
+        (self.root / "before.json").write_text(json.dumps(baseline))
+        self.assertEqual(self.run_cli("diff", "--workspace", "--base", "before.json")["changes"], [])
+        remote["types"][1]["values"].append("declined")
+        author(remote_app, remote)
+        self.run_cli("workspace", "check", fail=True)
+        diff = self.run_cli("diff", "--workspace", "--base", "before.json", "--fail-on", "breaking", fail=True)
+        self.assertTrue(any(c["id"] == "checkout/" + target and c["breaking"] for c in diff["changes"]))
+        del local["links"][0]["accepts"]
+        author(self.app, local)
+        self.run_cli("workspace", "check")
 
     def test_workspace_rejects_unexposed_or_wrong_kind_of_http_target(self):
         other = app(self.root, "checkout")

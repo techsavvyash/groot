@@ -36,7 +36,7 @@ const usage = `Usage:
   groot graph [--json|--mermaid]
   groot impact ID
   groot context ID
-  groot diff --base FILE_OR_GITREF [--json] [--fail-on breaking]
+  groot diff [--workspace] --base FILE_OR_GITREF [--json] [--fail-on breaking]
   groot workspace inspect|graph|check
   groot storage check
   groot migrate plan|status|apply|verify [--schema NAME] [--json]

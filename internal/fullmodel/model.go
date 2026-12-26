@@ -80,6 +80,7 @@ func Build(root, name, language string, native map[string]any, definitions []con
 	if err := addAuthored(root, language, model, missing); err != nil {
 		return nil, err
 	}
+	projectRuntimeTelemetry(model)
 	incomplete := []string{}
 	for _, section := range sections {
 		if section != "diagnostics" && (missing[section] || explicitIncomplete[section]) {
@@ -269,9 +270,23 @@ func mergeAuthored(model row, data []byte, path, owner string, missing map[strin
 			if evidence, present := fields["evidence"]; present && evidence != "declared" {
 				return errors.New("authored model evidence must be declared")
 			}
-			line := itemLine(document.Content[0], section, index)
-			fields["source"] = row{"file": path, "line": line}
+			node := itemNode(document.Content[0], section, index)
+			fields["source"] = row{"file": path, "line": node.Line}
 			fields["evidence"] = "declared"
+			// Fields and steps describe the declaration itself. A migration's
+			// source, on the other hand, names a separate SQL asset.
+			nested := map[string]string{"types": "fields", "workflows": "steps"}[section]
+			if nested != "" {
+				for position, child := range rows(fields, nested) {
+					if _, supplied := child["source"]; supplied {
+						return fmt.Errorf("%s: nested source locations are assigned by Groot", id)
+					}
+					if _, supplied := child["evidence"]; supplied {
+						return fmt.Errorf("%s: nested evidence is assigned by Groot", id)
+					}
+					child["source"] = row{"file": path, "line": itemNode(node, nested, position).Line}
+				}
+			}
 			native = append(native, fields)
 		}
 		model[section] = native
@@ -280,16 +295,16 @@ func mergeAuthored(model row, data []byte, path, owner string, missing map[strin
 	return nil
 }
 
-func itemLine(root *yaml.Node, section string, index int) int {
-	for i := 0; i < len(root.Content); i += 2 {
+func itemNode(root *yaml.Node, section string, index int) *yaml.Node {
+	for i := 0; i+1 < len(root.Content); i += 2 {
 		if root.Content[i].Value == section {
 			items := root.Content[i+1].Content
 			if index < len(items) {
-				return items[index].Line
+				return items[index]
 			}
 		}
 	}
-	return 1
+	return root
 }
 
 func safeModelYAML(node *yaml.Node) bool {

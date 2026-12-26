@@ -58,6 +58,10 @@ def check():
         (["links", 0, "timeoutMs"], -2),
         (["telemetry", 0, "traceId"], "unbounded"),
         (["telemetry", 0, "attributes"], ["code", "code"]),
+        (["telemetry", 0, "attributes", 1], "customer_id"),
+        (["telemetry", 0, "attributes", 3], "authorization"),
+        (["telemetry", 0, "kind"], "gauge"),
+        (["telemetry", 0, "unit"], "ms"),
         (["incomplete"], ["ports", "ports"]),
         (["diagnostics"], [{"message": "missing severity and rule"}]),
     ]

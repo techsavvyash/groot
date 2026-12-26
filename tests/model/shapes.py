@@ -85,8 +85,13 @@ def exercise(cli, parent, lang):
         found = deepcopy(actual[shape["id"]])
         del found["evidence"]
         assert found.pop("source")["file"].endswith("/shipping/groot.model.yaml")
+        for nested in found.get("fields", []):
+            location = nested.pop("source")
+            assert location["file"] == path.relative_to(directory).as_posix()
+            assert path.read_text().splitlines()[location["line"] - 1].strip() == "{"
         assert found == shape, (found, shape)
     for invalid in [
+        record("Forged", "record", fields=[{**field("x", "Price"), "source": {"file": "fake.go", "line": 1}}]),
         record("MissingBase", "alias", baseTypeId=PREFIX + "Oops"),
         record("BrokenStream", "stream"),
         record("Duplicate", "record", fields=[field("x", "Price"), field("x", "Amount")]),

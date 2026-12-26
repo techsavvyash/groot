@@ -21,6 +21,19 @@
           },
           {
             "$ref": "#/$defs/declaration"
+          },
+          {
+            "properties": {
+              "fields": {
+                "items": {
+                  "not": {
+                    "required": [
+                      "source"
+                    ]
+                  }
+                }
+              }
+            }
           }
         ]
       }
@@ -107,7 +120,20 @@
             "$ref": "application.schema.json#/$defs/workflow/properties/complete"
           },
           "steps": {
-            "$ref": "application.schema.json#/$defs/workflow/properties/steps"
+            "allOf": [
+              {
+                "$ref": "application.schema.json#/$defs/workflow/properties/steps"
+              },
+              {
+                "items": {
+                  "not": {
+                    "required": [
+                      "source"
+                    ]
+                  }
+                }
+              }
+            ]
           },
           "edges": {
             "$ref": "application.schema.json#/$defs/workflow/properties/edges"

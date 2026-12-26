@@ -52,7 +52,9 @@ A Git reference reads a committed snapshot. The default candidates are `groot.ir
 | --- | --- |
 | An input field becomes mandatory | Older callers may omit it. |
 | A response field disappears | Clients may require it, even if the request is unchanged. |
-| A new response enum value appears | Check consumers that declare a closed set of accepted values. |
+| A new response enum value appears | A linked consumer that declares a closed accepted set must include the new value. |
+| A required configuration key applies more broadly | Removing its condition or selecting its provider by default can require a new deployment value. |
+| An event channel or version changes, or an enabled host is withdrawn | Review published links and consumer rollout before deployment. |
 | A required key loses its default | Recheck deployments that rely on the old default. |
 | A deadline becomes shorter | Review retry budgets and downstream latency separately from wire changes. |
 | An index or migration changes | Review data preservation, rollout and rollback separately from the service API. |
@@ -90,6 +92,16 @@ groot workspace graph --mermaid
 groot workspace check
 ```
 
-Associate the [workspace schema](https://groot-docs.vercel.app/spec/workspace/v1/workspace.schema.json) with `groot.work.yaml` in your editor. Workspace graphs qualify local IDs with the application name. HTTP and MCP links require a published operation on the requested transport. Queue links can reference an event and its declared channel. Unknown target applications and target IDs fail validation. These links express declared dependencies. They do not trace arbitrary calls through application code.
+Save the workspace snapshot to compare services and their incoming links against a baseline.
+
+```sh
+groot workspace inspect --json > groot.workspace.json
+groot diff --workspace --base groot.workspace.json --json
+groot diff --workspace --base HEAD:groot.workspace.json --fail-on breaking
+```
+
+Workspace diffs match services by application name and qualify changed IDs with it. Output compatibility uses incoming links from the baseline, so relaxing a current consumer's accepted set does not erase a change for release candidates still using the old consumer contract.
+
+Associate the [workspace schema](https://groot-docs.vercel.app/spec/workspace/v1/workspace.schema.json) with `groot.work.yaml` in your editor. Workspace graphs qualify local IDs with the application name. HTTP and MCP links require a published operation on the requested transport. Queue links require a declared channel and a matching event. A link addressed to a queue operation requires that event to name the operation as a consumer. Workspace checks reject unknown transports when the IR has no verification rules for them. When an incoming link declares `accepts`, all finite values in the target response or event payload must be accepted. A link without `accepts` carries no evidence about which values its consumer can handle. These checks use declared dependencies; arbitrary calls in application code are outside the graph.
 
 [Public model](ir-v2.md) · [Generation workflow](planning.md) · [Verification](implementation.md)

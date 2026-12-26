@@ -86,6 +86,9 @@ func validate(model row) error {
 	if err := validateBindings(model, ids); err != nil {
 		return err
 	}
+	if err := validateTelemetry(model); err != nil {
+		return err
+	}
 	modules := map[string][]string{}
 	for _, module := range rows(model, "modules") {
 		id := text(module, "id")
@@ -163,7 +166,7 @@ var singleReferences = []string{
 
 var listReferences = []string{
 	"imports", "exports", "inputs", "outputs", "errorIds", "portIds",
-	"memberTypeIds", "argumentTypeIds", "operationIds", "consumerIds",
+	"memberTypeIds", "argumentTypeIds", "operationIds", "consumerIds", "consumers",
 }
 
 func (refs references) check(fields row) error {
@@ -363,12 +366,30 @@ func validateWorkflow(workflow row) error {
 	outgoing := map[string][]string{}
 	transactions := map[string]bool{}
 	complete := workflow["complete"] == true
+	if complete && text(workflow, "evidence") == "inferred" {
+		return errors.New("inferred workflows cannot claim completeness")
+	}
 	for _, step := range rows(workflow, "steps") {
 		id := text(step, "id")
 		if steps[id] != nil {
 			return fmt.Errorf("duplicate workflow step %s", id)
 		}
 		steps[id] = step
+		if target := text(step, "targetId"); target != "" {
+			prefix, _, _ := strings.Cut(target, ":")
+			var allowed []string
+			switch text(step, "kind") {
+			case "read", "write":
+				allowed = []string{"storage", "port", "provider", "family", "operation"}
+			case "publish", "consume", "enqueue":
+				allowed = []string{"event", "link", "port"}
+			case "invoke", "compensate":
+				allowed = []string{"operation", "port", "provider", "family", "link"}
+			}
+			if len(allowed) != 0 && !slices.Contains(allowed, prefix) {
+				return fmt.Errorf("%s: %s is not a valid %s target", id, target, text(step, "kind"))
+			}
+		}
 		if transaction := text(step, "transaction"); transaction != "" {
 			transactions[transaction] = true
 		} else if complete && slices.Contains([]string{"begin", "commit", "rollback"}, text(step, "kind")) {
@@ -433,8 +454,12 @@ func validateTransaction(transaction string, steps map[string]row, incoming map[
 		step := steps[id]
 		tag := text(step, "transaction")
 		switch text(step, "kind") {
+		case "read", "write", "enqueue":
+			if complete && tag == transaction && state != active {
+				return 0, fmt.Errorf("%s requires active transaction %s on every incoming path", id, transaction)
+			}
 		case "publish":
-			if tag == transaction && state != committed || tag == "" && state&(active|rolledBack) != 0 {
+			if state&active != 0 || tag == transaction && state != committed || tag == "" && state&rolledBack != 0 {
 				return 0, fmt.Errorf("%s publishes before transaction %s commits", id, transaction)
 			}
 		case "begin", "commit", "rollback":

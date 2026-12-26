@@ -721,6 +721,18 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id","kind","name","attributes"],
+      "if": {"properties":{"name":{"const":"groot.operation.duration"}}},
+      "then": {
+        "required": ["unit"],
+        "properties": {
+          "unit": {"const":"s"},
+          "kind": {"const":"histogram"},
+          "attributes": {
+            "minItems":5, "maxItems":5,
+            "items":{"enum":["transport","operation.id","outcome","error.code","error.type"]}
+          }
+        }
+      },
       "properties": {
         "id": {"type":"string","pattern":"^telemetry:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "kind": {"enum":["histogram","counter","gauge","span"]},

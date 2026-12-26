@@ -113,6 +113,10 @@ Use exact decimal strings for constraints that cannot be represented by a JSON n
 
 Workflow steps describe transactions, writes, compensation, branches, joins and retries. An enqueue inside a business transaction represents writing a durable outbox entry. Publishing that entry to a broker requires a committed transaction. An inferred workflow is incomplete. A declared workflow is a reviewable claim that still needs runtime tests.
 
+For a complete flow, every incoming path to a tagged read, write or enqueue must have opened that transaction. The failure or timeout edge from a step carries its input state. A failed begin therefore cannot authorize a write, and a failed commit cannot authorize publication. Groot assigns the source lines for workflow steps and record fields. A migration's source names its SQL file and remains part of the declaration.
+
+For registered HTTP and MCP operations the compiler projects one `groot.operation.duration` histogram in seconds. The runtime records `transport`, `operation.id` and `outcome`. The optional `error.code` identifies a public failure or rejection, and `error.type` is present on failures. A route and a tool that share an operation contribute one semantic ID. An explicit declaration of this histogram must agree with the runtime. Other application instruments may remain unknown. The [live summary](queries.md) keeps runtime counts separate from these definitions.
+
 Storage connects an outbound port to the logical guarantees a service requires. Its implementations describe physical tables or collections, indexes and migration history. A schema change can leave the transport compatible while making a rollback impossible. Links record downstream deadlines, retries and queue relationships. Telemetry records bounded instrument definitions. Keep payloads, credentials, runtime traces and per-user labels out of snapshots.
 
 ## Verify the public contract
@@ -123,6 +127,6 @@ python3 tests/model/contract.py
 python3 tests/model/native.py
 ```
 
-The first command protects the existing public format. The second checks 102 valid and invalid cases across the richer fixtures and compares their portable facts. The third generates two real services, checks both projections, and rejects conflicts and dangling references. It includes deployment YAML and initialization code that would fail if executed.
+The first command protects the existing public format. The second checks valid and invalid cases across the richer fixtures and compares their portable facts. The third generates two real services, checks both projections, and rejects conflicts and dangling references. It includes deployment YAML and initialization code that would fail if executed.
 
 [Compiler](compiler.md) · [Typed configuration](configuration.md) · [Verification](implementation.md)

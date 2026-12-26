@@ -132,6 +132,7 @@ func validateWorkspaceLink(link, targetModel Record, index Index) error {
 		if transport == "mcp" {
 			section = "tools"
 		}
+		matched := false
 		for _, registration := range Rows(targetModel, section) {
 			if Text(registration, "operationId") != target {
 				continue
@@ -140,8 +141,16 @@ func validateWorkspaceLink(link, targetModel Record, index Index) error {
 			if host["enabled"] != true || Text(host, "transport") != transport {
 				continue
 			}
+			output := Text(registration, "outputTypeId")
+			if output == "" {
+				output = Text(index.Items[target], "outputTypeId")
+			}
 			if version == "" {
-				return nil
+				matched = true
+				if err := validateAcceptedOutput(link, index, output); err != nil {
+					return err
+				}
+				continue
 			}
 			nativeVersion := Text(registration, "contractVersion")
 			if nativeVersion == "" && transport == "http" {
@@ -153,27 +162,100 @@ func validateWorkspaceLink(link, targetModel Record, index Index) error {
 				}
 			}
 			if nativeVersion != "" && compatibleContractVersion(version, nativeVersion) {
-				return nil
+				matched = true
+				if err := validateAcceptedOutput(link, index, output); err != nil {
+					return err
+				}
 			}
+		}
+		if matched {
+			return nil
 		}
 		if version != "" {
 			return fmt.Errorf("%s operation %s has no exposed contract matching version %s", transport, target, version)
 		}
 		return fmt.Errorf("%s operation %s is not exposed", transport, target)
 	case "queue", "event":
-		if !strings.HasPrefix(target, "event:") && (transport != "queue" || !strings.HasPrefix(target, "operation:")) {
+		queue := Text(link, "queue")
+		var events []Record
+		switch {
+		case strings.HasPrefix(target, "event:"):
+			events = []Record{index.Items[target]}
+		case transport == "queue" && strings.HasPrefix(target, "operation:"):
+			for _, event := range Rows(targetModel, "events") {
+				if slices.Contains(stringList(event, "consumers"), target) {
+					events = append(events, event)
+				}
+			}
+		default:
 			return fmt.Errorf("%s link requires an event or queue operation target", transport)
 		}
-		if event := index.Items[target]; strings.HasPrefix(target, "event:") {
-			if queue := Text(link, "queue"); queue != "" && Text(event, "channel") != queue {
-				return fmt.Errorf("queue %s differs from the target event channel", queue)
+		var matched []Record
+		for _, event := range events {
+			channel := Text(event, "channel")
+			if transport == "queue" && (queue == "" || channel == "") || queue != "" && channel != queue {
+				continue
 			}
-			if version != "" && !compatibleContractVersion(version, fmt.Sprint(event["version"])) {
-				return fmt.Errorf("event contract version %s is unavailable", version)
+			if version == "" || compatibleContractVersion(version, Text(event, "version")) {
+				matched = append(matched, event)
 			}
-		} else if version != "" {
-			return fmt.Errorf("target queue operation has no declared contract version")
 		}
+		if len(matched) != 1 {
+			return fmt.Errorf("%s link has no unique declared event matching target %s, channel %q and contract version %q", transport, target, queue, version)
+		}
+		return validateAcceptedOutput(link, index, Text(matched[0], "payloadTypeId"))
+	default:
+		return fmt.Errorf("cannot verify undeclared link transport %q", transport)
+	}
+}
+
+func validateAcceptedOutput(link Record, index Index, typeID string) error {
+	accepted, ok := link["accepts"].([]any)
+	if !ok {
+		return nil
+	}
+	seen := map[string]bool{}
+	hasValues := false
+	var visit func(string) error
+	visit = func(id string) error {
+		if id == "" || seen[id] {
+			return nil
+		}
+		seen[id] = true
+		item := index.Items[id]
+		if item == nil {
+			return fmt.Errorf("cannot verify accepted outputs of %s", typeID)
+		}
+		if values, ok := item["values"].([]any); ok {
+			for _, value := range values {
+				hasValues = true
+				if !containsValue(accepted, value) {
+					return fmt.Errorf("declared accepts omits an exposed output value in %s", id)
+				}
+			}
+		}
+		for _, key := range []string{"baseTypeId", "elementTypeId", "successTypeId"} {
+			if err := visit(Text(item, key)); err != nil {
+				return err
+			}
+		}
+		for _, member := range stringList(item, "memberTypeIds") {
+			if err := visit(member); err != nil {
+				return err
+			}
+		}
+		for _, field := range Rows(item, "fields") {
+			if err := visit(Text(field, "typeId")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit(typeID); err != nil {
+		return err
+	}
+	if !hasValues {
+		return fmt.Errorf("cannot verify accepted outputs without declared finite values")
 	}
 	return nil
 }

@@ -134,3 +134,101 @@ func TestNestedTypeCompatibilityAndExactBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestConditionalRequirementsAndProviderDefaults(t *testing.T) {
+	model := func(def string, condition Record) Record {
+		var when any
+		if condition != nil {
+			when = condition
+		}
+		return Record{"configuration": []any{
+			Record{"key": "shop.store", "type": "provider", "default": def},
+			Record{"key": "shop.dsn", "type": "string", "required": true, "when": when},
+		}}
+	}
+	when := Record{"key": "shop.store", "equals": "postgres"}
+	assertBreaking := func(before, after Record, want bool) {
+		t.Helper()
+		if diff := Compare(before, after); diff.Breaking != want {
+			t.Fatalf("breaking = %t for %+v", diff.Breaking, diff)
+		}
+	}
+	assertBreaking(model("memory", when), model("memory", nil), true)
+	assertBreaking(model("memory", nil), model("memory", when), false)
+	assertBreaking(model("memory", nil), model("postgres", when), false)
+	assertBreaking(model("memory", when), model("postgres", when), true)
+	assertBreaking(model("postgres", when), model("memory", when), false)
+}
+
+func TestWorkspaceChecksAcceptedOutputsByService(t *testing.T) {
+	const op = "operation:shop/pay"
+	const typeID = "type:shop/status"
+	makeService := func(name string, values ...any) Service {
+		return Service{Model: Record{
+			"name":       name,
+			"operations": []any{Record{"id": op, "outputTypeId": typeID}},
+			"types":      []any{Record{"id": typeID, "kind": "enum", "values": values}},
+			"hosts":      []any{Record{"id": "host:http", "transport": "http", "enabled": true}},
+			"routes":     []any{Record{"id": "route:shop/pay", "operationId": op, "hostId": "host:http"}},
+		}}
+	}
+	local, remote := makeService("merchant", "local"), makeService("remote", "paid")
+	link := Record{"id": "link:shop/pay", "fromId": op, "toId": op, "toService": "remote", "transport": "http", "accepts": []any{"paid"}}
+	local.Model["links"] = []any{link}
+	before := Workspace{Services: []Service{local, remote}}
+	if _, err := before.Dependencies(); err != nil {
+		t.Fatal(err)
+	}
+	otherLocal := makeService("merchant", "local", "updated")
+	otherLocal.Model["links"] = []any{link}
+	if diff := CompareWorkspaces(before, Workspace{Services: []Service{otherLocal, remote}}); diff.Breaking {
+		t.Fatalf("local operation with matching ID inherited remote accepts: %+v", diff)
+	}
+	after := Workspace{Services: []Service{local, makeService("remote", "paid", "voided")}}
+	if _, err := after.Dependencies(); err == nil {
+		t.Fatal("accepted a missing output value")
+	}
+	if diff := CompareWorkspaces(before, after); !diff.Breaking {
+		t.Fatalf("missing incoming compatibility break: %+v", diff)
+	}
+	delete(link, "accepts")
+	if _, err := after.Dependencies(); err != nil {
+		t.Fatalf("closed consumer values inferred without evidence: %v", err)
+	}
+	link["transport"] = "queue"
+	link["queue"] = "work"
+	if _, err := after.Dependencies(); err == nil {
+		t.Fatal("accepted undeclared queue consumer")
+	}
+	link["transport"] = "custom"
+	if _, err := after.Dependencies(); err == nil {
+		t.Fatal("accepted unverifiable custom link")
+	}
+}
+
+func TestCompatibilityTracksExposedContractAndLinkTiming(t *testing.T) {
+	before := Record{
+		"hosts":  []any{Record{"id": "host:http", "enabled": true, "transport": "http"}},
+		"events": []any{Record{"id": "event:orders/completed", "channel": "v1", "version": "1", "payloadTypeId": "type:orders/payload"}},
+		"errors": []any{Record{"id": "error:orders/invalid", "code": "orders.invalid", "status": 400}},
+		"links":  []any{Record{"id": "link:orders/submit", "timeoutMs": 100}},
+	}
+	after := Record{
+		"hosts":  []any{Record{"id": "host:http", "enabled": false, "transport": "http"}},
+		"events": []any{Record{"id": "event:orders/completed", "channel": "v2", "version": "2"}},
+		"errors": []any{Record{"id": "error:orders/invalid", "code": "orders.invalid", "status": 422}},
+		"links":  []any{Record{"id": "link:orders/submit", "timeoutMs": 200}},
+	}
+	diff := Compare(before, after)
+	for _, expected := range []Difference{
+		{"wire", "host:http", "withdrew an enabled host", true},
+		{"events", "event:orders/completed", "changed channel", true},
+		{"events", "event:orders/completed", "changed version", true},
+		{"errors", "error:orders/invalid", "changed status", true},
+		{"retry", "link:orders/submit", "changed retry or deadline policy", false},
+	} {
+		if !slices.Contains(diff.Changes, expected) {
+			t.Errorf("missing %+v in %+v", expected, diff.Changes)
+		}
+	}
+}

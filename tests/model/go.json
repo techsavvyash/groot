@@ -513,9 +513,10 @@
       "unit": "s",
       "attributes": [
         "transport",
-        "operation",
+        "operation.id",
         "outcome",
-        "code"
+        "error.code",
+        "error.type"
       ],
       "operationIds": [
         "operation:payments/charge"
