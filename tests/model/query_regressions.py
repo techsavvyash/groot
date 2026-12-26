@@ -1,0 +1,203 @@
+"""Black-box tests for IR queries. Run after npm ci, from a Git checkout."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CANARY = "GROOT_PRIVATE_QUERY_PROBE_4837"
+OPERATION = "operation:shop/pay"
+MODULE = """import { Groot } from "@groot/typescript-runtime"
+import { Journal } from "./ports/outbound/journal.js"
+import { Store } from "./store.js"
+export const Shop = Groot.module({
+  name: "shop", services: Groot.services(Groot.provide(Store).as(Journal))
+})
+throw new Error("inspection ran application code")
+"""
+SETTINGS = """import { Config } from "@groot/typescript-runtime"
+export const Settings = Config.group("shop", {
+  max: Config.integer("max", { required: true }),
+  token: Config.secret("token")
+})
+"""
+
+
+def app(root, name):
+    directory = root / name
+    module = directory / "src/modules/shop"
+    module.mkdir(parents=True)
+    (directory / "groot.yaml").write_text(f"version: 1\nname: {name}\nlanguage: typescript\n")
+    (module / "module.ts").write_text(MODULE)
+    (module / "config.ts").write_text(SETTINGS)
+    (directory / "src/index.ts").write_text("""
+const unrelated = { operations: [{
+  feature: "shop", name: "ghost", http: true && false, mcp: true, execute: () => ""
+}] }
+""")
+    (directory / "config").mkdir()
+    (directory / "config/default.yaml").write_text("token: [" + CANARY)
+    return directory
+
+
+def model():
+    return {
+        "version": 2,
+        "operations": [{"id": OPERATION, "moduleId": "module:shop", "kind": "command",
+                        "portIds": [], "inputTypeId": "type:shop/Request", "timeoutMs": 300}],
+        "types": [
+            {"id": "type:shop/Request", "moduleId": "module:shop", "space": "wire",
+             "kind": "record", "fields": [{"name": "currency", "typeId": "type:shop/Text",
+                                           "optional": False, "nullable": False,
+                                           "constraints": {"minLength": 3}}]},
+            {"id": "type:shop/Text", "moduleId": "module:shop", "space": "wire",
+             "kind": "scalar", "representation": "string"},
+        ],
+    }
+
+
+def author(directory, data):
+    (directory / "src/modules/shop/groot.model.yaml").write_text(json.dumps(data))
+
+
+class QueryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = TemporaryDirectory(prefix="groot queries ")
+        cls.addClassCleanup(temp.cleanup)
+        cls.cli = Path(temp.name) / "groot"
+        subprocess.run(["go", "build", "-o", cls.cli, "./cmd/groot"], cwd=ROOT, check=True)
+
+    def setUp(self):
+        temp = TemporaryDirectory(prefix="groot workspace ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.app = app(self.root, "shop")
+        author(self.app, model())
+
+    def run_cli(self, *args, fail=False):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "GIT_"))}
+        env.update(GROOT_FRAMEWORK=str(ROOT), GROOT_SHOP__TOKEN=CANARY)
+        result = subprocess.run(
+            [self.cli, *args, "--json"], cwd=self.root if args[0] == "workspace" else self.app,
+            env=env, capture_output=True, text=True, timeout=45,
+        )
+        self.assertFalse(CANARY in result.stdout + result.stderr, "configuration disclosed")
+        self.assertEqual(result.returncode != 0, fail, (args, result.stderr[:400]))
+        if result.stdout:
+            return json.loads(result.stdout)
+
+    def snapshot(self):
+        return self.run_cli("inspect", "--full")
+
+    def diff(self, snapshot, fail=False):
+        (self.app / "baseline.json").write_text(json.dumps(snapshot))
+        return self.run_cli("diff", "--base", "baseline.json", "--fail-on", "breaking", fail=fail)
+
+    def test_round_trip_and_source_locations(self):
+        doc = self.snapshot()
+        self.assertEqual(doc["routes"] + doc["tools"], [])
+        doc["operations"][0]["source"]["line"] += 10
+        self.assertEqual(self.diff(doc)["changes"], [])
+        self.assertEqual(self.run_cli("inspect", "service", OPERATION)["id"], OPERATION)
+        self.assertIn(OPERATION, self.run_cli("impact", "type:shop/Text")["dependents"])
+        self.assertIn("type:shop/Request", self.run_cli("context", OPERATION)["items"])
+        graph = self.run_cli("graph")
+        self.assertFalse(any(edge["from"] == edge["to"] for edge in graph["edges"]))
+
+    def test_git_snapshot_without_checkout(self):
+        def git(*args):
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+                            "-c", "user.name=Groot test", "-c", "user.email=ci@example.invalid",
+                            *args], cwd=self.app, env=env, check=True, capture_output=True)
+        git("init", "-q")
+        snapshot = self.app / "baseline.json"
+        snapshot.write_bytes((ROOT / "tests/model/typescript.json").read_bytes())
+        git("add", "baseline.json")
+        git("commit", "-qm", "Test contract snapshot")
+        snapshot.write_text("uncommitted changes")
+        changes = self.run_cli("diff", "--base", "HEAD:baseline.json")
+        self.assertEqual(snapshot.read_text(), "uncommitted changes")
+        self.assertTrue(changes["breaking"])
+        self.assertTrue(any(c["id"] == "operation:payments/charge" for c in changes["changes"]))
+
+    def test_reject_trailing_baseline(self):
+        (self.app / "broken.json").write_text(json.dumps(self.snapshot()) + "\n{}\n")
+        self.run_cli("diff", "--base", "broken.json", fail=True)
+
+    def test_diff_required_key_loses_default(self):
+        before = self.snapshot()
+        before["configuration"][0]["default"] = 10
+        self.assertTrue(self.diff(before, fail=True)["breaking"])
+
+    def test_diff_tighter_field_constraint(self):
+        before = self.snapshot()
+        before["types"][0]["fields"][0]["constraints"]["minLength"] = 1
+        self.assertTrue(self.diff(before, fail=True)["breaking"])
+
+    def test_workspace_uses_service_qualified_targets(self):
+        other = app(self.root, "checkout")
+        author(other, model())
+        (self.root / "groot.work.yaml").write_text("version: 1\nservices: [shop, checkout]\n")
+        current = model()
+        current["links"] = [{"id": "link:shop/charge", "fromId": OPERATION, "toService": "checkout",
+                             "toId": OPERATION, "transport": "http"}]
+        author(self.app, current)
+        graph = self.run_cli("workspace", "graph")
+        self.assertIn({"from": "shop/link:shop/charge", "to": "checkout/" + OPERATION,
+                       "kind": "http"}, graph["edges"])
+        current["links"][0]["toId"] = "operation:shop/unknown"
+        author(self.app, current)
+        self.run_cli("workspace", "check", fail=True)
+
+    def test_storage_checksum_and_atomic_target(self):
+        migration = self.app / "schema.sql"
+        migration.write_text("CREATE TABLE journal (id bigint);\n")
+        current = model()
+        current["storage"] = [{
+            "id": "storage:shop/journal", "moduleId": "module:shop",
+            "portId": "port:shop/outbound/Journal", "guarantees": ["unique"],
+            "implementations": [{"providerId": "provider:shop/Store", "engine": "postgres",
+                                 "migrations": [{"id": "001", "source": {"file": "schema.sql", "line": 1},
+                                                 "destructive": False, "reversible": True,
+                                                 "checksum": hashlib.sha256(migration.read_bytes()).hexdigest()}]}]
+        }]
+        author(self.app, current)
+        self.assertTrue(self.run_cli("storage", "check")["valid"])
+        original = migration.read_bytes()
+        migration.write_text("-- changed")
+        self.run_cli("storage", "check", fail=True)
+        migration.write_bytes(original)
+        current["storage"][0]["atomicWith"] = ["host:http"]
+        author(self.app, current)
+        self.run_cli("storage", "check", fail=True)
+
+    def test_workflow_requires_committed_transaction(self):
+        current = model()
+        flow = {"id": "workflow:shop/pay", "moduleId": "module:shop", "operationId": OPERATION,
+                "complete": True, "steps": [
+                    {"id": "step:start", "kind": "begin", "transaction": "pay"},
+                    {"id": "step:pending", "kind": "enqueue", "transaction": "pay"},
+                    {"id": "step:finish", "kind": "commit", "transaction": "pay"},
+                    {"id": "step:publish", "kind": "publish"},
+                ], "edges": [{"from": "step:start", "to": "step:pending"},
+                             {"from": "step:pending", "to": "step:finish"},
+                             {"from": "step:finish", "to": "step:publish"}]}
+        current["workflows"] = [flow]
+        author(self.app, current)
+        self.assertTrue(self.snapshot()["workflows"][0]["complete"])
+        for target, action in [("step:absent", "commit"), ("step:publish", "rollback")]:
+            with self.subTest(target=target, action=action):
+                flow["steps"][2]["kind"] = action
+                flow["edges"][2]["to"] = target
+                author(self.app, current)
+                self.run_cli("inspect", "--full", fail=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

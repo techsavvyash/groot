@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -123,33 +122,57 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest) error 
 }
 
 type typeScriptDiagnostic struct {
-	Rule        string `json:"rule"`
-	Remediation string `json:"remediation"`
+	Rule        string   `json:"rule"`
+	File        string   `json:"file,omitempty"`
+	Line        int      `json:"line,omitempty"`
+	Column      int      `json:"column,omitempty"`
+	Chain       []string `json:"chain,omitempty"`
+	Message     string   `json:"message,omitempty"`
+	Remediation string   `json:"remediation"`
 }
 
 func checkTypeScript(asJSON bool) error {
-	var diagnostic *typeScriptDiagnostic
+	diagnostics := []typeScriptDiagnostic{}
 	if _, err := inspectTypeScript(); err != nil {
-		diagnostic = &typeScriptDiagnostic{Rule: "GRT100", Remediation: err.Error()}
+		diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT100", Remediation: err.Error()})
 	} else if err := checkTypeScriptWiring(); err != nil {
-		diagnostic = &typeScriptDiagnostic{Rule: "GRT201", Remediation: err.Error()}
-	} else if data, err := exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput(); err != nil {
-		err := typeScriptCommandError("typecheck TypeScript project", string(data), err)
-		diagnostic = &typeScriptDiagnostic{Rule: "GRT100", Remediation: err.Error()}
+		diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT201", Remediation: err.Error()})
+	} else {
+		root, err := typeScriptFramework("")
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command("node", typeScriptScript(root, "check-cli"), ".")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		data, runErr := cmd.Output()
+		if len(data) > 0 {
+			if err := json.Unmarshal(data, &diagnostics); err != nil {
+				return fmt.Errorf("decode TypeScript diagnostics: %w", err)
+			}
+		} else if runErr != nil {
+			return typeScriptCommandError("analyze TypeScript project", stderr.String(), runErr)
+		}
+		if runErr != nil && len(diagnostics) == 0 {
+			return typeScriptCommandError("analyze TypeScript project", stderr.String(), runErr)
+		}
+		if len(diagnostics) == 0 {
+			if data, err := exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput(); err != nil {
+				diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT100", Remediation: typeScriptCommandError("typecheck TypeScript project", string(data), err).Error()})
+			}
+		}
 	}
 	if asJSON {
-		diagnostics := []typeScriptDiagnostic{}
-		if diagnostic != nil {
-			diagnostics = append(diagnostics, *diagnostic)
-		}
 		if err := json.NewEncoder(os.Stdout).Encode(diagnostics); err != nil {
 			return err
 		}
-	} else if diagnostic != nil {
-		fmt.Fprintln(os.Stderr, diagnostic.Rule, diagnostic.Remediation)
+	} else {
+		for _, d := range diagnostics {
+			fmt.Fprintf(os.Stderr, "%s %s:%d:%d %s\n%s\n", d.Rule, d.File, d.Line, d.Column, d.Message, d.Remediation)
+		}
 	}
-	if diagnostic != nil {
-		return errors.New("groot checks failed (1)")
+	if len(diagnostics) > 0 {
+		return fmt.Errorf("groot checks failed (%d)", len(diagnostics))
 	}
 	return nil
 }

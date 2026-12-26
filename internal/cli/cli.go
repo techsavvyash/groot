@@ -20,6 +20,13 @@ const usage = `Usage:
   groot plan [--json]
   groot apply [--expect ID] [--json]
   groot inspect [--ir-version 1.0|2.0 | --full] [--json]
+  groot inspect service|providers|workflow|errors [ID]
+  groot graph [--json|--mermaid]
+  groot impact ID
+  groot context ID
+  groot diff --base FILE_OR_GITREF [--json] [--fail-on breaking]
+  groot workspace inspect|graph|check
+  groot storage check
   groot wire
   groot check [--json]
   groot test
@@ -44,7 +51,14 @@ func Run(args []string) error {
 		return runGeneration(args[1:])
 	case "plan", "apply":
 		return runPlanCommand(args[0], args[1:])
+	case "graph", "impact", "context", "workspace", "storage":
+		return runQuery(args[0], args[1:])
+	case "diff":
+		return runModelDiff(args[1:])
 	case "inspect":
+		if handled, err := inspectSection(args[1:]); handled {
+			return err
+		}
 		options, err := parseInspect(args[1:])
 		if err != nil {
 			return err
@@ -85,6 +99,14 @@ func Run(args []string) error {
 		}
 		manifest, err := project.Load(".")
 		if err != nil {
+			return err
+		}
+		if err := checkAuthoredModel(manifest.Language); err != nil {
+			if asJSON {
+				if encodeErr := writeConfigJSON([]map[string]string{{"rule": "GRT301", "remediation": err.Error()}}); encodeErr != nil {
+					return encodeErr
+				}
+			}
 			return err
 		}
 		if manifest.Language == "typescript" {

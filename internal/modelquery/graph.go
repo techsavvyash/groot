@@ -1,0 +1,211 @@
+// Package modelquery derives cross-references and compatibility results from IR 2.0.
+package modelquery
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+type Record = map[string]any
+
+type Node struct {
+	ID      string `json:"id"`
+	Section string `json:"section"`
+}
+
+type Edge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Kind string `json:"kind"`
+}
+
+type Graph struct {
+	Nodes []Node `json:"nodes"`
+	Edges []Edge `json:"edges"`
+}
+
+type Index struct {
+	Graph Graph
+	Items map[string]Record
+}
+
+func Text(record Record, key string) string {
+	value, _ := record[key].(string)
+	return value
+}
+
+func Rows(record Record, key string) []Record {
+	list, _ := record[key].([]any)
+	out := make([]Record, 0, len(list))
+	for _, element := range list {
+		if item, ok := element.(Record); ok {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func Build(model Record) Index {
+	index := Index{Graph: Graph{Nodes: []Node{}, Edges: []Edge{}}, Items: map[string]Record{}}
+	for _, section := range slices.Sorted(maps.Keys(model)) {
+		for _, record := range Rows(model, section) {
+			id := Text(record, "id")
+			if section == "configuration" {
+				id = "config:" + Text(record, "key")
+			}
+			if id != "" {
+				index.Graph.Nodes = append(index.Graph.Nodes, Node{ID: id, Section: section})
+				index.Items[id] = record
+			}
+		}
+	}
+	seen := map[Edge]bool{}
+	add := func(edge Edge) {
+		if edge.From != edge.To && index.Items[edge.From] != nil && index.Items[edge.To] != nil && !seen[edge] {
+			index.Graph.Edges = append(index.Graph.Edges, edge)
+			seen[edge] = true
+		}
+	}
+	for _, node := range index.Graph.Nodes {
+		addReferences(node.ID, index.Items[node.ID], add)
+	}
+	for _, binding := range Rows(model, "bindings") {
+		requirement := Text(binding, "requirementId")
+		target := Text(binding, "targetId")
+		add(Edge{From: requirement, To: target, Kind: "binding"})
+		add(Edge{From: Text(index.Items[requirement], "consumerId"), To: target, Kind: "dependsOn"})
+	}
+	slices.SortFunc(index.Graph.Nodes, func(a, b Node) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(index.Graph.Edges, func(a, b Edge) int {
+		if a.From != b.From {
+			return strings.Compare(a.From, b.From)
+		}
+		if a.To != b.To {
+			return strings.Compare(a.To, b.To)
+		}
+		return strings.Compare(a.Kind, b.Kind)
+	})
+	return index
+}
+
+var refFields = []string{"moduleId", "portId", "portIds", "imports", "exports", "providerId", "operationId", "operationIds", "hostId", "consumerId", "consumerIds", "producerId", "payloadTypeId", "inputTypeId", "outputTypeId", "baseTypeId", "keyTypeId", "typeId", "elementTypeId", "memberTypeIds", "argumentTypeIds", "inputs", "outputs", "errorIds", "atomicWith", "targetId", "recordTypeId", "fromId"}
+
+func addReferences(from string, record Record, add func(Edge)) {
+	for _, key := range refFields {
+		if key == "consumerId" || key == "fromId" {
+			add(Edge{From: Text(record, key), To: from, Kind: key})
+			continue
+		}
+		if value := Text(record, key); value != "" {
+			add(Edge{From: from, To: value, Kind: key})
+		}
+		if list, ok := record[key].([]any); ok {
+			for _, element := range list {
+				if value, ok := element.(string); ok {
+					add(Edge{From: from, To: value, Kind: key})
+				}
+			}
+		}
+	}
+	for _, key := range []string{"selectorKey", "key"} {
+		if value := Text(record, key); value != "" {
+			add(Edge{From: from, To: "config:" + value, Kind: key})
+		}
+	}
+	if list, ok := record["configKeys"].([]any); ok {
+		for _, item := range list {
+			if key, ok := item.(string); ok {
+				add(Edge{From: from, To: "config:" + key, Kind: "configKeys"})
+			}
+		}
+	}
+	for _, value := range record {
+		switch child := value.(type) {
+		case Record:
+			addReferences(from, child, add)
+		case []any:
+			for _, item := range child {
+				if object, ok := item.(Record); ok {
+					addReferences(from, object, add)
+				}
+			}
+		}
+	}
+}
+
+type Impact struct {
+	ID         string   `json:"id"`
+	Dependents []string `json:"dependents"`
+}
+
+func (index Index) Impact(id string) (Impact, error) {
+	result := Impact{ID: id, Dependents: []string{}}
+	if index.Items[id] == nil {
+		return result, fmt.Errorf("unknown identifier %s", id)
+	}
+	reverse := map[string][]string{}
+	for _, edge := range index.Graph.Edges {
+		reverse[edge.To] = append(reverse[edge.To], edge.From)
+	}
+	seen := map[string]bool{id: true}
+	queue := []string{id}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		for _, item := range reverse[next] {
+			if seen[item] {
+				continue
+			}
+			seen[item] = true
+			queue = append(queue, item)
+			result.Dependents = append(result.Dependents, item)
+		}
+	}
+	slices.Sort(result.Dependents)
+	return result, nil
+}
+
+type Context struct {
+	ID    string            `json:"id"`
+	Items map[string]Record `json:"items"`
+	Graph Graph             `json:"graph"`
+}
+
+func (index Index) Context(id string) (Context, error) {
+	result := Context{ID: id, Items: map[string]Record{}, Graph: Graph{Nodes: []Node{}, Edges: []Edge{}}}
+	if item := index.Items[id]; item != nil {
+		result.Items[id] = item
+	} else {
+		return result, fmt.Errorf("unknown identifier %s", id)
+	}
+	for _, edge := range index.Graph.Edges {
+		if edge.From == id || edge.To == id {
+			result.Graph.Edges = append(result.Graph.Edges, edge)
+			result.Items[edge.From] = index.Items[edge.From]
+			result.Items[edge.To] = index.Items[edge.To]
+		}
+	}
+	for _, node := range index.Graph.Nodes {
+		if result.Items[node.ID] != nil {
+			result.Graph.Nodes = append(result.Graph.Nodes, node)
+		}
+	}
+	return result, nil
+}
+
+func Mermaid(graph Graph) string {
+	var output strings.Builder
+	output.WriteString("flowchart LR\n")
+	labels := map[string]string{}
+	for i, node := range graph.Nodes {
+		label := fmt.Sprintf("n%d", i)
+		labels[node.ID] = label
+		fmt.Fprintf(&output, "  %s[%q]\n", label, node.ID)
+	}
+	for _, edge := range graph.Edges {
+		fmt.Fprintf(&output, "  %s -->|%s| %s\n", labels[edge.From], edge.Kind, labels[edge.To])
+	}
+	return output.String()
+}

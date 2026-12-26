@@ -307,14 +307,22 @@ export function model(root: string) {
       true,
     )
     const imported = new Map<string, string>()
+    const runNames = new Set<string>()
     for (const statement of source.statements)
       if (
         ts.isImportDeclaration(statement) &&
         statement.importClause?.namedBindings &&
         ts.isNamedImports(statement.importClause.namedBindings)
       )
-        for (const e of statement.importClause.namedBindings.elements)
+        for (const e of statement.importClause.namedBindings.elements) {
           imported.set(e.name.text, e.propertyName?.text ?? e.name.text)
+          if (
+            ts.isStringLiteral(statement.moduleSpecifier) &&
+            statement.moduleSpecifier.text === "@groot/typescript-runtime" &&
+            (e.propertyName?.text ?? e.name.text) === "run"
+          )
+            runNames.add(e.name.text)
+        }
     function property(
       object: ts.ObjectLiteralExpression,
       name: string,
@@ -390,7 +398,11 @@ export function model(root: string) {
                 ts.isBinaryExpression(value) &&
                 value.operatorToken.kind ===
                   ts.SyntaxKind.AmpersandAmpersandToken &&
-                value.left.kind === ts.SyntaxKind.TrueKeyword)
+                value.left.kind === ts.SyntaxKind.TrueKeyword &&
+                ts.isPropertyAccessExpression(value.right) &&
+                ts.isIdentifier(value.right.expression) &&
+                value.right.expression.text === "options" &&
+                value.right.name.text === field)
             )
           }
           for (const transport of ["http", "mcp"] as const) {
@@ -458,7 +470,16 @@ export function model(root: string) {
       }
       ts.forEachChild(node, visit)
     }
-    visit(source)
+    function findRun(node: ts.Node): void {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        runNames.has(node.expression.text)
+      )
+        for (const arg of node.arguments) visit(arg)
+      else ts.forEachChild(node, findRun)
+    }
+    findRun(source)
   }
   operations.sort((a, b) =>
     String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0,

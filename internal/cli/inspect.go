@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	gomodel "github.com/techsavvyash/groot/backends/go/model"
@@ -107,4 +108,17 @@ func inspectTypeScriptModel(dir string) (map[string]any, error) {
 		return nil, fmt.Errorf("invalid TypeScript IR 2.0 response")
 	}
 	return model, nil
+}
+
+func checkAuthoredModel(language string) error {
+	pattern := "internal/*/groot.model.yaml"
+	if language == "typescript" {
+		pattern = "src/modules/*/groot.model.yaml"
+	}
+	files, err := filepath.Glob(pattern)
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	_, err = fullModel(".")
+	return err
 }

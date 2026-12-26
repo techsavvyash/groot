@@ -416,7 +416,7 @@ func validateTransaction(transaction string, steps map[string]row, incoming map[
 		tag := text(step, "transaction")
 		switch text(step, "kind") {
 		case "publish":
-			if tag == transaction && state != committed || tag == "" && state&active != 0 {
+			if tag == transaction && state != committed || tag == "" && state&(active|rolledBack) != 0 {
 				return 0, fmt.Errorf("%s publishes before transaction %s commits", id, transaction)
 			}
 		case "begin", "commit", "rollback":

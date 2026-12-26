@@ -101,6 +101,11 @@ func Build(root, name, language string, native map[string]any, definitions []con
 	return model, nil
 }
 
+// Normalize converts numbers and records to the portable in-memory representation.
+func Normalize(input map[string]any) (map[string]any, error) {
+	return normalize(input)
+}
+
 func normalize(input row) (row, error) {
 	data, err := json.Marshal(input)
 	if err != nil {
@@ -317,6 +322,10 @@ func enrichOperation(existing, authored row) error {
 			return errors.New("native source and evidence are owned by the backend")
 		}
 		if current, ok := existing[key]; ok {
+			if key == "kind" && current == "operation" && (value == "command" || value == "query") {
+				existing[key] = value
+				continue
+			}
 			first, _ := json.Marshal(current)
 			second, _ := json.Marshal(value)
 			if !bytes.Equal(first, second) {
