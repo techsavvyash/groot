@@ -51,6 +51,10 @@ def exercise(cli, work, env, lang):
     if lang == "typescript":
         run(moved, env, "npm", "ci", "--no-audit", "--no-fund")
         run(moved, env, "npm", "run", "typecheck")
+        storage = moved / runtime.relative_to(app) / "storage"
+        assert (storage / "dist/index.d.ts").is_file()
+        assert (storage / "dist/index.js").is_file()
+        assert not (moved / "node_modules/@effect/sql-pg").exists(), "unused driver installed in starter"
     else:
         run(moved, env, "go", "test", "./...")
         # The service may not import every package in its runtime yet. Compile

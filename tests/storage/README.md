@@ -6,7 +6,8 @@ This is a fixture for Groot. Inventory rules belong to the fixture. The runtime 
 python3 tests/storage/recovery.py
 python3 tests/storage/postgres.py --restore -- psql -X -c 'SELECT current_database()'
 python3 tests/storage/cross.py --schema-only
-python3 tests/storage/cross.py --language go
+python3 tests/storage/cross.py --language both
+python3 tests/storage/generated.py
 (cd tests/storage/go && GOWORK=off python3 ../postgres.py -- go test -race -count=1 ./...)
 ```
 
@@ -27,5 +28,7 @@ Keep delivery outside the command transaction. Reclaim only expired leases, reje
 `go/inventory/command.go` defines the use case and its interfaces without importing the database, protocols or Groot. The memory adapter supplies a draft copy of the state. The PostgreSQL adapter supplies ports bound to one SQL transaction. These use the same scenarios. The Go module under `go/` keeps the PostgreSQL driver out of unrelated services.
 
 The independent `cross.py` verifier checks the rows with SQL. It holds a row lock until PostgreSQL observes two waiting contenders, releases the lock and checks which writes committed. It installs temporary rejecting triggers on receipt, audit and outbox inserts in turn. Every injected failure must preserve the initial state and leave the key free for reuse. Finally it dumps the original database, restores it into a separate database and retries authorized, revoked and conflicting commands. The restored state must remain unchanged.
+
+Run `npm ci` at the repository root before using the TypeScript probe. The harness alternates languages on the same database, swaps caller order and replays receipts after restoration. The standalone `generated.py` exercise also compiles an application, switches between a shared memory adapter and PostgreSQL and checks migration history through the CLI.
 
 Each probe reads a single JSON line containing `workspace`, `actor`, `authorized` and `intent`. It returns a JSON line with the stable outcome and, for a successful command or replay, the original available quantity and version. Probes use the test harness's private PostgreSQL socket.

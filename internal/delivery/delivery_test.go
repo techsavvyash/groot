@@ -11,6 +11,46 @@ import (
 	"github.com/techsavvyash/groot/internal/modelquery"
 )
 
+func TestDigestIncludesDatabaseInputs(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, path := range []string{"node_modules/@groot/typescript-runtime/dist", "node_modules/@groot/typescript-storage/dist", "migrations", "storage"} {
+		if err := root.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := root.WriteFile("package.json", []byte(`{"dependencies":{"@groot/typescript-storage":"file:../storage"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"migrations/001_create.sql", "node_modules/@groot/typescript-storage/dist/index.js", "storage/postgres.sql"} {
+		digest := func() string {
+			t.Helper()
+			var id string
+			var err error
+			if path == "storage/postgres.sql" {
+				id, err = RuntimeFilesDigest(dir, "go")
+			} else {
+				id, err = SourceDigest(root, "typescript")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		before := digest()
+		if err := root.WriteFile(path, []byte("additional input"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if digest() == before {
+			t.Errorf("%s did not affect the build identity", path)
+		}
+	}
+}
+
 func TestPublishOwnsOnlyArtifactsAndChecksStaleness(t *testing.T) {
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)

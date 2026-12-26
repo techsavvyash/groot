@@ -36,53 +36,30 @@ func Vendor(project, framework, language string) error {
 		return err
 	}
 	defer root.Close()
-	native, err := os.OpenRoot(filepath.Join(framework, "runtimes", language))
-	if err != nil {
+	content := map[string]filetree.File{}
+	base := filepath.Join(BundleDir, language)
+	if err := collectRuntimeAssets(content, filepath.Join(framework, "runtimes", language), base, language); err != nil {
 		return err
 	}
-	defer native.Close()
-	content := map[string]filetree.File{}
-	err = fs.WalkDir(native.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == "." {
-			return nil
-		}
-		if entry.IsDir() {
-			if strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" || entry.Name() == "test" || entry.Name() == "tests" ||
-				language == "typescript" && path != "dist" && !strings.HasPrefix(path, "dist/") {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !runtimeAsset(path, language) {
-			return nil
-		}
-		file, err := filetree.Read(native, filepath.FromSlash(path))
-		if err != nil {
-			return err
-		}
-		data := file.Data
-		if language == "typescript" && path == "package.json" {
-			var pkg map[string]any
-			if err := json.Unmarshal(data, &pkg); err != nil {
+	// Keep the optional PostgreSQL adapter next to the pinned runtime. No
+	// database dependencies are installed until a service opts into the driver.
+	if language == "typescript" {
+		storage := filepath.Join(framework, "runtimes", "typescript-storage")
+		if info, err := os.Stat(storage); err == nil && info.IsDir() {
+			if err := collectRuntimeAssets(content, storage, filepath.Join(base, "storage"), language); err != nil {
 				return err
 			}
-			delete(pkg, "devDependencies")
-			delete(pkg, "scripts")
-			pkg["grootRuntimeABI"] = RuntimeABI
-			data, err = json.MarshalIndent(pkg, "", "  ")
-			if err != nil {
-				return err
+			for _, path := range []string{"package.json", "dist/index.js", "dist/index.d.ts"} {
+				if !content[filepath.Join(base, "storage", path)].Exists() {
+					return errors.New("TypeScript storage runtime is incomplete. Build the toolkit before pinning it")
+				}
 			}
-			data = append(data, '\n')
+			// Applications created by older toolkits ignore every dist directory.
+			// Keep this exception inside the pinned package, including on upgrade.
+			content[filepath.Join(base, "storage", ".gitignore")] = filetree.ExistingFile([]byte("!/dist/\n!/dist/**\n"), 0644)
+		} else if !os.IsNotExist(err) {
+			return errors.New("invalid TypeScript storage runtime directory")
 		}
-		content[filepath.Join(BundleDir, language, filepath.FromSlash(path))] = filetree.ExistingFile(data, 0644)
-		return nil
-	})
-	if err != nil {
-		return err
 	}
 	meta := bundle{Version: 1, Toolkit: Revision, Language: language, ABI: RuntimeABI, Files: map[string]string{}}
 	var changes []filetree.Change
@@ -120,6 +97,53 @@ func Vendor(project, framework, language string) error {
 	return filetree.Apply(root, changes)
 }
 
+func collectRuntimeAssets(content map[string]filetree.File, src, destination, language string) error {
+	native, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer native.Close()
+	return fs.WalkDir(native.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == "." {
+			return nil
+		}
+		if entry.IsDir() {
+			if strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" || entry.Name() == "test" || entry.Name() == "tests" ||
+				language == "typescript" && path != "dist" && !strings.HasPrefix(path, "dist/") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !runtimeAsset(path, language) {
+			return nil
+		}
+		file, err := filetree.Read(native, filepath.FromSlash(path))
+		if err != nil {
+			return err
+		}
+		data := file.Data
+		if language == "typescript" && path == "package.json" {
+			var pkg map[string]any
+			if err := json.Unmarshal(data, &pkg); err != nil {
+				return err
+			}
+			delete(pkg, "devDependencies")
+			delete(pkg, "scripts")
+			pkg["grootRuntimeABI"] = RuntimeABI
+			data, err = json.MarshalIndent(pkg, "", "  ")
+			if err != nil {
+				return err
+			}
+			data = append(data, '\n')
+		}
+		content[filepath.Join(destination, filepath.FromSlash(path))] = filetree.ExistingFile(data, 0644)
+		return nil
+	})
+}
+
 func runtimeAsset(path, language string) bool {
 	name := filepath.Base(path)
 	if name == "LICENSE" || name == "LICENSE.md" || name == "NOTICE" {
@@ -129,6 +153,7 @@ func runtimeAsset(path, language string) bool {
 		return name == "go.mod" || name == "go.sum" || path == "storage/postgres.sql" ||
 			strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
 	}
+	path = strings.TrimPrefix(path, "storage/")
 	if path == "package.json" {
 		return true
 	}
@@ -216,6 +241,9 @@ func VerifyBundle(root *os.Root, language string) error {
 	required := []string{"go.mod"}
 	if language == "typescript" {
 		required = []string{"package.json", "dist/index.js", "dist/index.d.ts"}
+		if _, available := meta.Files[BundleDir+"/typescript/storage/package.json"]; available {
+			required = append(required, "storage/dist/index.js", "storage/dist/index.d.ts")
+		}
 	}
 	for _, path := range required {
 		if meta.Files[BundleDir+"/"+language+"/"+path] == "" {
@@ -263,7 +291,17 @@ func digest(data []byte) string {
 // InstalledTypeScriptRuntime accepts an ordinary installed package or the one
 // project-local link created by npm for a checked-in Groot runtime bundle.
 func InstalledTypeScriptRuntime(root *os.Root) (string, error) {
-	path := filepath.Join("node_modules", "@groot", "typescript-runtime")
+	return installedTypeScriptPackage(root, "typescript-runtime", BundleDir+"/typescript")
+}
+
+// InstalledTypeScriptStorage verifies the optional adapter's own link. Never
+// accept the core runtime link in its place, even at the same package version.
+func InstalledTypeScriptStorage(root *os.Root) (string, error) {
+	return installedTypeScriptPackage(root, "typescript-storage", BundleDir+"/typescript/storage")
+}
+
+func installedTypeScriptPackage(root *os.Root, name, bundled string) (string, error) {
+	path := filepath.Join("node_modules", "@groot", name)
 	info, err := root.Lstat(path)
 	if err != nil {
 		return "", err
@@ -278,7 +316,7 @@ func InstalledTypeScriptRuntime(root *os.Root) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	bundle := filepath.FromSlash(BundleDir + "/typescript")
+	bundle := filepath.FromSlash(bundled)
 	if filepath.IsAbs(link) || filepath.Clean(filepath.Join(filepath.Dir(path), link)) != bundle {
 		return "", errors.New("installed TypeScript runtime link does not point to the pinned project bundle")
 	}
@@ -346,6 +384,18 @@ func referencesBundle(root *os.Root, language string) (bool, error) {
 	locked := pkgLock.Packages["node_modules/@groot/typescript-runtime"]
 	if !locked.Link || filepath.Clean(locked.Resolved) != filepath.FromSlash(BundleDir+"/typescript") || pkgLock.Packages[""].Dependencies["@groot/typescript-runtime"] != dependency {
 		return false, errors.New("package-lock.json does not point to the pinned TypeScript runtime")
+	}
+	const storage = "@groot/typescript-storage"
+	if api, present := pkg.Dependencies[storage]; present {
+		expected := filepath.FromSlash(BundleDir + "/typescript/storage")
+		entry := pkgLock.Packages["node_modules/"+storage]
+		if !strings.HasPrefix(api, "file:") || filepath.Clean(strings.TrimPrefix(api, "file:")) != expected ||
+			!entry.Link || filepath.Clean(entry.Resolved) != expected || pkgLock.Packages[""].Dependencies[storage] != api {
+			return false, errors.New("the TypeScript storage dependency must point to the pinned storage package")
+		}
+		if _, err := root.Stat(filepath.Join(expected, "package.json")); err != nil {
+			return false, errors.New("missing pinned TypeScript storage package")
+		}
 	}
 	return true, nil
 }

@@ -3,13 +3,14 @@
   "private": true,
   "workspaces": [
     "backends/typescript",
-    "runtimes/typescript"
+    "runtimes/typescript",
+    "runtimes/typescript-storage"
   ],
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "npm run build --workspace @groot/typescript-runtime && npm run build --workspace @groot/typescript-backend",
+    "build": "npm run build --workspace @groot/typescript-runtime && npm run build --workspace @groot/typescript-storage && npm run build --workspace @groot/typescript-backend",
     "pretypecheck": "npm run build --workspace @groot/typescript-runtime",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm test --workspaces",

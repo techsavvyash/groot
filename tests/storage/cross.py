@@ -186,7 +186,7 @@ def check_restore(server, probes, committed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--language", choices=("go", "typescript", "both"), default="go")
+    parser.add_argument("--language", choices=("go", "typescript", "both"), default="both")
     parser.add_argument("--schema-only", action="store_true", help="Verify the shared migration, seed and restore harness")
     args = parser.parse_args()
     binary = os.environ.get("GROOT_PG_BINDIR") or str(Path(shutil.which("initdb")).parent)

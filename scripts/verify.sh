@@ -57,9 +57,10 @@ python3 tests/delivery/upgrade.py
 if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -v initdb >/dev/null; then
   python3 tests/storage/recovery.py
   python3 tests/storage/postgres.py -- go test -race -count=1 ./internal/migration
+  python3 tests/storage/postgres.py -- npm test --workspace @groot/typescript-storage
   python3 tests/storage/generated.py
   (cd tests/storage/go && GOWORK=off python3 ../postgres.py -- go test -race -count=1 ./...)
-  python3 tests/storage/cross.py --language go
+  python3 tests/storage/cross.py --language both
 else
   echo "PostgreSQL server tools unavailable. Set GROOT_PG_BINDIR or require them with GROOT_VERIFY_POSTGRES=1."
 fi

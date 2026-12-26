@@ -62,7 +62,7 @@ func TypeScriptAssets(project *os.Root, compiled string, name string) (map[strin
 		if path == "" || pkg.Dev {
 			continue
 		}
-		if path == toolkit.BundleDir+"/typescript" {
+		if path == toolkit.BundleDir+"/typescript" || path == toolkit.BundleDir+"/typescript/storage" {
 			continue
 		}
 		local := filepath.FromSlash(path)
@@ -71,17 +71,27 @@ func TypeScriptAssets(project *os.Root, compiled string, name string) (map[strin
 			return nil, errors.New("TypeScript delivery requires pinned, installed production packages")
 		}
 		if pkg.Link {
-			if path != "node_modules/@groot/typescript-runtime" || filepath.ToSlash(filepath.Clean(filepath.FromSlash(pkg.Resolved))) != toolkit.BundleDir+"/typescript" {
+			link := toolkit.BundleDir + "/typescript"
+			resolve := toolkit.InstalledTypeScriptRuntime
+			switch path {
+			case "node_modules/@groot/typescript-storage":
+				link += "/storage"
+				resolve = toolkit.InstalledTypeScriptStorage
+			case "node_modules/@groot/typescript-runtime":
+			default:
 				return nil, errors.New("unexpected linked production dependency")
 			}
-			source, err = toolkit.InstalledTypeScriptRuntime(project)
+			if filepath.ToSlash(filepath.Clean(filepath.FromSlash(pkg.Resolved))) != link {
+				return nil, errors.New("unexpected pinned dependency target")
+			}
+			source, err = resolve(project)
 			if err != nil {
 				return nil, err
 			}
-			if source != filepath.FromSlash(toolkit.BundleDir+"/typescript") {
+			if source != filepath.FromSlash(link) {
 				return nil, errors.New("TypeScript runtime lock and installed package differ")
 			}
-			pkg = manifest.Packages[toolkit.BundleDir+"/typescript"]
+			pkg = manifest.Packages[link]
 		}
 		pkg.Resolved = ""
 		file, err := filetree.Read(project, filepath.Join(source, "package.json"))
@@ -104,7 +114,11 @@ func TypeScriptAssets(project *os.Root, compiled string, name string) (map[strin
 			if strings.HasPrefix(entry.Name(), ".env") || entry.Name() == ".npmrc" || strings.HasSuffix(entry.Name(), ".map") {
 				return true
 			}
-			return path == "src" && local == filepath.Join("node_modules", "@groot", "typescript-runtime")
+			if local == filepath.Join("node_modules", "@groot", "typescript-runtime") {
+				return path == "src" || path == "storage"
+			}
+			return (path == "src" || path == ".gitignore" || path == "test") &&
+				local == filepath.Join("node_modules", "@groot", "typescript-storage")
 		}); err != nil {
 			return nil, err
 		}

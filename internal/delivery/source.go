@@ -30,9 +30,9 @@ func SourceDigest(root *os.Root, language string) (string, error) {
 			sources[name] = digest(file.Data)
 		}
 	}
-	bases := []string{"src"}
+	bases := []string{"src", "migrations"}
 	if language == "go" {
-		bases = []string{"cmd", "internal", "pkg"}
+		bases = []string{"cmd", "internal", "pkg", "migrations"}
 	}
 	for _, base := range bases {
 		err := fs.WalkDir(root.FS(), base, func(path string, entry fs.DirEntry, err error) error {
@@ -44,7 +44,7 @@ func SourceDigest(root *os.Root, language string) (string, error) {
 			}
 			name := entry.Name()
 			extension := filepath.Ext(name)
-			if name != "groot.model.yaml" && extension != ".go" && extension != ".ts" && extension != ".mts" &&
+			if name != "groot.model.yaml" && extension != ".sql" && extension != ".go" && extension != ".ts" && extension != ".mts" &&
 				extension != ".cts" && extension != ".tsx" && extension != ".js" && extension != ".mjs" && extension != ".cjs" {
 				return nil
 			}
@@ -82,6 +82,31 @@ func runtimeSourceDigest(root *os.Root, language string) (string, error) {
 			return "", err
 		}
 		base = filepath.Join(root.Name(), installed, "dist")
+		manifest, err := filetree.Read(root, "package.json")
+		if err != nil {
+			return "", err
+		}
+		var pkg struct{ Dependencies map[string]string }
+		if manifest.Exists() {
+			if err := json.Unmarshal(manifest.Data, &pkg); err != nil {
+				return "", errors.New("invalid TypeScript application package")
+			}
+		}
+		if pkg.Dependencies["@groot/typescript-storage"] != "" {
+			storage, err := toolkit.InstalledTypeScriptStorage(root)
+			if err != nil {
+				return "", err
+			}
+			coreHash, err := RuntimeFilesDigest(base, language)
+			if err != nil {
+				return "", err
+			}
+			storageHash, err := RuntimeFilesDigest(filepath.Join(root.Name(), storage, "dist"), language)
+			if err != nil {
+				return "", err
+			}
+			return digest([]byte(coreHash + "\n" + storageHash)), nil
+		}
 	} else {
 		command := exec.Command("go", "list", "-m", "-json", "github.com/techsavvyash/groot/runtimes/go")
 		command.Dir = root.Name()
@@ -124,7 +149,7 @@ func RuntimeFilesDigest(dir, language string) (string, error) {
 		}
 		name := entry.Name()
 		if language == "go" {
-			if !strings.HasSuffix(name, ".go") && name != "go.mod" && name != "go.sum" || strings.HasSuffix(name, "_test.go") {
+			if !strings.HasSuffix(name, ".go") && name != "go.mod" && name != "go.sum" && path != "storage/postgres.sql" || strings.HasSuffix(name, "_test.go") {
 				return nil
 			}
 		} else if !strings.HasSuffix(name, ".js") && !strings.HasSuffix(name, ".mjs") && !strings.HasSuffix(name, ".cjs") {

@@ -98,6 +98,9 @@ tar -xf "$stage/source.tar" -C "$stage/source"
         -o "$stage/groot" ./cmd/groot
     npm ci --ignore-scripts --no-audit --no-fund
     npm run build --workspace @groot/typescript-runtime
+    if [ -d runtimes/typescript-storage ]; then
+        npm run build --workspace @groot/typescript-storage
+    fi
 )
 "$stage/groot" version --json > /dev/null
 
@@ -105,6 +108,9 @@ mkdir -p "$stage/toolkit/backends" "$stage/toolkit/runtimes"
 cp "$stage/source/package.json" "$stage/source/package-lock.json" "$stage/toolkit/"
 cp -R "$stage/source/backends/typescript" "$stage/toolkit/backends/"
 cp -R "$stage/source/runtimes/go" "$stage/source/runtimes/typescript" "$stage/toolkit/runtimes/"
+if [ -d "$stage/source/runtimes/typescript-storage" ]; then
+    cp -R "$stage/source/runtimes/typescript-storage" "$stage/toolkit/runtimes/"
+fi
 mv "$stage/source/node_modules" "$stage/toolkit/node_modules"
 printf '%s\n' "$commit" > "$stage/toolkit/TOOLKIT_VERSION"
 
