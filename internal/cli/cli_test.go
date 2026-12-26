@@ -28,3 +28,23 @@ func TestParseNewRejectsExtraArguments(t *testing.T) {
 		t.Fatal("parseNew accepted an extra positional argument")
 	}
 }
+
+func TestParseConfigSupportsFlagsAroundArguments(t *testing.T) {
+	got, err := parseConfig([]string{"--env", "production", "explain", "--json", "payments.max_amount"})
+	if err != nil || got.command != "explain" || !got.asJSON || got.env != "production" ||
+		len(got.args) != 1 || got.args[0] != "payments.max_amount" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, args := range [][]string{
+		{"list", "ignored"},
+		{"explain"},
+		{"diff", "development"},
+		{"validate", "--env"},
+		{"validate", "--env="},
+		{"validate", "--env", "--json"},
+	} {
+		if _, err := parseConfig(args); err == nil {
+			t.Errorf("parseConfig accepted %q", args)
+		}
+	}
+}

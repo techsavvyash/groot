@@ -6,7 +6,7 @@
   "type": "array",
   "items": { "$ref": "#/$defs/definition" },
   "$defs": {
-    "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$" },
+    "key": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*$" },
     "condition": {
       "type": "object",
       "additionalProperties": false,

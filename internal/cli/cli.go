@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 
 	backend "github.com/techsavvyash/groot/backends/go"
 	"github.com/techsavvyash/groot/internal/ir"
+	"github.com/techsavvyash/groot/internal/project"
 )
 
 const usage = `Usage:
@@ -18,6 +20,8 @@ const usage = `Usage:
   groot inspect [--json]
   groot wire
   groot check [--json]
+  groot test
+  groot config list|schema|sync|validate|explain KEY|diff ENV ENV [--json] [--env ENV]
   groot dev
   groot run
   groot build`
@@ -32,11 +36,17 @@ func Run(args []string) error {
 		return nil
 	case "new":
 		return newProject(args[1:])
+	case "config":
+		return runConfig(args[1:])
 	case "generate":
 		if len(args) != 3 {
 			return errors.New(usage)
 		}
-		if isTypeScriptProject() {
+		manifest, err := project.Load(".")
+		if err != nil {
+			return err
+		}
+		if manifest.Language == "typescript" {
 			return generateTypeScript(args[1], args[2])
 		}
 		return backend.Generate(args[1], args[2])
@@ -70,13 +80,17 @@ func Run(args []string) error {
 			}
 		}
 		return nil
-	case "check", "wire", "dev", "run", "build":
+	case "check", "wire", "dev", "run", "build", "test":
 		asJSON := args[0] == "check" && len(args) == 2 && args[1] == "--json"
 		if !asJSON && len(args) != 1 {
 			return errors.New(usage)
 		}
-		if isTypeScriptProject() {
-			return runTypeScript(args[0], asJSON)
+		manifest, err := project.Load(".")
+		if err != nil {
+			return err
+		}
+		if manifest.Language == "typescript" {
+			return runTypeScript(args[0], asJSON, manifest)
 		}
 		update := args[0] == "dev" || args[0] == "wire"
 		if err := verify(update, asJSON); err != nil {
@@ -85,8 +99,10 @@ func Run(args []string) error {
 		switch args[0] {
 		case "build":
 			return backend.Build("service")
+		case "test":
+			return runNativeCommand(".", "go", "test", "./...")
 		case "run", "dev":
-			return backend.Serve()
+			return backend.Serve(runtimeEnvironment(manifest)...)
 		default:
 			return nil
 		}
@@ -105,15 +121,19 @@ func newProject(args []string) error {
 	}
 	switch options.language {
 	case "go":
-		return backend.New(options.name, options.module, options.framework)
+		err = backend.New(options.name, options.module, options.framework)
 	case "typescript":
 		if options.module != "" {
 			return errors.New("--module applies to Go projects")
 		}
-		return newTypeScriptProject(options.name, options.framework)
+		err = newTypeScriptProject(options.name, options.framework)
 	default:
 		return fmt.Errorf("unsupported language %q (use go or typescript)", options.language)
 	}
+	if err != nil {
+		return err
+	}
+	return project.Scaffold(options.name, project.Default(options.name, options.language))
 }
 
 type newOptions struct {
@@ -143,11 +163,12 @@ func parseNew(args []string) (newOptions, error) {
 }
 
 func inspectProject() (ir.Application, error) {
-	if isTypeScriptProject() {
-		return inspectTypeScript()
+	manifest, err := project.Load(".")
+	if err != nil {
+		return ir.Application{}, err
 	}
-	if _, err := os.Stat("go.mod"); err != nil {
-		return ir.Application{}, fmt.Errorf("inspect from a service root: %w", err)
+	if manifest.Language == "typescript" {
+		return inspectTypeScript()
 	}
 	return backend.Inspect(".")
 }
@@ -171,4 +192,21 @@ func verify(update, asJSON bool) error {
 		return fmt.Errorf("groot checks failed (%d)", len(diagnostics))
 	}
 	return nil
+}
+
+// runtimeEnvironment gives both native hosts the active project settings. An
+// explicit deployment override takes precedence over a project default.
+func runtimeEnvironment(manifest project.Manifest) []string {
+	env := os.Environ()
+	defaults := []struct{ name, value string }{
+		{"GROOT_HTTP_ENABLED", strconv.FormatBool(manifest.Transports.HTTP.Enabled)},
+		{"GROOT_MCP_ENABLED", strconv.FormatBool(manifest.Transports.MCP.Enabled)},
+		{"GROOT_CONFIG_DIRECTORY", manifest.Config.Directory},
+	}
+	for _, setting := range defaults {
+		if _, found := os.LookupEnv(setting.name); !found {
+			env = append(env, setting.name+"="+setting.value)
+		}
+	}
+	return env
 }

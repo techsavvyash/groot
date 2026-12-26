@@ -68,7 +68,7 @@ func Build(path string) error {
 }
 
 // Launch the binary directly so SIGTERM reaches Groot's graceful shutdown path.
-func Serve() error {
+func Serve(env ...string) error {
 	dir, err := os.MkdirTemp("", "groot-")
 	if err != nil {
 		return err
@@ -79,6 +79,7 @@ func Serve() error {
 		return err
 	}
 	cmd := exec.Command(binary)
+	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
