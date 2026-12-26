@@ -48,6 +48,7 @@ python3 tests/generation/families.py
 python3 tests/delivery/check.py
 python3 tests/delivery/dev.py
 python3 tests/delivery/install.py
+python3 tests/delivery/upgrade.py
 (cd tests/storage/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -v initdb >/dev/null; then
   python3 tests/storage/recovery.py

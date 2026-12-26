@@ -18,6 +18,7 @@ import (
 )
 
 const BundleDir = ".groot/runtime"
+const RuntimeABI = 1
 const bundleManifest = BundleDir + "/manifest.json"
 const goRuntimeModule = "github.com/techsavvyash/groot/runtimes/go"
 
@@ -25,6 +26,7 @@ type bundle struct {
 	Version  int               `json:"version"`
 	Toolkit  string            `json:"toolkitRevision,omitempty"`
 	Language string            `json:"language"`
+	ABI      int               `json:"runtimeABI,omitempty"`
 	Files    map[string]string `json:"files"`
 }
 
@@ -69,6 +71,7 @@ func Vendor(project, framework, language string) error {
 			}
 			delete(pkg, "devDependencies")
 			delete(pkg, "scripts")
+			pkg["grootRuntimeABI"] = RuntimeABI
 			data, err = json.MarshalIndent(pkg, "", "  ")
 			if err != nil {
 				return err
@@ -81,7 +84,7 @@ func Vendor(project, framework, language string) error {
 	if err != nil {
 		return err
 	}
-	meta := bundle{Version: 1, Toolkit: Revision, Language: language, Files: map[string]string{}}
+	meta := bundle{Version: 1, Toolkit: Revision, Language: language, ABI: RuntimeABI, Files: map[string]string{}}
 	var changes []filetree.Change
 	for _, path := range slices.Sorted(maps.Keys(content)) {
 		file, err := filetree.Read(root, path)
@@ -206,8 +209,8 @@ func VerifyBundle(root *os.Root, language string) error {
 			return errors.New("invalid pinned Groot toolkit revision")
 		}
 	}
-	if Revision != "" && meta.Toolkit != Revision {
-		return errors.New("pinned Groot runtime requires its matching toolkit revision")
+	if meta.ABI != 0 && meta.ABI != RuntimeABI {
+		return fmt.Errorf("unsupported pinned Groot runtime ABI %d (supported ABI %d)", meta.ABI, RuntimeABI)
 	}
 	required := []string{"go.mod"}
 	if language == "typescript" {
@@ -344,4 +347,37 @@ func referencesBundle(root *os.Root, language string) (bool, error) {
 		return false, errors.New("package-lock.json does not point to the pinned TypeScript runtime")
 	}
 	return true, nil
+}
+
+// ReplaceInStage removes only the verified runtime owned by the stage, then pins
+// a fresh copy from the requested compatible framework. The live project is untouched.
+func ReplaceInStage(project, framework, language string) error {
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := VerifyBundle(root, language); err != nil {
+		return err
+	}
+	ledger, err := filetree.Read(root, bundleManifest)
+	if err != nil {
+		return err
+	}
+	if !ledger.Exists() {
+		return errors.New("runtime update requires a pinned Groot runtime")
+	}
+	var old bundle
+	if err := json.Unmarshal(ledger.Data, &old); err != nil {
+		return err
+	}
+	for _, path := range slices.Sorted(maps.Keys(old.Files)) {
+		if err := root.Remove(filepath.FromSlash(path)); err != nil {
+			return err
+		}
+	}
+	if err := root.Remove(bundleManifest); err != nil {
+		return err
+	}
+	return Vendor(project, framework, language)
 }

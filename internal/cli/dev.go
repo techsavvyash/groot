@@ -106,6 +106,10 @@ func runDev(manifest project.Manifest) error {
 	}
 	defer listener.Close()
 
+	var target atomic.Pointer[url.URL]
+	server, frontErrors := startDevProxy(listener, &target)
+	defer server.Close()
+
 	var active *devRevision
 	var observed string
 	for {
@@ -160,19 +164,7 @@ func runDev(manifest project.Manifest) error {
 	writeLive()
 	nextLive := time.Now().Add(time.Second)
 
-	var target atomic.Pointer[url.URL]
 	target.Store(active.target)
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(request *httputil.ProxyRequest) {
-			request.SetURL(target.Load())
-			request.Out.Host = request.In.Host
-		},
-		FlushInterval: -1,
-	}
-	server := &http.Server{Handler: devProxyAdmission(proxy), ReadHeaderTimeout: 5 * time.Second}
-	frontErrors := make(chan error, 1)
-	go func() { frontErrors <- server.Serve(listener) }()
-	defer server.Close()
 	fmt.Fprintf(os.Stderr, "groot dev listening on %s\n", listener.Addr())
 
 	type candidate struct {
@@ -277,7 +269,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 			return nil, fmt.Errorf("GRT201 %w", err)
 		}
 	}
-	stage, _, err := stageGoProject(dir, root, manifest.Config.Directory)
+	stage, _, err := stageProject(dir, root, manifest.Config.Directory)
 	root.Close()
 	if err != nil {
 		return nil, err
@@ -489,6 +481,26 @@ func liveCatalog(model modelquery.Record) live.Catalog {
 		catalog.Codes = append(catalog.Codes, modelquery.Text(item, "code"))
 	}
 	return catalog
+}
+
+func startDevProxy(listener net.Listener, target *atomic.Pointer[url.URL]) (*http.Server, <-chan error) {
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.SetURL(target.Load())
+			request.Out.Host = request.In.Host
+		},
+		FlushInterval: -1,
+	}
+	server := &http.Server{Handler: devProxyAdmission(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if target.Load() == nil {
+			http.Error(w, "Development revision is preparing", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})), ReadHeaderTimeout: 5 * time.Second}
+	results := make(chan error, 1)
+	go func() { results <- server.Serve(listener) }()
+	return server, results
 }
 
 func devProxyAdmission(next http.Handler) http.Handler {

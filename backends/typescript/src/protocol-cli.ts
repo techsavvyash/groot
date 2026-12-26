@@ -14,12 +14,16 @@ const scripts = {
   contracts: "contracts-cli",
 } as const
 const protocolVersion = 1
+const runtimeABI = (): number => JSON.parse(
+  fs.readFileSync(path.resolve(source, "../../../runtimes/typescript/package.json"), "utf8"),
+).grootRuntimeABI ?? 1
 
 function main() {
   const [mode, operation, project] = process.argv.slice(2)
   if (mode === "handshake") {
     return {
       protocolVersion,
+      runtimeABI: runtimeABI(),
       backend: "typescript",
       backendVersion: packageVersion("../package.json"),
       runtimeVersion: packageVersion("../../../runtimes/typescript/package.json"),

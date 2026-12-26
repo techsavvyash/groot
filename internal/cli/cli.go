@@ -51,7 +51,8 @@ const usage = `Usage:
   groot run
   groot build
   groot version [--json]
-  groot doctor [--json]`
+  groot doctor [--json]
+  groot runtime update [--dry-run] [--expect ID] [--json]`
 
 func Run(args []string) error {
 	if len(args) == 0 {
@@ -61,6 +62,8 @@ func Run(args []string) error {
 	case "help", "--help", "-h":
 		fmt.Println(usage)
 		return nil
+	case "runtime":
+		return runRuntime(args[1:])
 	case "new":
 		return newProject(args[1:])
 	case "version":
@@ -154,6 +157,11 @@ func Run(args []string) error {
 			return err
 		}
 		if err := verifyPinnedRuntime(manifest); err != nil {
+			if asJSON {
+				if encodeErr := writeConfigJSON([]map[string]string{{"rule": "GRT100", "remediation": err.Error()}}); encodeErr != nil {
+					return encodeErr
+				}
+			}
 			return err
 		}
 		if err := checkAuthoredModel(manifest.Language); err != nil {

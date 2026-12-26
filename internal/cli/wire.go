@@ -128,7 +128,7 @@ func managedWire(dir string, update bool) error {
 	if err != nil {
 		return err
 	}
-	stage, before, err := stageGoProject(dir, root, manifest.Config.Directory)
+	stage, before, err := stageProject(dir, root, manifest.Config.Directory)
 	if err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func committedWire(dir, path string, file filetree.File) bool {
 	return err == nil && bytes.Equal(data, file.Data)
 }
 
-func stageGoProject(dir string, root *os.Root, configDirectory string) (string, map[string]filetree.File, error) {
+func stageProject(dir string, root *os.Root, configDirectory string) (string, map[string]filetree.File, error) {
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
 		return "", nil, err

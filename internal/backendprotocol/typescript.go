@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/techsavvyash/groot/internal/toolkit"
 	"io"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 const Version = 1
 
 type Capabilities struct {
+	RuntimeABI      int      `json:"runtimeABI,omitempty"`
 	ProtocolVersion int      `json:"protocolVersion"`
 	Backend         string   `json:"backend"`
 	BackendVersion  string   `json:"backendVersion"`
@@ -31,7 +33,7 @@ func Check(root string) (Capabilities, error) {
 	if err := invoke(root, &response, "handshake"); err != nil {
 		return response, err
 	}
-	if response.ProtocolVersion != Version || response.Backend != "typescript" ||
+	if response.ProtocolVersion != Version || response.Backend != "typescript" || response.RuntimeABI != 0 && response.RuntimeABI != toolkit.RuntimeABI ||
 		response.BackendVersion == "" || response.RuntimeVersion == "" ||
 		!slices.Contains(response.IRVersions, "1.0") || !slices.Contains(response.IRVersions, "2.0") {
 		return response, errors.New("incompatible TypeScript backend protocol, runtime or IR version")

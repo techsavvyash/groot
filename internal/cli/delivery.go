@@ -36,7 +36,7 @@ func runVersion(args []string) error {
 		fmt.Printf("groot %s (IR 1.0, 2.0; TypeScript protocol %d)\n", cliVersion(), backendprotocol.Version)
 		return nil
 	}
-	return writeConfigJSON(map[string]any{"cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}, "typescriptProtocolVersion": backendprotocol.Version, "toolkitRevision": toolkit.Revision})
+	return writeConfigJSON(map[string]any{"cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}, "typescriptProtocolVersion": backendprotocol.Version, "toolkitRevision": toolkit.Revision, "runtimeABI": toolkit.RuntimeABI})
 }
 
 func runtimeVersion(manifest project.Manifest) (string, error) {
@@ -237,9 +237,21 @@ func verifyTypeScriptRuntime(root *os.Root, version string) error {
 	if err != nil {
 		return err
 	}
-	var installed struct{ Version string }
-	if !file.Exists() || json.Unmarshal(file.Data, &installed) != nil || installed.Version != version {
+	var installed struct {
+		Version string
+		ABI     int `json:"grootRuntimeABI"`
+	}
+	if !file.Exists() || json.Unmarshal(file.Data, &installed) != nil || installed.Version == "" {
 		return errors.New("installed TypeScript runtime is missing or differs from the backend runtime version")
+	}
+	if installed.ABI != 0 && installed.ABI != toolkit.RuntimeABI {
+		return errors.New("unsupported installed TypeScript runtime ABI")
+	}
+	if local == filepath.FromSlash(toolkit.BundleDir+"/typescript") {
+		return nil // The project link and its complete pinned contents were verified.
+	}
+	if installed.Version != version {
+		return errors.New("installed TypeScript runtime differs from the framework runtime. Run npm ci in the project")
 	}
 	framework, err := typeScriptFramework("")
 	if err != nil {

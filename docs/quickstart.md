@@ -83,6 +83,20 @@ Commit `.groot/runtime/`, including its manifest, and your language lockfiles. T
 
 The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/install.py) moves the installed toolkit, makes the original checkout unavailable, and rebuilds both applications from their Git-tracked files. To work on the framework itself, pass `--framework /absolute/path/to/groot` to `groot new` or set `GROOT_FRAMEWORK` to keep a dependency on that checkout. Unset the variable to return to the default pinned runtime.
 
+## Upgrade a pinned runtime
+
+Keep the last tested source revision, including the runtime manifest and lockfiles, in version control. Reinstall the desired Groot toolkit and run these commands inside the service.
+
+```sh
+groot version --json
+groot runtime update --dry-run --json
+groot runtime update --expect ID
+```
+
+Substitute the returned plan ID. An incompatible runtime interface version, edited pinned file or stale plan prevents the update. The preview stages the new runtime and checks a native build or typecheck before listing changes. A different toolkit revision with a compatible runtime interface can inspect the existing bundle. The toolkit revision records where the files came from.
+
+For TypeScript, reinstall the reviewed dependencies with `npm ci`. Run `groot wire`, `groot check`, `groot test`, `groot build` and `groot doctor`. Review the complete diff. To roll back, restore the tested application revision with its runtime files and dependency locks, select the earlier toolkit and repeat the checks. A runtime upgrade does not migrate a database.
+
 ## Current limits
 
 Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations and native types. Its default operation accepts a string and returns a string. Keep `.groot.json` and `.groot-generated.json` under version control. Edit [native application and transport declarations](generation.md) and run `groot wire` to refresh the generated composition. Editing the bookkeeping files alone cannot register an operation.

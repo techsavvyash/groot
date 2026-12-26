@@ -57,7 +57,7 @@ python3 tests/config/check.py
 GROOT_ACCEPTANCE=1 go test -count=1 -timeout 25m ./tests/acceptance
 ```
 
-Run `./scripts/verify.sh --clean` for the full checkout test on Unix. Use `./scripts/verify.sh --published` to repeat it against the same revision cloned from GitHub in a temporary directory.
+Run `./scripts/verify.sh --clean` for the full checkout test on Unix. Use `./scripts/verify.sh --published` to repeat it against the same revision cloned from GitHub in a temporary directory. For database tests, put PostgreSQL server tools on PATH or set `GROOT_PG_BINDIR`. Set `GROOT_VERIFY_POSTGRES=1` to require those tools. The [storage tests](tests/storage/README.md) start disposable, private clusters.
 
 ## Create a service
 
@@ -104,6 +104,7 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot run` | Build and serve only when existing wiring passes checks. |
 | `groot build` | Create `dist/app`, `dist/contracts` and `dist/groot`. Run from `dist/app` with `./service` or `node index.js`. |
 | `groot version`, `groot doctor` | Review backend versions, verify compatibility and detect stale or edited artifacts. |
+| `groot runtime update --dry-run --json` | Preview changes to a pinned runtime. Apply the reviewed plan with `groot runtime update --expect ID`. |
 
 Use `GROOT_ADDR` to change the default listener at `127.0.0.1:8080`. For Go, set `GROOT_NAME` for the service title. Set `GROOT_ENV=production` to disable `/docs` and `/openapi.json`. The runtime also serves `/healthz`. Set `GROOT_MCP_STDIO=true` to use MCP over standard input and output without an HTTP listener. Send logs to stderr.
 

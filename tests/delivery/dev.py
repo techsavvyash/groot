@@ -39,6 +39,28 @@ def exercise(cli, work, lang):
         with urlopen(req, timeout=4) as resp:
             return json.load(resp)["result"]
 
+    subprocess.run([cli, "wire"], cwd=app, env=env, check=True)
+    marker = "GROOT_STARTUP_CONSTRUCTOR_PROBE"
+    startup_file = rule.with_name("startup_probe.go") if go else rule
+    if go:
+        startup_file.write_text(f'package app\nimport "fmt"\nfunc init() {{ fmt.Println("{marker}") }}\n')
+    else:
+        startup_file.write_text(original + f'\nconsole.log("{marker}")\n')
+    try:
+        with socket.socket() as occupied:
+            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            occupied.bind(("127.0.0.1", port))
+            occupied.listen()
+            blocked = subprocess.run([cli, "dev"], cwd=app, env=env,
+                                     capture_output=True, text=True, timeout=20)
+            assert blocked.returncode and "address already in use" in blocked.stderr, blocked.stderr
+            assert marker not in blocked.stdout + blocked.stderr, "dev executed startup code before reserving the listener"
+    finally:
+        if go:
+            startup_file.unlink()
+        else:
+            startup_file.write_text(original)
+
     with logfile.open("w") as out:
         proc = subprocess.Popen([cli, "dev"], cwd=app, env=env, stdout=out, stderr=out, start_new_session=True)
 
