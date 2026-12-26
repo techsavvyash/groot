@@ -264,3 +264,32 @@ test("watch reports a bounded redacted failure and preserves the last snapshot",
   assert.ok(errors.every(error => error === "configuration reload failed"))
   assert.equal((await Effect.runPromise(store.service.snapshot)).amount, 1)
 })
+
+test("operation pins captured services and provenance across stores and child fibers", async () => {
+  const env1: Record<string, string> = {}, env2: Record<string, string> = {}
+  const schema = Config.group("limits", { amount: Config.integer("amount", { default: 10, lifecycle: "reloadable" }) })
+  const first = await Effect.runPromise(Config.make(schema, { directory: "/nonexistent", env: env1 }))
+  const second = await Effect.runPromise(Config.make(schema, { directory: "/nonexistent", env: env2 }))
+  await Effect.runPromise(Config.pinOperation(Effect.gen(function* () {
+    assert.equal((yield* first.service.snapshot).amount, 10)
+    env1.GROOT_LIMITS__AMOUNT = "20"
+    yield* first.reload
+    assert.equal((yield* first.service.snapshot).amount, 10)
+    assert.equal((yield* first.service.explain("limits.amount"))?.source, "default")
+    assert.equal(yield* Effect.all([Effect.map(first.service.snapshot, s => s.amount)], { concurrency: "unbounded" }).pipe(Effect.map(values => values[0])), 10)
+    assert.equal((yield* second.service.snapshot).amount, 10)
+  })))
+  assert.equal((await Effect.runPromise(first.service.snapshot)).amount, 20)
+  assert.equal((await Effect.runPromise(second.service.snapshot)).amount, 10)
+})
+
+test("resolves only public startup string transport expressions", async () => {
+  const schema = Config.group("shipping", {
+    prefix: Config.string("prefix", { default: "/api", lifecycle: "startup" }),
+    mutable: Config.string("mutable", { default: "x", lifecycle: "reloadable" }),
+    secret: Config.secret("secret", { lifecycle: "startup" }),
+  })
+  const store = await Effect.runPromise(Config.make(schema, { directory: "/nonexistent", env: {} }))
+  assert.deepEqual(await Effect.runPromise(Config.resolveTransportMetadata(store.service, { path: { concat: [{ config: "shipping.prefix" }, "/quote"] }, toolName: "shipping_quote" })), { path: "/api/quote", toolName: "shipping_quote" })
+  for (const key of ["shipping.mutable", "shipping.secret", "shipping.unknown"]) await assert.rejects(Effect.runPromise(Config.resolveStartupString(store.service, { config: key })))
+})

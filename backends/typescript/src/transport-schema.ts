@@ -16,10 +16,12 @@ export type SchemaNode = (
   { kind: "ref"; name: string }
 ) & { checks?: Checks }
 
+export type StartupString = string | { config: string } | { concat: StartupString[] }
+
 export type Metadata = {
   method?: string
-  path?: string
-  toolName?: string
+  path?: StartupString
+  toolName?: StartupString
   summary?: string
   declaredErrors?: string[]
 }
@@ -35,6 +37,7 @@ export type HandlerSchema = {
 const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"])
 const slug = /^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*$/
 const toolName = /^[A-Za-z0-9_.-]{1,128}$/
+const configKey = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$/
 const errorID = /^[a-z][a-z0-9_.-]{0,79}$/
 const unsafeFields = new Set(["__proto__", "prototype", "constructor"])
 
@@ -148,6 +151,20 @@ function readDeclaredErrors(raw: ts.Expression, file: string, source: ts.SourceF
   return codes
 }
 
+function readStartupString(raw: ts.Expression, fail: () => never, depth = 0): StartupString {
+  const node = unwrap(raw)
+  if (depth > 16) return fail()
+  if (ts.isStringLiteral(node)) return node.text
+  if (!ts.isObjectLiteralExpression(node) || node.properties.length !== 1) return fail()
+  const property = node.properties[0]!
+  if (!ts.isPropertyAssignment(property) || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) return fail()
+  const value = unwrap(property.initializer)
+  if (property.name.text === "config" && ts.isStringLiteral(value) && configKey.test(value.text)) return { config: value.text }
+  if (property.name.text === "concat" && ts.isArrayLiteralExpression(value) && value.elements.length && value.elements.length <= 32)
+    return { concat: value.elements.map(item => readStartupString(item, fail, depth + 1)) }
+  return fail()
+}
+
 function parseMetadata(raw: ts.Expression, transport: string, source: ts.SourceFile, file: string): Metadata {
   const expr = unwrap(raw)
   const fail = () => { throw new Error(`${file}: invalid static transport metadata`) }
@@ -164,15 +181,23 @@ function parseMetadata(raw: ts.Expression, transport: string, source: ts.SourceF
       result.declaredErrors = readDeclaredErrors(value, file, source)
       continue
     }
+    if (key === "path" && transport === "http" || key === "toolName" && transport === "mcp") {
+      const expression = readStartupString(value, fail)
+      if (typeof expression === "string" && !validTransportAddress(transport, expression)) return fail()
+      result[key] = expression
+      continue
+    }
     if (!ts.isStringLiteral(value)) return fail()
     const text = value.text
     if (key === "method" && transport === "http" && methods.has(text)) result.method = text
-    else if (key === "path" && transport === "http" && validPath(text)) result.path = text
-    else if (key === "toolName" && transport === "mcp" && toolName.test(text)) result.toolName = text
     else if (key === "summary" && text.length > 0 && text.length <= 512 && !/[\x00-\x1f\x7f]/.test(text)) result.summary = text
     else return fail()
   }
   return result
+}
+
+export function validTransportAddress(transport: "http" | "mcp", value: string): boolean {
+  return transport === "http" ? validPath(value) : toolName.test(value)
 }
 
 function validPath(value: string): boolean {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/techsavvyash/groot/backends/go/declarations"
 	"github.com/techsavvyash/groot/internal/project"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
@@ -538,23 +539,8 @@ func (r *reader) configKey(pkg *packages.Package, expr ast.Expr) (string, bool) 
 	if object == nil || object.Pkg() == nil {
 		return "", false
 	}
-	owner := r.packages[object.Pkg().Path()]
-	call, ok := r.initializers[object].(*ast.CallExpr)
-	if !ok || owner == nil || len(call.Args) == 0 {
-		return "", false
-	}
-	name := literalString(owner, call.Args[0])
-	module, _ := featureOf(owner.PkgPath)
-	var match string
-	for key := range r.definitions {
-		if strings.HasPrefix(key, module+".") && strings.HasSuffix(key, "."+name) {
-			if match != "" {
-				return "", false
-			}
-			match = key
-		}
-	}
-	return match, match != ""
+	key := r.configBindings[declarations.ConfigBinding{Package: object.Pkg().Path(), Name: object.Name()}]
+	return key, key != ""
 }
 
 func expressionIncomplete(value row) bool {

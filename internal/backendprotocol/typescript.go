@@ -57,6 +57,17 @@ func parseVersion(version string) (int, int, int) {
 }
 
 func Call(root, operation, project string) ([]byte, error) {
+	return call(root, operation, project, "")
+}
+
+func ContractsForEnvironment(root, project, environment string) ([]byte, error) {
+	if environment == "" {
+		return Call(root, "contracts", project)
+	}
+	return call(root, "contracts-for-environment", project, environment)
+}
+
+func call(root, operation, project, environment string) ([]byte, error) {
 	capabilities, err := Check(root)
 	if err != nil {
 		return nil, err
@@ -70,7 +81,11 @@ func Call(root, operation, project string) ([]byte, error) {
 		Payload         string `json:"payload,omitempty"`
 		Error           string `json:"error,omitempty"`
 	}
-	if err := invoke(root, &response, "request", operation, project); err != nil {
+	args := []string{"request", operation, project}
+	if environment != "" {
+		args = append(args, environment)
+	}
+	if err := invoke(root, &response, args...); err != nil {
 		return nil, err
 	}
 	if response.ProtocolVersion != Version || response.Operation != operation ||

@@ -10,6 +10,7 @@ import (
 func program(manifest project.Manifest, plan []entry, annotations string, protectedAccess bool) string {
 	var imports, calls strings.Builder
 	aliases := make(map[string]string)
+	settings := false
 	for _, item := range plan {
 		alias := aliases[item.pkg]
 		if alias == "" {
@@ -28,11 +29,17 @@ func program(manifest project.Manifest, plan []entry, annotations string, protec
 				args = append(args, "rt.HTTP")
 			case "mcp":
 				args = append(args, "rt.MCP")
+			case "settings":
+				args = append(args, "config.Snapshot{}")
+				settings = true
 			default:
 				args = append(args, "nil")
 			}
 		}
 		fmt.Fprintf(&calls, "%s(%s)\n", function, strings.Join(args, ","))
+	}
+	if settings {
+		fmt.Fprintf(&imports, "config %q\n", runtimePath+"/config")
 	}
 	if protectedAccess {
 		fmt.Fprintln(&calls, "groot.AnnotateAccess(rt)")

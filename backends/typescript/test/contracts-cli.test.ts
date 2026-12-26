@@ -20,7 +20,11 @@ test("exports generated contracts without executing project code and rejects sta
     const config = path.join(root, "src/modules/shipping/config.ts")
     fs.writeFileSync(
       config,
-      `import { Config } from "@groot/typescript-runtime"; throw new Error("project code executed"); export const Settings = Config.group("shipping", {});`,
+      `import { Config } from "@groot/typescript-runtime"; throw new Error("project code executed"); export const Settings = Config.group("shipping", {
+        prefix: Config.string("prefix", {default: "/custom"}),
+        toolName: Config.string("tool_name", {default: "custom_quote"}),
+        credential: Config.secret("credential", {required: true})
+      });`,
     )
     const install = spawnSync("npm", ["install", "--ignore-scripts"], {
       cwd: root,
@@ -43,7 +47,7 @@ test("exports generated contracts without executing project code and rejects sta
     for (const transport of ["http", "mcp"] as const) {
       const directory = path.join(root, "src/modules/shipping/adapters/inbound", transport)
       fs.mkdirSync(directory, { recursive: true })
-      const metadata = transport === "http" ? '{path:"/custom/quotes",summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}' : '{toolName:"custom_quote",summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}'
+      const metadata = transport === "http" ? '{path:{concat:[{config:"shipping.prefix"},"/quotes"]},summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}' : '{toolName:{config:"shipping.tool_name"},summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}'
       fs.writeFileSync(path.join(directory,"estimate.ts"), `
         import { Effect, Schema } from "effect"
         const Code = Schema.String.pipe(Schema.check(Schema.isMinLength(3)))
@@ -67,6 +71,13 @@ test("exports generated contracts without executing project code and rejects sta
     assert.match(JSON.stringify(richTool?.outputSchema),/accepted/)
     assert.match(JSON.stringify(operation.post["x-groot-errors"]),/shipping.invalid_order/)
     assert.match(JSON.stringify(richTool),/"groot.dev\/errors".*shipping.invalid_order/)
+
+    fs.mkdirSync(path.join(root, "config"), { recursive: true })
+    fs.writeFileSync(path.join(root, "config/staging.yaml"), "shipping: {prefix: /staging, tool_name: staging_quote}\n")
+    const selected = await contracts(root, "staging")
+    assert.ok(selected.openapi.paths["/staging/quotes"])
+    assert.deepEqual(selected.tools.tools.map(tool => tool.name), ["staging_quote", "shipping_quote"])
+    assert.ok(!JSON.stringify(selected).includes("credential"))
     const catalog = path.join(root,"src/modules/shipping/errors.ts")
     const definitions = fs.readFileSync(catalog, "utf8")
     fs.writeFileSync(catalog, definitions.replace("shipping.invalid_order","shipping.other"))

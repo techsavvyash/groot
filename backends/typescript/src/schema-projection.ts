@@ -1,6 +1,13 @@
-import { StaticTransportReader, type HandlerSchema, type SchemaNode } from "./transport-schema.ts"
+import { publicStartupKeys } from "./startup-address.ts"
+import { StaticTransportReader, type HandlerSchema, type SchemaNode, type StartupString } from "./transport-schema.ts"
 
 type Row = Record<string, unknown>
+
+function addressExpression(expression: StartupString): Row {
+  if (typeof expression === "string") return { kind: "literal", value: expression }
+  if ("config" in expression) return { kind: "config", key: expression.config }
+  return { kind: "concat", parts: expression.concat.map(addressExpression) }
+}
 
 export function projectTransportSchemas(
   root: string, routes: Row[], tools: Row[], operations: Row[], errors: Row[], types: Row[],
@@ -8,6 +15,7 @@ export function projectTransportSchemas(
 ) {
   const reader = new StaticTransportReader(root)
   const registrations = new Set<string>()
+  const citedAddresses: StartupString[] = []
   const project = (row: Row, transport: "http" | "mcp") => {
     const [feature, name] = String(row.operationId).slice(10).split("/")
     if (!feature || !name) throw new Error("invalid native operation identity")
@@ -20,8 +28,14 @@ export function projectTransportSchemas(
       row.outputTypeId = projection.emit(native.output, "output")
       const metadata = native.metadata
       if (metadata.method) row.method = metadata.method
-      if (metadata.path) row.path = { kind: "literal", value: metadata.path }
-      if (metadata.toolName) row.name = { kind: "literal", value: metadata.toolName }
+      if (metadata.path !== undefined) {
+        row.path = addressExpression(metadata.path)
+        citedAddresses.push(metadata.path)
+      }
+      if (metadata.toolName !== undefined) {
+        row.name = addressExpression(metadata.toolName)
+        citedAddresses.push(metadata.toolName)
+      }
       if (metadata.summary) row.description = metadata.summary
     }
     if (native?.metadata.declaredErrors) {
@@ -41,14 +55,16 @@ export function projectTransportSchemas(
         ])].sort()
     }
     const expression = (transport === "http" ? row.path : row.name) as Row
-    const value = expression?.kind === "literal" ? expression.value : undefined
-    if (typeof value !== "string") throw new Error(`${String(row.id)} does not have a static transport address`)
+    if (!expression) throw new Error(`${String(row.id)} does not have a static transport address`)
+    const value = expression.kind === "literal" && typeof expression.value === "string"
+      ? expression.value.replace(/\{[^}]+\}/g, "{}") : JSON.stringify(expression)
     const key = transport + "\x00" + String(row.method ?? "") + "\x00" + value
     if (registrations.has(key)) throw new Error(`duplicate native ${transport} registration`)
     registrations.add(key)
   }
   for (const route of routes) project(route, "http")
   for (const tool of tools) project(tool, "mcp")
+  publicStartupKeys(root, citedAddresses)
   const referenced = new Set([...routes, ...tools].flatMap(row => [row.inputTypeId, row.outputTypeId]))
   // Remove starter wrapper records only when no generated registration still uses them.
   for (let index = types.length - 1; index >= 0; index--) {

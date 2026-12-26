@@ -45,8 +45,8 @@ const usage = `Usage:
   groot migrate plan|status|verify [--schema NAME] [--json]
   groot migrate apply [--schema NAME] [--expect ID] [--allow-destructive] [--json]
   groot routes [--env ENV] [--json]
-  groot openapi [--json]
-  groot mcp tools [--json]
+  groot openapi [--env ENV] [--json]
+  groot mcp tools|export [--env ENV] [--json]
   groot contracts export|check [--json]
   groot wire
   groot check [--json]

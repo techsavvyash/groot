@@ -20,9 +20,15 @@ func AnnotateErrors(rt *Runtime, encoded string) error {
 		return errors.New("invalid generated error contracts")
 	}
 	tools := make(map[string][]fault.PublicContract)
+	toolOperations := make(map[string][]fault.PublicContract)
 	for _, contract := range contracts {
-		if contract.Tool != "" {
-			tools[contract.Tool] = slices.Clone(contract.Errors)
+		if contract.Tool != "" || contract.ToolOperationID != "" {
+			if contract.Tool != "" {
+				tools[contract.Tool] = slices.Clone(contract.Errors)
+			}
+			if contract.ToolOperationID != "" {
+				toolOperations[contract.ToolOperationID] = slices.Clone(contract.Errors)
+			}
 			continue
 		}
 		if contract.OperationID == "" && contract.Path == "" {
@@ -44,7 +50,7 @@ func AnnotateErrors(rt *Runtime, encoded string) error {
 			}
 		}
 	}
-	if len(tools) > 0 {
+	if len(tools) > 0 || len(toolOperations) > 0 {
 		rt.MCP.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 				result, err := next(ctx, method, req)
@@ -59,6 +65,11 @@ func AnnotateErrors(rt *Runtime, encoded string) error {
 				projected.Tools = slices.Clone(list.Tools)
 				for index, tool := range projected.Tools {
 					failures := tools[tool.Name]
+					if len(failures) == 0 && len(toolOperations) > 0 {
+						if id, ok := tool.Meta[operationMetadata].(string); ok {
+							failures = toolOperations[id]
+						}
+					}
 					if len(failures) == 0 {
 						continue
 					}

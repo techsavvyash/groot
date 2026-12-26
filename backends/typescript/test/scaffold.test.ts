@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
+import { createServer } from "node:net"
 import * as path from "node:path"
 import { test } from "node:test"
 
@@ -281,4 +282,90 @@ export const EstimateService = Effect.map(Pricing, provider => ({ execute: provi
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("generated HTTP and MCP operations pin captured configuration during reload", { timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-pin-"))
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    for (const args of [["service", "shipping/quote"], ["http", "shipping/quote"], ["mcp", "shipping/quote"], ["config", "shipping"]]) {
+      const result = run(project, "generate", ...args)
+      assert.equal(result.status, 0, result.stderr)
+    }
+    fs.writeFileSync(path.join(project, "src/modules/shipping/config.ts"), `import { Config } from "@groot/typescript-runtime"; export const Settings = Config.group("shipping", { maxAmount: Config.integer("max_amount", { default: 10, lifecycle: "reloadable" }) })`)
+    fs.writeFileSync(path.join(project, "src/modules/shipping/app/quote.ts"), `import * as Effect from "effect/Effect"; import { ShippingSettings } from "../../../settings.js"; export const QuoteService = Effect.gen(function* () { const cfg = yield* ShippingSettings; return { execute: (value: string) => Effect.gen(function* () { const first = (yield* cfg.snapshot).maxAmount; if (value === "hold") yield* Effect.sleep(2500); const second = (yield* cfg.snapshot).maxAmount; return String(first) + "/" + String(second) }) } })`)
+    let result = spawnSync("npm", ["install", "--ignore-scripts"], { cwd: project, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr)
+    result = run(project, "wire"); assert.equal(result.status, 0, result.stderr)
+    result = spawnSync("npm", ["run", "build"], { cwd: project, encoding: "utf8" }); assert.equal(result.status, 0, result.stdout + result.stderr)
+    const config = path.join(project, "config/default.yaml"); fs.mkdirSync(path.dirname(config), { recursive: true }); fs.writeFileSync(config, "shipping:\n  max_amount: 10\n")
+    const socket = createServer(); await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve))
+    const port = (socket.address() as { port: number }).port; await new Promise<void>(resolve => socket.close(() => resolve()))
+    const base = `http://127.0.0.1:${port}`
+    const http = spawn(process.execPath, ["dist/index.js"], { cwd: project, env: { ...process.env, GROOT_MCP_STDIO: "false", GROOT_ADDR: `127.0.0.1:${port}` }, stdio: "ignore" })
+    try {
+      let ready = false
+      for (let i = 0; i < 100 && !ready; i++) { try { ready = (await fetch(base + "/healthz")).ok } catch {} if (!ready) await new Promise(resolve => setTimeout(resolve, 100)) }
+      assert.ok(ready)
+      const call = async (value: string) => (await (await fetch(base + "/v1/shipping/quote", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value})})).json() as {result:string}).result
+      const held = call("hold")
+      await new Promise(resolve => setTimeout(resolve, 400))
+      fs.writeFileSync(config, "shipping:\n  max_amount: 20\n")
+      await new Promise(resolve => setTimeout(resolve, 1400))
+      assert.equal(await call("new"), "20/20")
+      assert.equal(await held, "10/10")
+    } finally { http.kill("SIGTERM"); await new Promise(resolve => http.once("exit", resolve)) }
+    fs.writeFileSync(config, "shipping:\n  max_amount: 10\n")
+    const child = spawn(process.execPath, ["dist/index.js"], { cwd: project, env: { ...process.env, GROOT_MCP_STDIO: "true" }, stdio: ["pipe", "pipe", "pipe"] })
+    let output = "", errors = ""; child.stdout.on("data", chunk => { output += chunk }); child.stderr.on("data", chunk => { errors += chunk })
+    const send = (message: object) => child.stdin.write(JSON.stringify(message) + "\n")
+    send({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}})
+    for (let i = 0; i < 100 && !output.includes('"id":1'); i++) await new Promise(resolve => setTimeout(resolve, 100))
+    assert.match(output, /"id":1/, errors)
+    send({jsonrpc:"2.0",method:"notifications/initialized"})
+    send({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"shipping_quote",arguments:{value:"hold"}}})
+    await new Promise(resolve => setTimeout(resolve, 700))
+    fs.writeFileSync(config, "shipping:\n  max_amount: 20\n")
+    await new Promise(resolve => setTimeout(resolve, 1400))
+    send({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"shipping_quote",arguments:{value:"new"}}})
+    await new Promise(resolve => setTimeout(resolve, 1800)); child.stdin.end()
+    const status = await new Promise<number | null>(resolve => child.once("exit", resolve)); assert.equal(status, 0, errors)
+    const replies = output.trim().split("\n").map(line => JSON.parse(line))
+    assert.equal(replies.find(reply => reply.id === 2)?.result?.structuredContent?.result, "10/10", output + errors)
+    assert.equal(replies.find(reply => reply.id === 3)?.result?.structuredContent?.result, "20/20", output + errors)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("symbolic startup names resolve in generated hosts and exported contracts", { timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-names-"))
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    for (const args of [["service", "shipping/quote"], ["http", "shipping/quote"], ["http", "shipping/estimate", "--uses", "Quote"], ["mcp", "shipping/estimate", "--uses", "Quote"], ["config", "shipping"]]) {
+      const result = run(project, "generate", ...args); assert.equal(result.status, 0, result.stderr)
+    }
+    fs.writeFileSync(path.join(project, "src/modules/shipping/config.ts"), `import { Config } from "@groot/typescript-runtime"; export const Settings = Config.group("shipping", { prefix: Config.string("prefix", { default: "/custom", lifecycle: "startup" }), tool: Config.string("tool", { default: "custom_estimate", lifecycle: "startup" }) })`)
+    for (const transport of ["http", "mcp"]) {
+      const metadata = transport === "http" ? `{path:{concat:[{config:"shipping.prefix"},"/quote"]}}` : `{toolName:{config:"shipping.tool"}}`
+      fs.writeFileSync(path.join(project, `src/modules/shipping/adapters/inbound/${transport}/estimate.ts`), `import { Effect, Schema } from "effect"; export const Input = Schema.Struct({value:Schema.String}); export const Output = Schema.Struct({result:Schema.String}); export const Metadata = ${metadata} as const; export const declaredErrors = [] as const; export const handle = (service: {execute(value:string): Effect.Effect<string, unknown>}, input: typeof Input.Type) => Effect.map(service.execute(input.value), result => ({result}))`)
+    }
+    let result = spawnSync("npm", ["install", "--ignore-scripts"], { cwd: project, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr)
+    result = run(project, "wire"); assert.equal(result.status, 0, result.stderr)
+    result = spawnSync("npm", ["run", "build"], { cwd: project, encoding: "utf8" }); assert.equal(result.status, 0, result.stdout + result.stderr)
+    const exported = spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../src/contracts-cli.ts"), project], {encoding:"utf8"}); assert.equal(exported.status, 0, exported.stderr)
+    const contract = JSON.parse(exported.stdout); assert.ok(contract.openapi.paths["/custom/quote"]); assert.ok(contract.tools.tools.some((tool: {name:string}) => tool.name === "custom_estimate"))
+    const collision = spawnSync(process.execPath, ["dist/index.js"], {cwd:project, encoding:"utf8", timeout:5000, env:{...process.env,GROOT_SHIPPING__PREFIX:"/v1/shipping"}})
+    assert.notEqual(collision.status, 0); assert.match(collision.stderr + collision.stdout, /duplicate transport registration/)
+    const socket = createServer(); await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve)); const port = (socket.address() as {port:number}).port; await new Promise<void>(resolve => socket.close(() => resolve()))
+    const base = `http://127.0.0.1:${port}`; const child = spawn(process.execPath, ["dist/index.js"], {cwd:project, env:{...process.env,GROOT_ADDR:`127.0.0.1:${port}`,GROOT_SHIPPING__PREFIX:"/override"},stdio:"ignore"})
+    try { let ready = false; for (let i=0;i<100 && !ready;i++) { try { ready=(await fetch(base+"/healthz")).ok } catch {} if (!ready) await new Promise(resolve=>setTimeout(resolve,100)) } assert.ok(ready); const live = await (await fetch(base+"/openapi.json")).json() as {paths:Record<string,unknown>}; assert.ok(live.paths["/override/quote"]) } finally { child.kill("SIGTERM"); await new Promise(resolve => child.once("exit", resolve)) }
+    const stdio = spawn(process.execPath, ["dist/index.js"], {cwd:project,env:{...process.env,GROOT_MCP_STDIO:"true",GROOT_SHIPPING__TOOL:"override_estimate"},stdio:["pipe","pipe","pipe"]})
+    let output = "", errors = ""; stdio.stdout.on("data", chunk => output += chunk); stdio.stderr.on("data", chunk => errors += chunk)
+    stdio.stdin.end([{jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}},{jsonrpc:"2.0",method:"notifications/initialized"},{jsonrpc:"2.0",id:2,method:"tools/list",params:{}}].map(message => JSON.stringify(message)).join("\n") + "\n")
+    assert.equal(await new Promise(resolve => stdio.once("exit", resolve)), 0, errors)
+    const reply = output.trim().split("\n").map(line => JSON.parse(line)).find(message => message.id === 2)
+    assert.ok(reply.result.tools.some((tool: {name:string}) => tool.name === "override_estimate"), output + errors)
+  } finally { fs.rmSync(dir, {recursive:true,force:true}) }
 })

@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -114,6 +116,9 @@ func (r *analyzer) safeFunction(fn function, active map[*types.Func]bool) (int, 
 		if failure != nil {
 			return false
 		}
+		if _, replaced := r.patches[node]; replaced {
+			return false
+		}
 		switch item := node.(type) {
 		case *ast.FuncLit:
 			// The registered callback runs only when a client invokes the operation.
@@ -160,7 +165,38 @@ func (r *analyzer) safeFunction(fn function, active map[*types.Func]bool) (int, 
 	return count, failure
 }
 
-var parameterPattern = regexp.MustCompile(`\{[^}/]+\}`)
+var parameterPattern = regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*(\.\.\.)?\}`)
+var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+func resolvedRouteIdentity(path string) (string, bool) {
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "//") || strings.ContainsAny(path, "?#\\") {
+		return "", false
+	}
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		if strings.ContainsAny(part, "{}") {
+			if parameterPattern.FindString(part) != part {
+				return "", false
+			}
+			if strings.HasSuffix(part, "...}") {
+				if i != len(parts)-1 {
+					return "", false
+				}
+				parts[i] = "{...}"
+			} else {
+				parts[i] = "{}"
+			}
+			continue
+		}
+		decoded, err := url.PathUnescape(part)
+		if err != nil || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\{}") ||
+			strings.IndexFunc(decoded, func(r rune) bool { return r <= 32 || r == 127 }) >= 0 {
+			return "", false
+		}
+		parts[i] = decoded
+	}
+	return strings.Join(parts, "/"), true
+}
 
 func (r *analyzer) nativeRegistration(pkg *packages.Package, call *ast.CallExpr, fn *types.Func) (int, error) {
 	path := fn.Pkg().Path()
@@ -171,27 +207,33 @@ func (r *analyzer) nativeRegistration(pkg *packages.Package, call *ast.CallExpr,
 		if len(call.Args) < 3 {
 			break
 		}
-		method, path, id := "", "", ""
+		method, id := "", ""
+		var address ast.Expr
 		switch fn.Name() {
 		case "Register":
 			fields := descriptorFields(call.Args[1])
 			method = constantString(pkg.TypesInfo, fields["Method"])
-			path = constantString(pkg.TypesInfo, fields["Path"])
+			address = fields["Path"]
 			id = constantString(pkg.TypesInfo, fields["OperationID"])
 			if _, exists := fields["OperationID"]; exists && id == "" {
 				return 0, r.fail(pkg, call, "HTTP operation ID must be a constant")
 			}
 		case "Get", "Put", "Post", "Patch", "Delete", "Head", "Options", "Trace", "Connect":
 			method = strings.ToUpper(fn.Name())
-			path = constantString(pkg.TypesInfo, call.Args[1])
+			address = call.Args[1]
 		default:
 			return 0, r.fail(pkg, call, "unsupported Huma call during registration")
 		}
-		if !slices.Contains([]string{"GET", "PUT", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}, method) || !strings.HasPrefix(path, "/") {
-			return 0, r.fail(pkg, call, "HTTP route method and path must be static literals")
+		path, err := r.nativeAddress(pkg, address)
+		if err != nil {
+			return 0, err
+		}
+		identity, valid := resolvedRouteIdentity(path)
+		if !slices.Contains([]string{"GET", "PUT", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}, method) || !valid {
+			return 0, r.fail(pkg, call, "HTTP route method or resolved path is invalid")
 		}
 		rule = "HTTP route"
-		values = append(values, method+" "+parameterPattern.ReplaceAllString(path, "{}"))
+		values = append(values, method+" "+identity)
 		if id != "" {
 			if err := r.checkUnique(pkg, call, "HTTP operation ID", id); err != nil {
 				return 0, err
@@ -205,9 +247,12 @@ func (r *analyzer) nativeRegistration(pkg *packages.Package, call *ast.CallExpr,
 		if fn.Signature().Recv() != nil {
 			index = 0
 		}
-		name := constantString(pkg.TypesInfo, descriptorFields(call.Args[index])["Name"])
-		if name == "" {
-			return 0, r.fail(pkg, call, "MCP tool name must be a static literal")
+		name, err := r.nativeAddress(pkg, descriptorFields(call.Args[index])["Name"])
+		if err != nil {
+			return 0, err
+		}
+		if !toolNamePattern.MatchString(name) {
+			return 0, r.fail(pkg, call, "resolved MCP tool name is invalid")
 		}
 		rule = "MCP tool name"
 		values = append(values, name)
@@ -228,6 +273,10 @@ func (r *analyzer) checkUnique(pkg *packages.Package, call *ast.CallExpr, kind, 
 	if first := r.seen[id]; first != "" {
 		return r.fail(pkg, call, "duplicate "+kind+"; first registered at "+first)
 	}
-	r.seen[id] = pkg.Fset.PositionFor(call.Pos(), false).String()
+	position := pkg.Fset.PositionFor(call.Pos(), false)
+	if local, err := filepath.Rel(r.root, position.Filename); err == nil && filepath.IsLocal(local) {
+		position.Filename = filepath.ToSlash(local)
+	}
+	r.seen[id] = position.String()
 	return nil
 }

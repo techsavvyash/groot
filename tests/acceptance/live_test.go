@@ -117,6 +117,17 @@ func TestLiveOperationOverlay(t *testing.T) {
 				if err != nil || call.IsError {
 					t.Fatalf("MCP quote failed: %v", err)
 				}
+				// Known invalid input belongs to the declared operation. A client-
+				// supplied tool name must never create a new metric label or row.
+				for _, params := range []*mcp.CallToolParams{
+					{Name: "shipping_quote", Arguments: map[string]int{"value": 123}},
+					{Name: profileCanary, Arguments: map[string]string{"value": profileCanary}},
+				} {
+					result, err := session.CallTool(ctx, params)
+					if err == nil && (result == nil || !result.IsError) {
+						t.Fatal("MCP accepted an invalid call")
+					}
+				}
 				type summary struct {
 					ID                                                                 string
 					Requests, Success, Failed, Rejected                                int
@@ -133,11 +144,11 @@ func TestLiveOperationOverlay(t *testing.T) {
 						t.Fatal("request data in live summary")
 					}
 					var snapshot struct{ Operations []summary }
-					if json.Unmarshal(data, &snapshot) == nil && len(snapshot.Operations) == 1 && snapshot.Operations[0].Requests >= 4 {
+					if json.Unmarshal(data, &snapshot) == nil && len(snapshot.Operations) == 1 && snapshot.Operations[0].Requests >= 5 {
 						break
 					}
 					if time.Now().After(deadline) {
-						t.Fatalf("missing outcomes in bounded live data after four operations: %s", data)
+						t.Fatalf("missing outcomes in bounded live data after five known operations: %s", data)
 					}
 					time.Sleep(100 * time.Millisecond)
 				}
@@ -150,7 +161,7 @@ func TestLiveOperationOverlay(t *testing.T) {
 					t.Fatal(err)
 				}
 				r := report.Live
-				if r.ID != "operation:shipping/quote" || r.Requests != 4 || r.Success != 2 || r.Rejected != 1 || r.Failed != 1 || r.SuccessRate != 0.5 || r.RequestsPerMinute != 4 || r.P50Seconds < 0 || r.P95Seconds < r.P50Seconds || r.P99Seconds < r.P95Seconds || len(r.Errors) == 0 {
+				if r.ID != "operation:shipping/quote" || r.Requests != 5 || r.Success != 2 || r.Rejected != 2 || r.Failed != 1 || r.SuccessRate != 0.4 || r.RequestsPerMinute != 5 || r.P50Seconds < 0 || r.P95Seconds < r.P50Seconds || r.P99Seconds < r.P95Seconds || len(r.Errors) == 0 {
 					t.Fatalf("incorrect live aggregate: %+v", r)
 				}
 				if !bytes.Equal(static, run(false, "inspect", "--full", "--json")) {

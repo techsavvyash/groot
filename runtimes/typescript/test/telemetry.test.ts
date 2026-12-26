@@ -45,13 +45,15 @@ test("native Effect telemetry exports bounded spans and metrics to in-memory Ope
   const reader = new PeriodicExportingMetricReader({ exporter: metrics, exportIntervalMillis: 60000 })
   const layer = NodeSdk.layer(() => ({ resource: { serviceName: "test" }, spanProcessor: new SimpleSpanProcessor({ exporter: spans }), metricReader: reader }))
   const fault = { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const }
+  let retries = 0
   const program = Effect.gen(function* () {
-    yield* observe("operation:payments/create", "http", Effect.succeed("ok"), () => fault)
+    yield* observe("operation:payments/create", "http", Effect.retry(Effect.suspend(() => ++retries < 3 ? Effect.fail("private-retry") : Effect.succeed("ok")), { times: 2 }), () => fault)
     yield* Effect.ignore(observe("operation:payments/create", "mcp", Effect.fail("groot.internal"), () => fault))
     yield* Effect.promise(() => reader.forceFlush())
     return { spans: spans.getFinishedSpans(), metrics: metrics.getMetrics() }
   })
   const data = await Effect.runPromise(Effect.provide(program, layer))
+  assert.equal(retries, 3)
   assert.equal(data.spans.filter(span => span.name === "groot.operation").length, 2)
   const failed = data.spans.find(span => span.attributes.transport === "mcp")!
   assert.equal(failed.attributes["error.type"], "groot.internal")
@@ -60,4 +62,18 @@ test("native Effect telemetry exports bounded spans and metrics to in-memory Ope
 
   assert.ok(JSON.stringify(data.metrics).includes("groot.operation.duration"))
   assert.ok(!JSON.stringify(data.spans.map(span => ({ attributes: span.attributes, events: span.events }))).includes("private-request"))
+})
+
+
+test("retries inside one operation produce one observation with exporters disabled", async () => {
+  const registry = new Map(); let attempts = 0
+  const operation = Effect.suspend(() => ++attempts < 3 ? Effect.fail("private-retry") : Effect.succeed("ok"))
+  const fault = { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const }
+  const program = Effect.gen(function* () {
+    assert.equal(yield* observe("operation:shipping/quote", "mcp", Effect.retry(operation, { times: 2 }), () => fault), "ok")
+    return yield* Metric.value(Metric.withAttributes(duration, { "operation.id": "operation:shipping/quote", transport: "mcp", outcome: "success" }))
+  })
+  const metric = await Effect.runPromise(Effect.provideService(program, Metric.MetricRegistry, registry))
+  assert.equal(attempts, 3); assert.equal(metric.count, 1)
+  assert.ok(!JSON.stringify([...registry]).includes("private-retry"))
 })

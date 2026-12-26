@@ -115,6 +115,9 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   const malformedBody = await malformedTool.json()
   assert.ok(malformedBody.error || malformedBody.result?.isError, JSON.stringify(malformedBody))
 
+  const unknownTool = await (await rpc("tools/call", { name: "untrusted_private_tool", arguments: { value: "private_input" } })).json()
+  assert.ok(unknownTool.error || unknownTool.result?.isError)
+
   const invalidTool = await call("invalid")
   assert.equal(invalidTool.result.isError, true)
   assert.match(JSON.stringify(invalidTool), /book.invalid/)
@@ -135,6 +138,8 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   assert.equal(observations.filter(event => event.code === "groot.invalid_request" && event.outcome === "rejected").length, 2, output + live)
   assert.equal(observations.filter(event => event.code === "book.invalid" && event.outcome === "rejected").length, 2)
   assert.ok(!live.includes("private business data"))
+  assert.ok(!live.includes("untrusted_private_tool"))
+  assert.ok(!live.includes("private_input"))
 })
 
 test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeout: 15000 }, async (t) => {
@@ -183,4 +188,19 @@ test("readiness, admission limits and a scoped custom transport share one host",
   const oversized = await fetch(address + "/v1/shipping/slow", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: "x".repeat(200) }) }); assert.equal(oversized.status, 413)
   const slow = await fetch(address + "/v1/shipping/slow", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: "x" }) }); assert.equal(slow.status, 504)
   child.kill("SIGTERM"); assert.deepEqual(await exit, [0, null]); assert.match(output, /custom-released/)
+})
+
+test("shutdown drains an active operation before releasing its scope", { timeout: 15000 }, async t => {
+  const hostModule = new URL("../src/host.ts", import.meta.url).href
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { Effect } from "effect"; import { run } from ${JSON.stringify(hostModule)}; run([{feature:"shipping",name:"write",http:true,mcp:false,execute: value => Effect.gen(function*(){ console.log("write-started"); yield* Effect.sleep(400); return value })}], {limits:{drainTimeoutMs:2000}})`], {env:{...process.env,GROOT_ADDR:"127.0.0.1:0",NO_COLOR:"1"},stdio:["ignore","pipe","pipe"]})
+  const exit = once(child, "exit"); t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit })
+  let output = ""; child.stdout.on("data", chunk => output += chunk); child.stderr.on("data", chunk => output += chunk)
+  let address: string | undefined
+  for (let i = 0; i < 80; i++) { address = /Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]; if (address) break; await setTimeout(50) }
+  assert.ok(address, output)
+  const response = fetch(address + "/v1/shipping/write", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value:"saved"})})
+  for (let i = 0; i < 80 && !output.includes("write-started"); i++) await setTimeout(25)
+  assert.match(output, /write-started/); child.kill("SIGTERM")
+  assert.deepEqual(await (await response).json(), {result:"saved"})
+  assert.deepEqual(await exit, [0, null], output)
 })

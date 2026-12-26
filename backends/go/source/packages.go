@@ -4,9 +4,14 @@ package source
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -16,10 +21,40 @@ const moduleHint = "check go.mod and run go mod tidy"
 // Load guards against package discovery returning an empty or partial result
 // without an error. Callers inspect Package.Errors in their own context.
 func Load(root string, patterns ...string) ([]*packages.Package, error) {
+	return load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, patterns)
+}
+
+// LoadCaptured returns project source bytes corresponding to the typed syntax.
+// Export uses them to construct a source overlay without rereading edited files.
+func LoadCaptured(root string, patterns ...string) ([]*packages.Package, map[string][]byte, error) {
+	sources := make(map[string][]byte)
+	var lock sync.Mutex
+	conf := &packages.Config{Dir: root, Mode: packages.LoadSyntax}
+	conf.ParseFile = func(files *token.FileSet, filename string, data []byte) (*ast.File, error) {
+		if data == nil {
+			var err error
+			data, err = os.ReadFile(filename)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if relative, err := filepath.Rel(root, filename); err == nil && filepath.IsLocal(relative) {
+			lock.Lock()
+			sources[filename] = slices.Clone(data)
+			lock.Unlock()
+		}
+		return parser.ParseFile(files, filename, data, parser.AllErrors)
+	}
+	pkgs, err := load(conf, patterns)
+	return pkgs, sources, err
+}
+
+func load(conf *packages.Config, patterns []string) ([]*packages.Package, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
-	pkgs, err := packages.Load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, patterns...)
+	root := conf.Dir
+	pkgs, err := packages.Load(conf, patterns...)
 	if err != nil {
 		return nil, fmt.Errorf("load Go packages: %s", moduleHint)
 	}

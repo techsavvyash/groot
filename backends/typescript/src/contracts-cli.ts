@@ -5,12 +5,13 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { createRequire } from "node:module"
 import * as Effect from "effect/Effect"
 import { model } from "./model-cli.ts"
-import { StaticTransportReader, type SchemaNode } from "./transport-schema.ts"
+import { StaticTransportReader, validTransportAddress, type SchemaNode, type StartupString } from "./transport-schema.ts"
 import { readProtectedAccess } from "./access-contract.ts"
 import { readFaultCatalog } from "./fault-catalog.ts"
+import { resolveStartupAddresses } from "./startup-address.ts"
 
 /** Export generated native contracts without importing application modules. */
-export async function contracts(root: string) {
+export async function contracts(root: string, environment = "") {
   root = path.resolve(root)
   const scaffold = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -80,6 +81,7 @@ export async function contracts(root: string) {
   )) as {
     exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
     materializeSchema?: (node: SchemaNode, definitions: Record<string, SchemaNode>) => unknown
+    Config?: typeof import("@groot/typescript-runtime").Config
   }
   if (typeof runtime.exportContracts !== "function")
     throw new Error(
@@ -87,21 +89,36 @@ export async function contracts(root: string) {
     )
   const reader = new StaticTransportReader(root)
   const catalogs = new Map(normalized.map(({ feature }) => [feature, readFaultCatalog(root, feature).map(entry => entry.definition)]))
-  const operations = normalized.flatMap((item) => (["http", "mcp"] as const).flatMap((transport) => {
+  const active = normalized.flatMap(item => (["http", "mcp"] as const).flatMap(transport => {
     if (!item[transport] || host.get("host:" + transport) !== true) return []
     const native = reader.read(item.feature, item.name, transport)
+    const address: StartupString = transport === "http"
+      ? native?.metadata.path ?? "/v1/" + item.feature + "/" + item.name
+      : native?.metadata.toolName ?? (item.feature + "_" + item.name).replaceAll("-", "_")
+    return [{ item, transport, native, address }]
+  }))
+  const resolved = await resolveStartupAddresses(root, runtime.Config, environment, active.map(entry => entry.address))
+  const registered = new Set<string>()
+  const operations = active.map(({ item, transport, native }, index) => {
+    const address = resolved[index]!
+    if (!validTransportAddress(transport, address)) throw new Error("resolved native " + transport + " address is invalid")
+    const normalizedAddress = transport === "http" ? address.replace(/\{[^}]+\}/g, "{}") : address
+    const key = transport + ":" + (transport === "http" ? native?.metadata.method ?? "POST" : "") + ":" + normalizedAddress
+    if (registered.has(key)) throw new Error("duplicate resolved native " + transport + " registration")
+    registered.add(key)
     let contract: Record<string, unknown> | undefined
     if (native?.input && native.output) {
       if (typeof runtime.materializeSchema !== "function")
         throw new Error("installed TypeScript runtime does not support typed contracts; run groot runtime update and npm ci")
-      const { declaredErrors: _, ...annotations } = native.metadata
+      const { declaredErrors: _, path: _path, toolName: _toolName, ...annotations } = native.metadata
       contract = {
         ...annotations,
+        ...(transport === "http" ? {path:address} : {toolName:address}),
         input: runtime.materializeSchema(native.input, native.definitions),
         output: runtime.materializeSchema(native.output, native.definitions),
       }
     }
-    return [{
+    return {
       feature: item.feature,
       name: item.name,
       http: transport === "http",
@@ -110,8 +127,8 @@ export async function contracts(root: string) {
       faults: catalogs.get(item.feature) ?? [],
       declaredErrors: native?.metadata.declaredErrors ?? [],
       ...(contract ? { contract } : {}),
-    }]
-  }))
+    }
+  })
   return runtime.exportContracts(operations, readProtectedAccess(root))
 }
 if (
@@ -122,7 +139,7 @@ if (
   try {
     if (!process.argv[2]) throw new Error("usage: contracts-cli.ts ROOT")
     process.stdout.write(
-      JSON.stringify(await contracts(process.argv[2])) + "\n",
+      JSON.stringify(await contracts(process.argv[2], process.argv[3])) + "\n",
     )
   } catch (error) {
     console.error(error instanceof Error ? error.message : error)

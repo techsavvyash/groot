@@ -12,6 +12,7 @@ const scripts = {
   model: "model-cli",
   check: "check-cli",
   contracts: "contracts-cli",
+  "contracts-for-environment": "contracts-cli",
 } as const
 const protocolVersion = 1
 const runtimeABI = (): number => JSON.parse(
@@ -19,7 +20,7 @@ const runtimeABI = (): number => JSON.parse(
 ).grootRuntimeABI ?? 1
 
 function main() {
-  const [mode, operation, project] = process.argv.slice(2)
+  const [mode, operation, project, environment, extra] = process.argv.slice(2)
   if (mode === "handshake") {
     return {
       protocolVersion,
@@ -32,10 +33,13 @@ function main() {
       operations: Object.keys(scripts),
     }
   }
-  if (mode !== "request" || !operation || !Object.hasOwn(scripts, operation) || !project)
+  if (mode !== "request" || !operation || !Object.hasOwn(scripts, operation) || !project ||
+      extra !== undefined || (operation === "contracts-for-environment") !== Boolean(environment))
     throw new Error("invalid TypeScript backend protocol request")
   const script = scripts[operation as keyof typeof scripts]
-  const result = spawnSync(process.execPath, [path.join(source, script + ".ts"), path.resolve(project)], {
+  const args = [path.join(source, script + ".ts"), path.resolve(project)]
+  if (environment !== undefined) args.push(environment)
+  const result = spawnSync(process.execPath, args, {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   })

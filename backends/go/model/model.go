@@ -38,6 +38,7 @@ type reader struct {
 	operations     map[string]row
 	types          map[string]row
 	definitions    map[string]frameworkConfig.Definition
+	configBindings map[declarations.ConfigBinding]string
 	initializers   map[types.Object]ast.Expr
 	reachable      map[*ast.CallExpr]bool
 	app            declarations.Application
@@ -78,7 +79,7 @@ func inspect(root string) (*reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	definitions, err := declarations.ReadConfig(root)
+	definitions, configBindings, err := declarations.ReadConfigBindings(root)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +92,7 @@ func inspect(root string) (*reader, error) {
 		root: root, packages: make(map[string]*packages.Package), rows: make(map[string][]row),
 		incomplete: make(map[string]bool), modules: make(map[string]row), ports: make(map[string]row),
 		targets: make(map[string]string), operations: make(map[string]row), types: make(map[string]row),
-		definitions: make(map[string]frameworkConfig.Definition), initializers: make(map[types.Object]ast.Expr), app: app, faults: make(map[types.Object]faultFact),
+		definitions: make(map[string]frameworkConfig.Definition), initializers: make(map[types.Object]ast.Expr), configBindings: configBindings, app: app, faults: make(map[types.Object]faultFact),
 	}
 	for _, section := range sections {
 		r.rows[section] = []row{}

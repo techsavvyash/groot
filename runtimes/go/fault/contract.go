@@ -10,9 +10,10 @@ type PublicContract struct {
 
 // OperationContract associates declared public codes with a native HTTP or MCP operation.
 type OperationContract struct {
-	OperationID string
-	Method      string
-	Path        string
-	Tool        string
-	Errors      []PublicContract
+	OperationID     string
+	Method          string
+	Path            string
+	Tool            string
+	ToolOperationID string `json:",omitempty"`
+	Errors          []PublicContract
 }

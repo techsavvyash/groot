@@ -21,13 +21,16 @@ const contractOpenAPI = "openapi.json"
 const contractTools = "mcp.json"
 
 func contractDocuments(manifest project.Manifest, root string) (delivery.Contracts, error) {
+	return contractDocumentsForEnvironment(manifest, root, "")
+}
+func contractDocumentsForEnvironment(manifest project.Manifest, root, environment string) (delivery.Contracts, error) {
 	var openapi, tools json.RawMessage
 	if manifest.Language == "typescript" {
 		framework, err := typeScriptFramework("")
 		if err != nil {
 			return nil, err
 		}
-		data, err := backendprotocol.Call(framework, "contracts", root)
+		data, err := backendprotocol.ContractsForEnvironment(framework, root, environment)
 		if err != nil {
 			return nil, err
 		}
@@ -43,7 +46,7 @@ func contractDocuments(manifest project.Manifest, root string) (delivery.Contrac
 		openapi, tools = native.OpenAPI, native.Tools
 	} else {
 		var err error
-		openapi, tools, err = gocontracts.Export(root)
+		openapi, tools, err = gocontracts.ExportForEnvironment(root, environment)
 		if err != nil {
 			return nil, err
 		}
@@ -80,7 +83,7 @@ func contractDocuments(manifest project.Manifest, root string) (delivery.Contrac
 
 func runContract(command string, args []string) error {
 	if command == "mcp" {
-		if len(args) == 0 || args[0] != "tools" {
+		if len(args) == 0 || args[0] != "tools" && args[0] != "export" {
 			return errors.New(usage)
 		}
 		command, args = "tools", args[1:]
@@ -97,6 +100,13 @@ func runContract(command string, args []string) error {
 	if command == "routes" {
 		return listRoutes(positional, asJSON)
 	}
+	environment := ""
+	if command == "openapi" || command == "tools" {
+		if len(positional) == 2 && positional[0] == "--env" && positional[1] != "" && !strings.HasPrefix(positional[1], "-") {
+			environment = positional[1]
+			positional = nil
+		}
+	}
 	if command == "contracts" {
 		if len(positional) != 1 || positional[0] != "export" && positional[0] != "check" {
 			return errors.New(usage)
@@ -108,7 +118,7 @@ func runContract(command string, args []string) error {
 	if err != nil {
 		return err
 	}
-	contracts, err := contractDocuments(manifest, ".")
+	contracts, err := contractDocumentsForEnvironment(manifest, ".", environment)
 	if err != nil {
 		return err
 	}

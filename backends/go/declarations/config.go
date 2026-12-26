@@ -34,6 +34,22 @@ func ConfigFeatures(dir string) ([]string, error) {
 // Type checking resolves imported aliases and constants, without executing any
 // package initializers.
 func ReadConfig(dir string) ([]config.Definition, error) {
+	return readConfig(dir, nil)
+}
+
+// ConfigBinding identifies an immutable package-level key handle used by a
+// declared application configuration group.
+type ConfigBinding struct{ Package, Name string }
+
+// ReadConfigBindings returns exact source bindings for named configuration keys.
+// A handle bound under multiple names has no unique key.
+func ReadConfigBindings(dir string) ([]config.Definition, map[ConfigBinding]string, error) {
+	bindings := make(map[ConfigBinding]string)
+	definitions, err := readConfig(dir, bindings)
+	return definitions, bindings, err
+}
+
+func readConfig(dir string, bindings map[ConfigBinding]string) ([]config.Definition, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -62,10 +78,19 @@ func ReadConfig(dir string) ([]config.Definition, error) {
 			continue
 		}
 		r := packageConfigReader(pkg, root)
+		r.bindings = bindings
 		feature := filepath.Base(filepath.Dir(pkg.Fset.PositionFor(obj.Pos(), false).Filename))
 		fields, err := r.readGroup(obj, feature)
 		if err != nil {
 			return nil, err
+		}
+		for obj := range r.tracked {
+			if obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+				continue
+			}
+			if call, ok := r.resolve(r.values[obj]).(*ast.CallExpr); ok {
+				r.recordBinding(obj, r.keys[call])
+			}
 		}
 		groups[configGroupRef{pkg.PkgPath, "Config"}] = fields
 		results = append(results, fields...)
@@ -271,6 +296,19 @@ type configReader struct {
 	keys       map[*ast.CallExpr]string
 	conditions map[int]*ast.CallExpr
 	locals     []config.Definition
+	bindings   map[ConfigBinding]string
+}
+
+func (r configReader) recordBinding(obj types.Object, key string) {
+	if r.bindings == nil || key == "" {
+		return
+	}
+	binding := ConfigBinding{Package: obj.Pkg().Path(), Name: obj.Name()}
+	if previous, exists := r.bindings[binding]; exists && previous != key {
+		r.bindings[binding] = ""
+		return
+	}
+	r.bindings[binding] = key
 }
 
 func (r configReader) resolve(expr ast.Expr) ast.Expr {
@@ -324,6 +362,9 @@ func (r *configReader) group(expr ast.Expr, prefix, feature string) error {
 			fields, err := r.readExternalKey(external, prefix)
 			if err != nil {
 				return err
+			}
+			for _, field := range fields {
+				r.recordBinding(external, field.Key)
 			}
 			r.locals = append(r.locals, fields...)
 			continue

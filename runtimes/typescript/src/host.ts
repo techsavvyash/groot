@@ -4,6 +4,7 @@ import { Cause, Context, Effect, Exit, Layer, Logger, Option, Runtime, Schema } 
 import * as Fault from "./fault.ts"
 import { documentAccess, operationAccess, publicErrors, toolContractMeta } from "./contract-public.ts"
 import * as Access from "./access.ts"
+import * as Config from "./config.ts"
 import { stdioEnabled } from "./project.ts"
 import { observe, classifyCause, type Transport } from "./telemetry.ts"
 import type { Scope } from "effect"
@@ -41,7 +42,7 @@ function operationName({ feature, name }: Operation): string {
 
 function execute<E>(operation: Operation, value: unknown, transport: Transport, failure: (fault: Fault.PublicFault) => E) {
   let classified: Fault.PublicFault | undefined
-  const safe = Effect.suspend(() => operation.execute(value)).pipe(
+  const safe = Config.pinOperation(Effect.suspend(() => operation.execute(value))).pipe(
     Effect.map(result => operation.contract ? result : ({ result })),
     Effect.catchCause(cause => {
       if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt

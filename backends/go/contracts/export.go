@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
@@ -23,9 +26,20 @@ type documents struct {
 	Tools   json.RawMessage `json:"tools"`
 }
 
+var contractEnvironment = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+
 // Export uses the same native registration functions as the running application.
 // It uses an isolated process, with no deployment environment or listener.
-func Export(root string) (openapiJSON, toolsJSON []byte, err error) {
+func Export(root string) ([]byte, []byte, error) {
+	return ExportForEnvironment(root, "")
+}
+
+// ExportForEnvironment resolves only public address keys for an explicitly
+// selected deployment. The default export uses declaration defaults.
+func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []byte, err error) {
+	if environment != "" && (!contractEnvironment.MatchString(environment) || environment == "local" || environment == "default") {
+		return nil, nil, errors.New("invalid contract configuration environment")
+	}
 	root, err = filepath.Abs(root)
 	if err != nil {
 		return nil, nil, err
@@ -38,7 +52,7 @@ func Export(root string) (openapiJSON, toolsJSON []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	plan, err := inspect(root, manifest.Transports)
+	plan, err := inspect(root, manifest, environment)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -83,13 +97,21 @@ func Export(root string) (openapiJSON, toolsJSON []byte, err error) {
 	return result.OpenAPI, result.Tools, nil
 }
 
-func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan []entry, annotations string, protectedAccess bool) (string, error) {
+func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan *registrationPlan, annotations string, protectedAccess bool) (string, error) {
 	actual := filepath.Join(temp, "export.go")
-	if err := os.WriteFile(actual, []byte(program(manifest, plan, annotations, protectedAccess)), 0600); err != nil {
+	if err := os.WriteFile(actual, []byte(program(manifest, plan.entries, annotations, protectedAccess)), 0600); err != nil {
 		return "", err
 	}
 	virtual := filepath.Join(root, "groot_contract_"+rand.Text()+".go")
-	data, err := json.Marshal(map[string]map[string]string{"Replace": {virtual: actual}})
+	replacements := map[string]string{virtual: actual}
+	for index, filename := range slices.Sorted(maps.Keys(plan.sources)) {
+		target := filepath.Join(temp, fmt.Sprintf("source-%d.go", index))
+		if err := os.WriteFile(target, plan.sources[filename], 0600); err != nil {
+			return "", err
+		}
+		replacements[filename] = target
+	}
+	data, err := json.Marshal(map[string]map[string]string{"Replace": replacements})
 	if err != nil {
 		return "", err
 	}

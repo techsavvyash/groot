@@ -150,6 +150,15 @@ func (r *reader) operationFaults(pkg *packages.Package, transport string, regist
 		contract.Path, _ = registered.expression["value"].(string)
 	} else {
 		contract.Tool, _ = registered.expression["value"].(string)
+		if contract.Tool == "" {
+			module, _ := featureOf(pkg.PkgPath)
+			contract.ToolOperationID, _ = r.registrationIdentity(pkg, module, transport, registered)
+			if contract.ToolOperationID == "" {
+				source, _ := entity["source"].(row)
+				r.contractFailure(source, "symbolic MCP fault contracts require an explicit operation identity")
+				return
+			}
+		}
 	}
 	for _, id := range ids {
 		contract.Errors = append(contract.Errors, facts[id].contract)

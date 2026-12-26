@@ -346,6 +346,21 @@ function readFiles(sources: Sources): unknown[] {
     return value
   })
 }
+type VersionHolder = { read: () => unknown }
+const stores = new Set<WeakRef<VersionHolder>>()
+const OperationVersions = Context.Reference<ReadonlyMap<VersionHolder, unknown> | undefined>("groot/ConfigOperationVersions", { defaultValue: () => undefined })
+/** Capture every live configuration store at an operation boundary. */
+export function pinOperation<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
+  return Effect.suspend(() => {
+    const versions = new Map<VersionHolder, unknown>()
+    for (const reference of stores) {
+      const holder = reference.deref()
+      if (holder) versions.set(holder, holder.read())
+      else stores.delete(reference)
+    }
+    return Effect.provideService(effect, OperationVersions, versions)
+  })
+}
 /** Construct one immutable service; each read returns an atomic snapshot. */
 export function make<F extends Fields>(
   schema: Group<F>,
@@ -478,12 +493,14 @@ export function make<F extends Fields>(
   )
   return Effect.map(load, (initial) => {
     let current = initial
+    const holder: VersionHolder = { read: () => current }
+    stores.add(new WeakRef(holder))
     const mutex = Semaphore.makeUnsafe(1)
     const fieldKeys = Object.freeze(Object.fromEntries(Object.keys(schema.fields).map((name, i) => [name, schema.definitions[i]!.key])) as Record<keyof F, string>)
-    const makeService = (get: () => typeof current): ConfigService<F> => Object.freeze({
-      snapshot: Effect.sync(() => get().values),
-      explain: (key: string) => Effect.sync(() => get().reports.get(key)),
-      pin: Effect.sync(() => { const version = get(); return makeService(() => version) }),
+    const makeService = (get: () => typeof current, fixed = false): ConfigService<F> => Object.freeze({
+      snapshot: Effect.map(OperationVersions, versions => ((!fixed ? versions?.get(holder) as typeof current | undefined : undefined) ?? get()).values),
+      explain: (key: string) => Effect.map(OperationVersions, versions => ((!fixed ? versions?.get(holder) as typeof current | undefined : undefined) ?? get()).reports.get(key)),
+      pin: Effect.map(OperationVersions, versions => { const version = (!fixed ? versions?.get(holder) as typeof current | undefined : undefined) ?? get(); return makeService(() => version, true) }),
       definitions: schema.definitions, fieldKeys,
     })
     return Object.freeze({
@@ -586,4 +603,34 @@ export function scope<F extends Fields>(service: ConfigService<Fields>, group: G
   const fieldKeys = Object.freeze(Object.fromEntries(Object.keys(group.fields).map((name, i) => [name, group.definitions[i]!.key])) as Record<keyof F, string>)
   const snapshot = Effect.map(service.snapshot, value => Object.freeze(Object.fromEntries(Object.keys(group.fields).map(name => [name, value[namespace ? `${namespace}.${name}` : name]]))) as Values<F>)
   return Object.freeze({ snapshot, explain: (key: string) => group.definitions.some(d => d.key === key) ? service.explain(key) : Effect.succeed(undefined), pin: Effect.map(service.pin, pinned => scope(pinned, group, namespace)), definitions: group.definitions, fieldKeys })
+}
+
+/** A public startup string is either literal, a configuration key, or a concatenation. */
+export type StartupString = string | { readonly config: string } | { readonly concat: readonly StartupString[] }
+export function resolveStartupString(service: ConfigService<any>, expression: StartupString): Effect.Effect<string, ConfigError> {
+  return Effect.gen(function* () {
+    if (typeof expression === "string") return expression
+    if (!expression || typeof expression !== "object" || Array.isArray(expression)) return yield* Effect.fail(new ConfigError("invalid startup string"))
+    const keys = Object.keys(expression)
+    if (keys.length !== 1) return yield* Effect.fail(new ConfigError("invalid startup string"))
+    if ("config" in expression && typeof expression.config === "string") {
+      const definition = service.definitions.find(d => d.key === expression.config)
+      if (!definition || definition.type !== "string" || definition.lifecycle !== "startup" || definition.sensitive) return yield* Effect.fail(new ConfigError("startup string requires a public startup configuration key"))
+      const report = yield* service.explain(expression.config)
+      if (!report?.present || typeof report.value !== "string") return yield* Effect.fail(new ConfigError("startup string is unavailable"))
+      return report.value
+    }
+    if ("concat" in expression && Array.isArray(expression.concat) && expression.concat.length) return (yield* Effect.all(expression.concat.map(part => resolveStartupString(service, part)))).join("")
+    return yield* Effect.fail(new ConfigError("invalid startup string"))
+  })
+}
+export function resolveTransportMetadata<T extends object>(service: ConfigService<any>, metadata: T & { readonly path?: StartupString; readonly toolName?: StartupString }): Effect.Effect<Omit<T, "path" | "toolName"> & { readonly path?: `/${string}`; readonly toolName?: string }, ConfigError> {
+  return Effect.gen(function* () {
+    const path = metadata.path === undefined ? undefined : yield* resolveStartupString(service, metadata.path)
+    const toolName = metadata.toolName === undefined ? undefined : yield* resolveStartupString(service, metadata.toolName)
+    if (path !== undefined && (path.length > 512 || !path.startsWith("/") || path.includes("//") || path.split("/").some(segment => segment === "." || segment === ".." || !/^[A-Za-z0-9._~-]*$/.test(segment)))) return yield* Effect.fail(new ConfigError("invalid HTTP path"))
+    if (toolName !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(toolName)) return yield* Effect.fail(new ConfigError("invalid MCP tool name"))
+    const { path: _path, toolName: _toolName, ...rest } = metadata
+    return { ...rest, ...(path === undefined ? {} : { path: path as `/${string}` }), ...(toolName === undefined ? {} : { toolName }) }
+  })
 }

@@ -6,13 +6,16 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	gosource "github.com/techsavvyash/groot/backends/go/source"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/runtimes/go/config"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -27,20 +30,37 @@ type entry struct {
 	pkg, name, receiver string
 	args                []string
 }
+type registrationPlan struct {
+	entries []entry
+	sources map[string][]byte
+}
+
 type function struct {
 	pkg         *packages.Package
 	declaration *ast.FuncDecl
 	object      *types.Func
 }
 
-type analyzer struct {
-	root      string
-	packages  map[string]*packages.Package
-	functions map[*types.Func]function
-	seen      map[string]string
+type configurationBindings struct {
+	definitions []config.Definition
+	bindings    map[declarations.ConfigBinding]string
 }
 
-func inspect(root string, profile project.Transports) ([]entry, error) {
+type analyzer struct {
+	root              string
+	packages          map[string]*packages.Package
+	functions         map[*types.Func]function
+	seen              map[string]string
+	patches           map[ast.Node]sourcePatch
+	snapshots         map[*types.Var]bool
+	bindings          func() (configurationBindings, error)
+	settingsDirectory string
+	environment       string
+	effective         map[string]string
+}
+
+func inspect(root string, manifest project.Manifest, environment string) (*registrationPlan, error) {
+	profile := manifest.Transports
 	app, err := declarations.ReadApplication(root)
 	if err != nil {
 		return nil, err
@@ -57,12 +77,20 @@ func inspect(root string, profile project.Transports) ([]entry, error) {
 			}
 		}
 	}
-	pkgs, err := gosource.Load(root, "./...")
+	pkgs, captured, err := gosource.LoadCaptured(root, "./...")
 	if err != nil {
 		return nil, err
 	}
 	slices.SortFunc(pkgs, func(a, b *packages.Package) int { return strings.Compare(a.PkgPath, b.PkgPath) })
-	r := analyzer{root: root, packages: make(map[string]*packages.Package), functions: make(map[*types.Func]function), seen: make(map[string]string)}
+	r := analyzer{
+		root: root, packages: make(map[string]*packages.Package), functions: make(map[*types.Func]function),
+		seen: make(map[string]string), patches: make(map[ast.Node]sourcePatch), snapshots: make(map[*types.Var]bool),
+		bindings: sync.OnceValues(func() (configurationBindings, error) {
+			definitions, bindings, err := declarations.ReadConfigBindings(root)
+			return configurationBindings{definitions, bindings}, err
+		}),
+		settingsDirectory: filepath.Join(root, manifest.Config.Directory), environment: environment, effective: make(map[string]string),
+	}
 	var candidates []function
 	for _, pkg := range pkgs {
 		if len(pkg.Errors) != 0 {
@@ -84,6 +112,11 @@ func inspect(root string, profile project.Transports) ([]entry, error) {
 				}
 				fn := function{pkg: pkg, declaration: native, object: object}
 				r.functions[object] = fn
+				for parameter := range object.Signature().Params().Variables() {
+					if isConfigSnapshot(parameter.Type()) {
+						r.snapshots[parameter] = true
+					}
+				}
 				registered := selected[pkg.PkgPath+"."+object.Name()] && object.Signature().Recv() == nil
 				legacy := !app.Explicit && object.Exported() && strings.Contains(pkg.PkgPath, "/adapters/inbound") && strings.HasPrefix(object.Name(), "Register")
 				if registered || legacy {
@@ -142,7 +175,20 @@ func inspect(root string, profile project.Transports) ([]entry, error) {
 	if len(entries) > 0 && len(result) == 0 {
 		return nil, fmt.Errorf("native registrations form a call cycle")
 	}
-	return result, nil
+	sources := make(map[string][]byte)
+	for _, name := range slices.Sorted(maps.Keys(checked)) {
+		pkg := r.packages[name]
+		for _, file := range pkg.Syntax {
+			filename := pkg.Fset.PositionFor(file.Pos(), false).Filename
+			if data, ok := captured[filename]; ok {
+				sources[filename] = data
+			}
+		}
+	}
+	if err := applyAddressPatches(sources, r.patches); err != nil {
+		return nil, err
+	}
+	return &registrationPlan{entries: result, sources: sources}, nil
 }
 
 func (r *analyzer) entry(fn function, profile project.Transports) (entry, bool, error) {
@@ -165,8 +211,12 @@ func (r *analyzer) entry(fn function, profile project.Transports) (entry, bool, 
 			continue
 		}
 		param := sig.Params().At(index)
+		if isConfigSnapshot(param.Type()) {
+			result.args[index] = "settings"
+			continue
+		}
 		if !types.IsInterface(param.Type()) {
-			return entry{}, false, r.fail(fn.pkg, fn.declaration, "exported registrations can only receive native hosts and inert interface dependencies")
+			return entry{}, false, r.fail(fn.pkg, fn.declaration, "exported registrations can only receive native hosts, configuration snapshots and inert interface dependencies")
 		}
 	}
 	if receiver := sig.Recv(); receiver != nil {
@@ -184,6 +234,11 @@ func (r *analyzer) entry(fn function, profile project.Transports) (entry, bool, 
 		return entry{}, false, r.fail(fn.pkg, fn.declaration, "registration must return no results and have fixed native arguments")
 	}
 	return result, true, nil
+}
+
+func isConfigSnapshot(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == runtimePath+"/config" && named.Obj().Name() == "Snapshot"
 }
 
 func hostType(t types.Type) string {
