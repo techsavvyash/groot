@@ -17,7 +17,7 @@ title: "09 · Compiler and public IR"
 | `runtimes/typescript` | Effect-native application dependencies |
 | `spec/ir` | Public schema and conformance examples |
 
-TypeScript is a separate npm workspace. Effect is the application programming model, including typed failures, context services, layers and scoped cleanup. Pure calculations can stay synchronous. The backend should reject unmanaged execution inside services. A deployed TypeScript service needs no Go installation. Today only the Go CLI path generates applications.
+TypeScript is a separate npm workspace. Effect is the application programming model, including typed failures, context services, layers and scoped cleanup. Pure calculations can stay synchronous. The backend should reject unmanaged execution inside services. A deployed TypeScript service needs no Go installation. The Go CLI calls the TypeScript backend for Effect services. See the [quickstart](quickstart.md).
 
 ## Compilation
 
@@ -31,7 +31,7 @@ flowchart LR
   T --> B["Native build"]
 ```
 
-The CLI orchestrates `groot build`. Go uses Wire and the native compiler. For TypeScript the plan is generated Layer composition and strict type checking. A backend may run as a separate process using versioned JSON over standard streams. This protocol remains a design target. Diagnostics belong on stderr when stdout is reserved for machine output.
+The CLI orchestrates `groot build`. Go uses Wire and the native compiler. TypeScript uses generated Layer composition and strict type checking. A backend may run as a separate process using versioned JSON over standard streams. This protocol remains a design target. Diagnostics belong on stderr when stdout is reserved for machine output.
 
 The current Go build checks existing wiring and writes `./service`. The target distribution groups executables under `dist/app`, OpenAPI and MCP manifests under `dist/contracts` and sanitized architecture, error and build metadata under `dist/groot`. Do not package deployment secrets.
 

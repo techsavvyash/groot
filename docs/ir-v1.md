@@ -8,7 +8,7 @@ title: "12 · Public IR 1.0"
 
 ## Produce a document
 
-In a generated Go service, run `groot inspect --json`. The TypeScript backend exposes analysis through its workspace API. Both analyze explicit declarations without constructing services, reading deployment values or generating wiring. The document covers declared providers only. A legacy Wire set can exist without appearing here.
+In either generated service, run `groot inspect --json`. The TypeScript backend exposes analysis through its workspace API. Both analyze explicit declarations without constructing services, reading deployment values or generating wiring. The document covers declared providers only. A legacy Wire set can exist without appearing here.
 
 ```json
 {

@@ -1,8 +1,8 @@
 # Groot
 
-Groot is a microservice framework with a Go CLI. The current CLI generates Go services. Write a business capability once and expose it through HTTP and MCP. Groot scaffolds the Go packages, assembles one dependency graph with Wire and checks architectural boundaries before startup.
+Build Go and Effect TypeScript microservices with one CLI. Generate a service, expose it over HTTP and MCP, and inspect the provider graph in a shared format.
 
-**Early implementation.** The [Quartz design](https://groot-docs.vercel.app) describes a broader roadmap. This README covers the working subset in this checkout.
+**[Quickstart](docs/quickstart.md)** · [Live documentation](https://groot-docs.vercel.app/quickstart) · [Public IR 1.0](docs/ir-v1.md)
 
 ## Repository layout
 
@@ -14,7 +14,7 @@ Groot is a microservice framework with a Go CLI. The current CLI generates Go se
 | `backends/typescript` | Effect and TypeScript Compiler API workspace |
 | `runtimes/typescript` | Independent Effect runtime workspace |
 
-Both backends use [Groot IR 1.0](docs/ir-v1.md) for explicit provider exports. See the [JSON Schema](spec/ir/v1/application.schema.json) and [conformance suite](tests/conformance/README.md). The Go CLI generates services today. TypeScript scaffolding is in development.
+Both backends use [Groot IR 1.0](docs/ir-v1.md) for explicit provider exports. See the [JSON Schema](spec/ir/v1/application.schema.json) and [conformance suite](tests/conformance/README.md).
 
 ## Develop Groot
 
@@ -27,7 +27,7 @@ go build -o ./groot ./cmd/groot
 export PATH="$PWD:$PATH"
 ```
 
-For TypeScript development, use Node.js 22.18 or later and npm from the repository root.
+For TypeScript development, use Node.js 22.19 or later and npm from the repository root.
 
 ```sh
 npm ci
@@ -36,12 +36,19 @@ npm test
 npm run build
 ```
 
-## Create a service
-
-Run these commands outside the Groot workspace, with the CLI on your PATH.
+With Python 3.9+ and `jsonschema>=4.18,<5`, verify both backends and run the live TypeScript test on Unix.
 
 ```sh
-groot new --module example.com/shipping shipping
+python3 tests/conformance/check.py
+GROOT_ACCEPTANCE=1 go test -count=1 -timeout 5m ./tests/acceptance
+```
+
+## Create a service
+
+Follow the [quickstart](docs/quickstart.md) for prerequisites and a complete HTTP and MCP example. Run outside the Groot workspace. Substitute `--lang go` for a Go application.
+
+```sh
+groot new shipping --lang typescript
 cd shipping
 groot generate service shipping/quote
 groot generate http shipping/quote
@@ -50,35 +57,26 @@ groot inspect --json
 groot dev
 ```
 
-In another terminal, try the generated endpoint.
-
-```sh
-curl -sS http://127.0.0.1:8080/v1/shipping/quote \
-  -H 'Content-Type: application/json' -d '{"value":"parcel"}'
-```
-
-Both the HTTP operation and the `shipping_quote` MCP tool echo the value. Replace this behavior in `internal/shipping/app/quote.go` and update its test. The two inbound adapters own their request and response types.
-
-The starter uses a local Go `replace` directive pointing to `runtimes/go` in this checkout. Pass `--framework /absolute/path/to/groot` before the project name if the CLI cannot locate the source. Collaborators need a local checkout and a matching replacement path until Groot has a published release.
+Keep the source checkout available. The Go starter uses a local `replace` directive. The TypeScript starter installs the local runtime from a relative `file:` dependency.
 
 ## Commands and checks
 
-Run commands from the service directory containing `cmd/service/main.go`.
+Run commands from the service directory containing `go.mod` or the generated `package.json`.
 
 | Command | Behavior |
 | --- | --- |
-| `groot generate service feature/name` | Create an inbound port, service, test and Wire provider set. |
+| `groot generate service feature/name` | Create an inbound port, service and provider declaration. |
 | `groot generate http feature/name` or `groot generate mcp feature/name` | Add a transport for a previously generated service. |
 | `groot inspect [--json]` | Read explicit providers and ports from source without invoking constructors. |
-| `groot wire` | Refresh generated injector inputs and run the pinned Wire generator. Handwritten injectors such as Books are preserved. |
-| `groot check --json` | Report architecture violations or stale wiring as JSON. A clean result prints `[]`. Omit the flag for text diagnostics. |
+| `groot wire` | Go only. Refresh generated injector inputs and run the pinned Wire generator. Handwritten injectors such as Books are preserved. |
+| `groot check --json` | Check Go architecture and wiring or TypeScript declarations and types. A clean result prints `[]`. Omit the flag for text diagnostics. |
 | `groot dev` | Refresh wiring, build and serve once. Restart after edits. |
 | `groot run` | Build and serve only when existing wiring passes checks. |
-| `groot build` | Check existing wiring and write the executable to `./service`. |
+| `groot build` | Write `./service` for Go or compile TypeScript to `dist/`. |
 
-Use `GROOT_ADDR` to change the default listener at `127.0.0.1:8080`. Set `GROOT_NAME` for the service title. Set `GROOT_ENV=production` to disable `/docs` and `/openapi.json`. The runtime also serves `/healthz`. Set `GROOT_MCP_STDIO=true` to use MCP over standard input and output without an HTTP listener. Send logs to stderr.
+Use `GROOT_ADDR` to change the default listener at `127.0.0.1:8080`. For Go, set `GROOT_NAME` for the service title. Set `GROOT_ENV=production` to disable `/docs` and `/openapi.json`. The runtime also serves `/healthz`. Set `GROOT_MCP_STDIO=true` to use MCP over standard input and output without an HTTP listener. Send logs to stderr.
 
-Run `groot check` and `go test ./...` in CI. Direct Go build and run commands bypass the CLI checks. The checker evaluates active production imports. Run checks separately for other build configurations. Hot reload, standalone contract export and drift checks, comprehensive duplicate registration detection, OpenTelemetry metrics, and durable storage generators remain future work.
+For Go, run `groot check` and `go test ./...` in CI. Direct Go build and run commands bypass the CLI checks. The checker evaluates active production imports. Run checks separately for other build configurations. Hot reload, standalone contract export and drift checks, comprehensive duplicate registration detection, OpenTelemetry metrics, and durable storage generators remain future work.
 
 ## Read and publish the design
 

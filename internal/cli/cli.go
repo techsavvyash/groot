@@ -9,10 +9,11 @@ import (
 	"os"
 
 	backend "github.com/techsavvyash/groot/backends/go"
+	"github.com/techsavvyash/groot/internal/ir"
 )
 
 const usage = `Usage:
-  groot new [--framework dir] [--module path] name
+  groot new [--lang go|typescript] [--framework dir] [--module path] name
   groot generate service|http|mcp feature/name
   groot inspect [--json]
   groot wire
@@ -30,32 +31,20 @@ func Run(args []string) error {
 		fmt.Println(usage)
 		return nil
 	case "new":
-		flags := flag.NewFlagSet("new", flag.ContinueOnError)
-		local := flags.String("framework", "", "path to local Groot checkout")
-		path := flags.String("module", "", "Go module path")
-		if err := flags.Parse(args[1:]); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return nil
-			}
-			return err
-		}
-		if flags.NArg() != 1 {
-			return errors.New(usage)
-		}
-		return backend.New(flags.Arg(0), *path, *local)
+		return newProject(args[1:])
 	case "generate":
 		if len(args) != 3 {
 			return errors.New(usage)
+		}
+		if isTypeScriptProject() {
+			return generateTypeScript(args[1], args[2])
 		}
 		return backend.Generate(args[1], args[2])
 	case "inspect":
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
 			return errors.New(usage)
 		}
-		if _, err := os.Stat("go.mod"); err != nil {
-			return fmt.Errorf("inspect from a Go service root: %w", err)
-		}
-		app, err := backend.Inspect(".")
+		app, err := inspectProject()
 		if err != nil {
 			return err
 		}
@@ -65,7 +54,11 @@ func Run(args []string) error {
 			return enc.Encode(app)
 		}
 		if len(app.Modules) == 0 {
-			fmt.Println("No explicit module declarations found. Legacy Wire sets are not included.")
+			message := "No explicit module declarations found."
+			if app.Language == "go" {
+				message += " Legacy Wire sets are not included."
+			}
+			fmt.Println(message)
 		}
 		for _, mod := range app.Modules {
 			fmt.Println(mod.ID)
@@ -82,6 +75,9 @@ func Run(args []string) error {
 		if !asJSON && len(args) != 1 {
 			return errors.New(usage)
 		}
+		if isTypeScriptProject() {
+			return runTypeScript(args[0], asJSON)
+		}
 		update := args[0] == "dev" || args[0] == "wire"
 		if err := verify(update, asJSON); err != nil {
 			return err
@@ -97,6 +93,63 @@ func Run(args []string) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+func newProject(args []string) error {
+	options, err := parseNew(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch options.language {
+	case "go":
+		return backend.New(options.name, options.module, options.framework)
+	case "typescript":
+		if options.module != "" {
+			return errors.New("--module applies to Go projects")
+		}
+		return newTypeScriptProject(options.name, options.framework)
+	default:
+		return fmt.Errorf("unsupported language %q (use go or typescript)", options.language)
+	}
+}
+
+type newOptions struct {
+	name, language, framework, module string
+}
+
+func parseNew(args []string) (newOptions, error) {
+	var options newOptions
+	flags := flag.NewFlagSet("new", flag.ContinueOnError)
+	flags.StringVar(&options.language, "lang", "go", "project language (go or typescript)")
+	flags.StringVar(&options.framework, "framework", "", "path to local Groot checkout")
+	flags.StringVar(&options.module, "module", "", "Go module path")
+	if err := flags.Parse(args); err != nil {
+		return options, err
+	}
+	if flags.NArg() == 0 {
+		return options, errors.New(usage)
+	}
+	options.name = flags.Arg(0)
+	if err := flags.Parse(flags.Args()[1:]); err != nil {
+		return options, err
+	}
+	if flags.NArg() != 0 {
+		return options, errors.New(usage)
+	}
+	return options, nil
+}
+
+func inspectProject() (ir.Application, error) {
+	if isTypeScriptProject() {
+		return inspectTypeScript()
+	}
+	if _, err := os.Stat("go.mod"); err != nil {
+		return ir.Application{}, fmt.Errorf("inspect from a service root: %w", err)
+	}
+	return backend.Inspect(".")
 }
 
 func verify(update, asJSON bool) error {
