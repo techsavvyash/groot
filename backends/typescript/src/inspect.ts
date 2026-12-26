@@ -91,7 +91,7 @@ export function inspect(directory: string): Application {
       return (
         !!ref &&
         ref.endsWith("#Groot") &&
-        ref.slice(0, ref.lastIndexOf("#")).includes("groot")
+        ref.slice(0, ref.lastIndexOf("#")) === "@groot/typescript-runtime"
       )
     }
     function resolve(e: ts.Expression): ts.Expression {

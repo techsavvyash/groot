@@ -1,0 +1,215 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import * as Context from "effect/Context"
+import * as Effect from "effect/Effect"
+import * as Redacted from "effect/Redacted"
+import { Config } from "../src/index.ts"
+
+const schema = Config.group("payments", {
+  max: Config.integer("max_amount", {
+    default: 10,
+    min: 1,
+    lifecycle: "reloadable",
+  }),
+  storage: Config.provider("storage.provider", {
+    values: ["memory", "postgres"],
+    default: "memory",
+  }),
+  password: Config.secret("password", {
+    required: true,
+    when: { key: "payments.storage.provider", equals: "postgres" },
+  }),
+})
+test("precedence, selection, redaction and atomic reload", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-config-"))
+  try {
+    fs.writeFileSync(
+      path.join(dir, "default.yaml"),
+      "payments:\n  max_amount: 20\n",
+    )
+    fs.writeFileSync(
+      path.join(dir, "development.yaml"),
+      "payments:\n  max_amount: 30\n",
+    )
+    fs.writeFileSync(
+      path.join(dir, "local.yaml"),
+      "payments:\n  max_amount: 40\n",
+    )
+    const env: Record<string, string> = { GROOT_PAYMENTS__MAX_AMOUNT: "60" }
+    const config = await Effect.runPromise(
+      Config.make(schema, {
+        directory: dir,
+        env,
+        external: Effect.succeed({ payments: { max_amount: 50 } }),
+      }),
+    )
+    const first = await Effect.runPromise(config.service.snapshot)
+    assert.equal(first.max, 60)
+    assert.ok(Object.isFrozen(first))
+    env.GROOT_PAYMENTS__MAX_AMOUNT = "70"
+    assert.equal((await Effect.runPromise(config.reload)).max, 70)
+    assert.equal(first.max, 60)
+    env.GROOT_PAYMENTS__MAX_AMOUNT = "0"
+    await assert.rejects(Effect.runPromise(config.reload))
+    assert.equal((await Effect.runPromise(config.service.snapshot)).max, 70)
+    env.GROOT_PAYMENTS__MAX_AMOUNT = "80"
+    env.GROOT_PAYMENTS__STORAGE__PROVIDER = "postgres"
+    await assert.rejects(Effect.runPromise(config.reload), /payments.password/)
+    env.GROOT_PAYMENTS__PASSWORD = "shh"
+    await assert.rejects(Effect.runPromise(config.reload), /startup setting/)
+    const postgres = await Effect.runPromise(
+      Config.make(schema, { directory: dir, env }),
+    )
+    const snap = await Effect.runPromise(postgres.service.snapshot)
+    assert.equal(Redacted.value(snap.password!), "shh")
+    assert.ok(!JSON.stringify(snap).includes("shh"))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+test("context layer and typed definitions", async () => {
+  class Settings extends Context.Service<
+    Settings,
+    Config.ConfigService<typeof schema.fields>
+  >()("Settings") {}
+  const value = await Effect.runPromise(
+    Effect.provide(
+      Effect.flatMap(Settings, (s) => s.snapshot),
+      Config.layer(Settings, schema, { directory: "/nonexistent", env: {} }),
+    ),
+  )
+  assert.equal(value.max, 10)
+  assert.equal(schema.definitions[0]?.key, "payments.max_amount")
+})
+
+test("preserves int64 precision and rejects malformed input without disclosing secrets", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-int64-"))
+  try {
+    const spec = Config.group("limits", {
+      count: Config.int64("count", { required: true, lifecycle: "reloadable" }),
+    })
+    fs.writeFileSync(
+      path.join(dir, "default.yaml"),
+      "limits:\n  count: 9223372036854775807\n",
+    )
+    const store = await Effect.runPromise(
+      Config.make(spec, { directory: dir, env: {} }),
+    )
+    assert.equal(
+      (await Effect.runPromise(store.service.snapshot)).count,
+      9223372036854775807n,
+    )
+    assert.match(
+      JSON.stringify(await Effect.runPromise(store.service.snapshot)),
+      /"9223372036854775807"/,
+    )
+    fs.writeFileSync(
+      path.join(dir, "default.yaml"),
+      "limits: [sensitive-value\n",
+    )
+    await assert.rejects(
+      Effect.runPromise(store.reload),
+      (e) => !String(e).includes("sensitive-value"),
+    )
+    assert.equal(
+      (await Effect.runPromise(store.service.snapshot)).count,
+      9223372036854775807n,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+test("concurrent readers see complete snapshots", async () => {
+  const env: Record<string, string> = {}
+  const spec = Config.group("limits", {
+    a: Config.integer("a", { default: 1, lifecycle: "reloadable" }),
+    b: Config.integer("b", { default: 1, lifecycle: "reloadable" }),
+  })
+  const store = await Effect.runPromise(
+    Config.make(spec, { directory: "/nonexistent", env }),
+  )
+  env.GROOT_LIMITS__A = "2"
+  env.GROOT_LIMITS__B = "2"
+  const [, ...snapshots] = await Promise.all([
+    Effect.runPromise(store.reload),
+    ...Array.from({ length: 20 }, () =>
+      Effect.runPromise(store.service.snapshot),
+    ),
+  ])
+  for (const s of snapshots) assert.equal(s.a, s.b)
+})
+
+test("combines conditional groups, supports aliases and rejects sensitive defaults", async () => {
+  const selector = Config.group("payments", {
+    storage: Config.provider("storage.provider", {
+      values: ["memory", "postgres"],
+      default: "memory",
+    }),
+  })
+  const postgres = Config.group("postgres", {
+    dsn: Config.secret("dsn", {
+      required: true,
+      when: { key: "payments.storage.provider", equals: "postgres" },
+      aliases: ["old_dsn", "GROOT_POSTGRES_SECRET"],
+    }),
+  })
+  const combined = Config.combine(selector, postgres)
+  await assert.rejects(
+    Effect.runPromise(
+      Config.make(combined, {
+        directory: "/nonexistent",
+        env: { GROOT_PAYMENTS__STORAGE__PROVIDER: "postgres" },
+      }),
+    ),
+    /postgres.dsn/,
+  )
+  const store = await Effect.runPromise(
+    Config.make(combined, {
+      directory: "/nonexistent",
+      env: {
+        GROOT_PAYMENTS__STORAGE__PROVIDER: "postgres",
+        GROOT_POSTGRES_SECRET: "abc",
+      },
+    }),
+  )
+  assert.equal(
+    Redacted.value((await Effect.runPromise(store.service.snapshot)).dsn!),
+    "abc",
+  )
+  assert.throws(
+    () =>
+      Config.group("unsafe", {
+        password: Config.secret("password", { default: "no" }),
+      }),
+    /sensitive defaults/,
+  )
+})
+
+test("strict mode rejects unknown file and external keys", async () => {
+  const spec = Config.group("app", {
+    count: Config.integer("count", { default: 1 }),
+  })
+  await assert.rejects(
+    Effect.runPromise(
+      Config.make(spec, {
+        directory: "/nonexistent",
+        env: {},
+        strict: true,
+        external: Effect.succeed({ app: { typo: 4 } }),
+      }),
+    ),
+    /unknown configuration key/,
+  )
+  const store = await Effect.runPromise(
+    Config.make(spec, {
+      directory: "/nonexistent",
+      env: {},
+      strict: true,
+      external: Effect.succeed({ app: { count: 2 } }),
+    }),
+  )
+  assert.equal((await Effect.runPromise(store.service.snapshot)).count, 2)
+})
