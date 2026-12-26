@@ -52,4 +52,4 @@ This version is closed. Additional fields or semantics require a new version and
 
 Run `python3 tests/conformance/check.py` from the repository after installing npm workspace dependencies and Python's `jsonschema` package. The suite compares equivalent declarations across languages and exercises invalid documents. Schema validation alone cannot check that two different providers claim the same port.
 
-See [compiler design](compiler.md) for future IR models and [provider declarations](providers.md) for the implementation patterns.
+See [Application IR 2.0](ir-v2.md) for the opt-in extended model and [provider declarations](providers.md) for the implementation patterns.

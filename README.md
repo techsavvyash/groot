@@ -71,9 +71,11 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot generate service feature/name` | Create an inbound port, service and provider declaration. |
 | `groot generate http feature/name` or `groot generate mcp feature/name` | Add a transport for a previously generated service. |
 | `groot inspect [--json]` | Read explicit providers and ports from source without invoking constructors. |
+| `groot inspect --full --json` | [IR 2.0](docs/ir-v2.md) adds bindings, typed configuration, endpoints and authored semantic facts. |
+| `groot plan`, `groot apply --expect ID` | [Preview and apply](docs/planning.md) the additive changes from `application.yaml`. |
 | `groot config list\|schema\|sync\|validate\|explain\|diff` | Manage [typed configuration](docs/configuration.md) and trace values to their sources. |
 | `groot test` | Run the native test suite from a generated project. |
-| `groot wire` | Go only. Refresh generated injector inputs and run the pinned Wire generator. Handwritten injectors such as Books are preserved. |
+| `groot wire` | Refresh Go Wire or generated TypeScript composition and settings. |
 | `groot check --json` | Check Go architecture and wiring or TypeScript declarations and types. A clean result prints `[]`. Omit the flag for text diagnostics. |
 | `groot dev` | Refresh wiring, build and serve once. Restart after edits. |
 | `groot run` | Build and serve only when existing wiring passes checks. |

@@ -38,7 +38,7 @@ groot inspect --json
 groot dev
 ```
 
-Inspection reads the module's declarations and prints [IR 1.0](ir-v1.md). The development command starts the application on `127.0.0.1:8080`. Set `GROOT_ADDR` to choose a different address. Restart after edits.
+Inspection reads the module's declarations and prints [IR 1.0](ir-v1.md). Use `groot inspect --full --json` for [IR 2.0](ir-v2.md). To preview the same feature before writing files, use [generation plans](planning.md). The development command starts the application on `127.0.0.1:8080`. Set `GROOT_ADDR` to choose a different address. Restart after edits.
 
 In a second terminal, check health, the contract and a request.
 
@@ -55,7 +55,7 @@ The last command returns `{"result":"parcel"}`. Connect a Streamable HTTP MCP cl
 | --- | --- | --- |
 | Business logic | `internal/shipping/app/quote.go` | `src/modules/shipping/app/quote.ts` |
 | Composition | Explicit providers and Wire | Effect Context and Layers |
-| Before checking a changed graph | `groot wire` | Generated during scaffolding |
+| Before checking a changed graph | `groot wire` | `groot wire` |
 | Check and build | `groot check` then `groot build` | `groot check` then `groot build` |
 | Run compiled output | `./service` | `node dist/index.js` with installed dependencies |
 
@@ -73,4 +73,4 @@ groot test
 
 Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations and TypeScript types. Its starter exposes a simple string input and result. Keep its `.groot.json` and `.groot-generated.json` files under version control. The generator owns the TypeScript module and entry point and stops when those files have been manually changed.
 
-Both starters are for local development. Moving a project may require updating the runtime path in `go.mod` or `package.json`. Production authentication, durable storage and configuration-driven provider families are separate work. See [modules and providers](providers.md) for the design.
+Both starters are for local development. Moving a project may require updating the runtime path in `go.mod` or `package.json`. Separate [provider selection](providers.md) from data migration. The example uses no authentication or durable storage. See [modules and providers](providers.md) for the design.

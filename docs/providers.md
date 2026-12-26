@@ -70,7 +70,7 @@ Reuse the composed layer across hosts. Two independent construction effects can 
 
 ## Interchangeable providers
 
-**Proposed API.** A family expresses one selection across several ports. The same repository must satisfy both contracts so a payment and its refund cannot accidentally go to different stores.
+A family expresses one selection across several ports. The same repository must satisfy both contracts so a payment and its refund cannot accidentally go to different stores.
 
 ```go
 groot.Family("repository").
@@ -82,15 +82,26 @@ groot.Family("repository").
 ```
 
 ```typescript
-Groot.family("repository")
+// Settings is the generated application settings tag from src/settings.ts.
+const Repository = Groot.family("repository")
   .as(PaymentStore, RefundStore)
   .providers(
     Groot.provide(MemoryRepository).named("memory"),
-    Groot.provide(PostgresRepository).named("postgres").config(PostgresConfig)
+    Groot.provide(PostgresRepository).named("postgres")
   )
-  .select(StorageProvider)
+  .select(Config.selector(Settings, "storage", "payments.storage.provider"))
 ```
 
-Validate every candidate structurally. Reject duplicate names, missing port implementations, an unsupported default or a cyclic selector. At startup acquire only the selected branch. Generate separate Wire construction functions behind one selector, hoisting shared resources to their common parent. In Effect, select a lazy layer and publish all tags from one acquired object. Never eagerly open unused pools.
+In Go, put the family in `Module.Families` as a `[]groot.ProviderFamily`. Declare `StorageProvider` as a `config.Provider` inside the module's configuration group. A candidate's `.Config` scopes its required keys to that candidate. In Effect, add `Repository` to `Groot.services(...)` before its consumers and use a conditional secret in the [typed configuration](configuration.md). The selector names the read-only settings field and its fully qualified key. It resolves when the graph is built.
+
+After editing declarations run `groot wire` and `groot check`. Change the selection without regenerating source.
+
+```sh
+GROOT_PAYMENTS__STORAGE__PROVIDER=memory groot run
+# Supply GROOT_POSTGRES__DSN outside the command line before selecting Postgres.
+GROOT_PAYMENTS__STORAGE__PROVIDER=postgres groot run
+```
+
+Validate every candidate structurally. Reject duplicate names, missing port implementations, an unsupported default or a cyclic selector. At startup acquire only the selected branch. The Go generator creates a Wire injector for each combination of candidates. Only the selected injector runs, and Wire shares upstream dependencies within it. The generator rejects more than 64 combinations in one application. In Effect, select a lazy layer and publish all tags from one acquired object. Never eagerly open unused pools.
 
 Named injection, collections, request-time routing and live switching remain outside the current scope. [Configuration and selection →](configuration.md)

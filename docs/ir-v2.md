@@ -8,6 +8,42 @@ Use [IR 1.0](ir-v1.md) for clients that read provider exports. Use 2.0 for quest
 
 The [JSON Schema](https://groot-docs.vercel.app/spec/ir/v2/application.schema.json) defines the serialized shape. The [Go](https://groot-docs.vercel.app/spec/ir/v2/go.json) and [TypeScript](https://groot-docs.vercel.app/spec/ir/v2/typescript.json) files are **illustrative conformance fixtures**. They describe the same charge operation. They include explicit design assertions such as transaction boundaries that a native compiler cannot infer from the method name.
 
+## Inspect a service
+
+Run these commands from either generated service. The short form requests the latest supported full model. Select a version explicitly in integrations.
+
+```sh
+groot inspect --ir-version 2.0 --json
+groot inspect --full --json
+groot inspect --ir-version 1.0 --json
+```
+
+The compiler inspects source and declarations without running the application or loading deployment values. It needs installed native dependencies. Keep Go modules tidy and run `npm ci` after a TypeScript checkout.
+
+### Describe a rule the compiler cannot see
+
+After generating the Shipping example, add `internal/shipping/groot.model.yaml` in Go or `src/modules/shipping/groot.model.yaml` in TypeScript. The following declares an operation deadline and workflow. It adds evidence for analysis. Implement and test the behavior in application code.
+
+```yaml
+version: 2
+operations:
+  - id: operation:shipping/quote
+    timeoutMs: 800
+    permissions: [shipping.read]
+workflows:
+  - id: workflow:shipping/quote
+    moduleId: module:shipping
+    operationId: operation:shipping/quote
+    complete: true
+    steps:
+      - {id: step:quote/start, kind: authorize}
+      - {id: step:quote/end, kind: end}
+    edges:
+      - {from: step:quote/start, to: step:quote/end, on: success}
+```
+
+An operation can gain missing information. Conflicts with native facts, foreign ownership, fabricated source positions and unknown targets fail inspection. The compiler records the source location itself.
+
 ## Interpreting a snapshot
 
 Each section is an array. Inspect `incomplete` before using an empty array to infer absence. If `links` is incomplete, an empty `links` section gives no assurance that the service has no remote callers. `diagnostics` records detected issues. A producer that cannot establish a required construction dependency must fail the check.
@@ -57,8 +93,9 @@ Storage connects an outbound port to the logical guarantees a service requires. 
 ```sh
 python3 tests/conformance/check.py
 python3 tests/model/contract.py
+python3 tests/model/native.py
 ```
 
-The first command protects the existing public format. The second checks 102 valid and invalid cases across the richer fixtures and compares their portable facts. Semantic validation and inspection of generated projects are additional acceptance steps.
+The first command protects the existing public format. The second checks 102 valid and invalid cases across the richer fixtures and compares their portable facts. The third generates two real services, checks both projections, and rejects conflicts and dangling references. It includes deployment YAML and initialization code that would fail if executed.
 
 [Compiler](compiler.md) · [Typed configuration](configuration.md) · [Verification](implementation.md)
