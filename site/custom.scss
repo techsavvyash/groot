@@ -1,0 +1,15 @@
+@use "./base.scss";
+:root { --bodyFont: "Helvetica Neue", system-ui, sans-serif; --headerFont: "Avenir Next", system-ui, sans-serif; --codeFont: Menlo, monospace; }
+.page-title a { letter-spacing: -.045em; font-weight: 750; }
+.page-title a::after { content: " / DESIGN"; font: 600 .67rem var(--codeFont); letter-spacing:.1em; color:var(--gray); }
+article h1 { font-size:clamp(2rem,4vw,2.75rem); letter-spacing:-.04em; line-height:1.12; margin:.3rem 0 1.1rem; }
+article h2 { border-top:1px solid var(--lightgray); padding-top:1.25rem; margin-top:2rem; letter-spacing:-.025em; }
+article p, article li { line-height:1.65; }
+article table { font-size:.93rem; }
+article th { text-align:left; color:var(--secondary); }
+article td { vertical-align:top; }
+article pre { border:1px solid var(--lightgray); }
+article a.internal { background-color:transparent; text-decoration:underline; text-decoration-color:var(--lightgray); text-underline-offset:.18em; }
+.explorer-content a { line-height:1.6; font-size:.94rem; }
+article blockquote { margin:1.5rem 0; padding:.2rem 1rem; background:var(--highlight); border-left-color:var(--secondary); }
+@media (min-width:801px) { .page > #quartz-body .page-header { margin-top:3rem; } .page > #quartz-body .sidebar { padding-top:3rem; } }

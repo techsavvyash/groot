@@ -1,0 +1,68 @@
+{
+  "resultType": "complete",
+  "_meta": {
+    "io.modelcontextprotocol/serverInfo": {
+      "name": "books",
+      "version": "1.0.0"
+    }
+  },
+  "ttlMs": 0,
+  "cacheScope": "public",
+  "tools": [
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Preview an invoice in INR paise and split the discounted total into payments. No invoice is issued.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "payments": {
+            "description": "Requested payment count under current store policy",
+            "type": "integer"
+          },
+          "price_paise": {
+            "description": "Unit price in INR paise (1 to 1000000000)",
+            "type": "integer"
+          },
+          "units": {
+            "description": "Number of units (1 to 100000)",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "units",
+          "price_paise",
+          "payments"
+        ],
+        "type": "object"
+      },
+      "name": "preview_payment_plan",
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "instalments_paise": {
+            "description": "Individual payments in INR paise",
+            "items": {
+              "type": "integer"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "total_paise": {
+            "description": "Discounted total in INR paise",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_paise",
+          "instalments_paise"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

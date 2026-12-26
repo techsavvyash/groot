@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+revision=d25a6eabf96751ffca56f8a8139272def7a65041
+mkdir -p .quartz
+cd .quartz
+if [[ ! -f quartz/bootstrap-cli.mjs ]]; then
+  curl -fsSL "https://codeload.github.com/jackyzha0/quartz/tar.gz/$revision" | tar -xz --strip-components=1
+fi
+if [[ ! -x node_modules/.bin/esbuild ]]; then
+  npm ci --no-audit --no-fund
+fi
+if [[ ! -f quartz/static/mermaid.esm.min.mjs ]]; then
+  npm pack mermaid@11.4.0 --silent
+  tar -xzf mermaid-11.4.0.tgz -C quartz/static --strip-components=2 package/dist/mermaid.esm.min.mjs package/dist/chunks/mermaid.esm.min
+  tar -xOf mermaid-11.4.0.tgz package/LICENSE > quartz/static/mermaid-license.txt
+  find quartz/static/chunks -name '*.map' -delete
+fi
+sed -i.bak 's|"https://cdnjs.cloudflare.com/ajax/libs/mermaid/11.4.0/mermaid.esm.min.mjs"|new URL("/static/mermaid.esm.min.mjs", location.origin).href|' quartz/components/scripts/mermaid.inline.ts
+cp ../site/quartz.*.ts .
+cp ../site/custom.scss quartz/styles/
+node quartz/bootstrap-cli.mjs build -d ../docs -o public
+cp -R quartz/static/. public/static/
+cp LICENSE.txt public/static/quartz-license.txt
+mkdir -p public/spec/ir/v1
+cp ../spec/ir/v1/application.schema.json public/spec/ir/v1/
+cp ../tests/conformance/{go,typescript}.json public/spec/ir/v1/
+if [[ "${1:-}" == "--serve" ]]; then
+  node -e '
+    const serve = require("serve-handler")
+    const port = Number(process.env.PORT || 4317)
+    require("node:http").createServer((req, res) => serve(req, res, {
+      public: "public", directoryListing: false, symlinks: false
+    })).listen(port, "127.0.0.1", () => console.log("Groot design at http://127.0.0.1:" + port))
+  '
+fi

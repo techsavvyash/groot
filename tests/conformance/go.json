@@ -1,0 +1,24 @@
+{
+  "irVersion": "1.0",
+  "language": "go",
+  "modules": [
+    {
+      "id": "module:payments",
+      "providers": [
+        {
+          "id": "provider:payments/PaymentService",
+          "constructor": "example.org/checkout/internal/payments.NewPaymentService",
+          "scope": "application",
+          "ports": [
+            "port:payments/inbound/PaymentCreator",
+            "port:payments/inbound/PaymentRefunder"
+          ],
+          "source": {
+            "file": "internal/payments/module.go",
+            "line": 9
+          }
+        }
+      ]
+    }
+  ]
+}

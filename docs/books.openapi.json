@@ -1,0 +1,203 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Books Preview",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/invoices/preview": {
+      "post": {
+        "operationId": "previewInvoice",
+        "summary": "Preview an invoice in INR paise",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or invoice line",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "groot.invalid_request",
+                        "invoices.invalid_line"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payment-plans": {
+      "get": {
+        "operationId": "listPaymentPlans",
+        "summary": "List available payment counts",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlansResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Plan storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "invoices.plan_store_unavailable"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "quantity",
+          "unit_price_paise"
+        ],
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unit_price_paise": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PreviewResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "subtotal_paise",
+          "discount_paise",
+          "total_paise"
+        ],
+        "properties": {
+          "subtotal_paise": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "discount_paise": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_paise": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PlansResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "counts"
+        ],
+        "properties": {
+          "counts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "InternalError": {
+        "description": "Unexpected failure",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "groot.internal"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

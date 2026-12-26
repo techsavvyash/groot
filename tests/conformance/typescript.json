@@ -1,0 +1,24 @@
+{
+  "irVersion": "1.0",
+  "language": "typescript",
+  "modules": [
+    {
+      "id": "module:payments",
+      "providers": [
+        {
+          "id": "provider:payments/PaymentService",
+          "constructor": "PaymentService",
+          "scope": "application",
+          "ports": [
+            "port:payments/inbound/PaymentCreator",
+            "port:payments/inbound/PaymentRefunder"
+          ],
+          "source": {
+            "file": "internal/payments/module.ts",
+            "line": 7
+          }
+        }
+      ]
+    }
+  ]
+}

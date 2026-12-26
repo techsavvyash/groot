@@ -1,0 +1,23 @@
+{
+  "_meta": {
+    "io.modelcontextprotocol/serverInfo": {
+      "name": "books",
+      "version": "1.0.0"
+    }
+  },
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"instalments_paise\":[38000,38000,38000],\"total_paise\":114000}"
+    }
+  ],
+  "structuredContent": {
+    "instalments_paise": [
+      38000,
+      38000,
+      38000
+    ],
+    "total_paise": 114000
+  },
+  "resultType": "complete"
+}
