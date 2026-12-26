@@ -34,6 +34,7 @@ GROOT_ACCEPTANCE=1 go test -count=1 -timeout 10m ./... ./runtimes/go/...
 python3 tests/conformance/check.py
 python3 tests/config/check.py
 python3 tests/config/test_regressions.py
+python3 tests/planning/check.py
 go build -o "$scratch/groot" ./cmd/groot
 
 for language in go typescript; do

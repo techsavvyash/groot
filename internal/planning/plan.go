@@ -1,0 +1,268 @@
+package planning
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/ir"
+	"github.com/techsavvyash/groot/internal/project"
+)
+
+type Edit struct {
+	Path         string `json:"path"`
+	Action       string `json:"action"`
+	BeforeSHA256 string `json:"beforeSha256,omitempty"`
+	AfterSHA256  string `json:"afterSha256"`
+}
+
+type Plan struct {
+	Version  int            `json:"version"`
+	ID       string         `json:"id"`
+	Project  string         `json:"project"`
+	Language string         `json:"language"`
+	Steps    []Step         `json:"steps"`
+	Before   ir.Application `json:"before"`
+	After    ir.Application `json:"after"`
+	Files    []Edit         `json:"files"`
+}
+
+type Runner interface {
+	Inspect(dir string) (ir.Application, error)
+	Generate(dir string, step Step) error
+	Verify(dir string) error
+	Exists(dir string, step Step) (bool, error)
+}
+
+// Prepare builds and verifies a plan out of tree. Apply publishes it only if
+// the regenerated plan matches the expected identifier.
+func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner, apply bool, expected string) (Plan, error) {
+	var plan Plan
+	for _, step := range steps {
+		if err := ValidateStep(step); err != nil {
+			return plan, err
+		}
+	}
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return plan, err
+	}
+	root, err := os.OpenRoot(absolute)
+	if err != nil {
+		return plan, err
+	}
+	defer root.Close()
+
+	// A sibling checkout preserves relative paths to local Go and npm packages.
+	stageDir, err := os.MkdirTemp(filepath.Dir(absolute), ".groot-plan-")
+	if err != nil {
+		return plan, err
+	}
+	defer os.RemoveAll(stageDir)
+	stage, err := os.OpenRoot(stageDir)
+	if err != nil {
+		return plan, err
+	}
+	defer stage.Close()
+	before, err := inventory(root, manifest.Config.Directory)
+	if err != nil {
+		return plan, err
+	}
+	for path, file := range before {
+		if err := stage.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return plan, err
+		}
+		if err := stage.WriteFile(path, file.Data, file.Mode.Perm()); err != nil {
+			return plan, err
+		}
+	}
+	if manifest.Language == "typescript" {
+		dependencies := filepath.Join(absolute, "node_modules")
+		info, err := root.Lstat("node_modules")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return plan, err
+		}
+		if info != nil {
+			if !info.IsDir() {
+				return plan, errors.New("node_modules must be a directory")
+			}
+			// Typechecking reads already installed modules. Build outputs and
+			// generated source always stay in the staging tree.
+			if err := os.Symlink(dependencies, filepath.Join(stageDir, "node_modules")); err != nil {
+				return plan, err
+			}
+		}
+	}
+	plan = Plan{Version: 1, Project: manifest.Name, Language: manifest.Language, Steps: steps, Files: []Edit{}}
+	plan.Before, err = runner.Inspect(stageDir)
+	if err != nil {
+		return plan, err
+	}
+	changed := false
+	for _, step := range steps {
+		exists, err := runner.Exists(stageDir, step)
+		if err != nil {
+			return plan, err
+		}
+		if exists {
+			continue
+		}
+		if err := runner.Generate(stageDir, step); err != nil {
+			return plan, err
+		}
+		if exists, err = runner.Exists(stageDir, step); err != nil || !exists {
+			return plan, fmt.Errorf("generator did not produce %s %s", step.Kind, step.Target)
+		}
+		changed = true
+	}
+	if changed {
+		if err := runner.Verify(stageDir); err != nil {
+			return plan, err
+		}
+	}
+	plan.After, err = runner.Inspect(stageDir)
+	if err != nil {
+		return plan, err
+	}
+	if err := preserveGraph(plan.Before, plan.After, steps); err != nil {
+		return plan, err
+	}
+	after, err := inventory(stage, manifest.Config.Directory)
+	if err != nil {
+		return plan, err
+	}
+	for path := range before {
+		if _, exists := after[path]; !exists {
+			return plan, fmt.Errorf("generation removed %s", path)
+		}
+	}
+	var changes []filetree.Change
+	for path, next := range after {
+		old := before[path]
+		if !old.Equal(next) {
+			changes = append(changes, filetree.Change{Path: path, Old: old, New: next})
+		}
+	}
+	slices.SortFunc(changes, func(left, right filetree.Change) int {
+		return strings.Compare(left.Path, right.Path)
+	})
+	for _, change := range changes {
+		edit := Edit{Path: filepath.ToSlash(change.Path), Action: "create", AfterSHA256: digest(change.New.Data)}
+		if change.Old.Exists() {
+			edit.Action, edit.BeforeSHA256 = "update", digest(change.Old.Data)
+		}
+		plan.Files = append(plan.Files, edit)
+	}
+	payload, err := json.Marshal(plan)
+	if err != nil {
+		return plan, err
+	}
+	plan.ID = digest(payload)
+	if apply {
+		if expected != "" && expected != plan.ID {
+			return plan, errors.New("plan identifier differs from --expect")
+		}
+		current, err := inventory(root, manifest.Config.Directory)
+		if err != nil {
+			return plan, err
+		}
+		if len(current) != len(before) {
+			return plan, errors.New("project files changed during planning")
+		}
+		for path, original := range before {
+			if !original.Equal(current[path]) {
+				return plan, fmt.Errorf("%s changed during planning", path)
+			}
+		}
+		if err := filetree.Apply(root, changes); err != nil {
+			return plan, err
+		}
+	}
+	return plan, nil
+}
+
+func digest(data []byte) string {
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
+func inventory(root *os.Root, configDirectory string) (map[string]filetree.File, error) {
+	files := map[string]filetree.File{}
+	configDirectory = filepath.Clean(configDirectory)
+	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == "." {
+			return nil
+		}
+		name := entry.Name()
+		if name == ".git" || name == "node_modules" || name == "dist" || name == ".groot" ||
+			(name == "service" && path == name) || path == configDirectory {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !entry.IsDir() && (name == ".env" || strings.HasPrefix(name, ".env.")) {
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		file, err := filetree.Read(root, filepath.FromSlash(path))
+		if err != nil {
+			return err
+		}
+		if !file.Exists() {
+			return fmt.Errorf("%s changed while reading project files", path)
+		}
+		files[filepath.FromSlash(path)] = file
+		return nil
+	})
+	return files, err
+}
+
+func preserveGraph(before, after ir.Application, steps []Step) error {
+	type identity struct{ module, provider string }
+	providers := map[identity]ir.Provider{}
+	ports := map[string]bool{}
+	for _, module := range after.Modules {
+		for _, item := range module.Providers {
+			providers[identity{module.ID, item.ID}] = item
+			for _, port := range item.Ports {
+				ports[port] = true
+			}
+		}
+	}
+	for _, module := range before.Modules {
+		for _, item := range module.Providers {
+			replacement, ok := providers[identity{module.ID, item.ID}]
+			if !ok || replacement.Constructor != item.Constructor || replacement.Scope != item.Scope ||
+				!slices.Equal(replacement.Ports, item.Ports) {
+				return fmt.Errorf("generation changed provider %s/%s", module.ID, item.ID)
+			}
+		}
+	}
+	for _, step := range steps {
+		feature, operation, _ := strings.Cut(step.Target, "/")
+		var symbol strings.Builder
+		for _, word := range strings.Split(operation, "-") {
+			symbol.WriteString(strings.ToUpper(word[:1]))
+			symbol.WriteString(word[1:])
+		}
+		if !ports["port:"+feature+"/inbound/"+symbol.String()] {
+			return fmt.Errorf("provider graph is missing the inbound port for %s", step.Target)
+		}
+	}
+
+	return nil
+}

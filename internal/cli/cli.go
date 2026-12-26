@@ -16,7 +16,9 @@ import (
 
 const usage = `Usage:
   groot new [--lang go|typescript] [--framework dir] [--module path] name
-  groot generate service|http|mcp feature/name
+  groot generate service|http|mcp feature/name [--dry-run [--json]]
+  groot plan [--json]
+  groot apply [--expect ID] [--json]
   groot inspect [--json]
   groot wire
   groot check [--json]
@@ -39,17 +41,9 @@ func Run(args []string) error {
 	case "config":
 		return runConfig(args[1:])
 	case "generate":
-		if len(args) != 3 {
-			return errors.New(usage)
-		}
-		manifest, err := project.Load(".")
-		if err != nil {
-			return err
-		}
-		if manifest.Language == "typescript" {
-			return generateTypeScript(args[1], args[2])
-		}
-		return backend.Generate(args[1], args[2])
+		return runGeneration(args[1:])
+	case "plan", "apply":
+		return runPlanCommand(args[0], args[1:])
 	case "inspect":
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
 			return errors.New(usage)
@@ -109,6 +103,17 @@ func Run(args []string) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+func generateProject(kind, target string) error {
+	manifest, err := project.Load(".")
+	if err != nil {
+		return err
+	}
+	if manifest.Language == "typescript" {
+		return generateTypeScript(kind, target)
+	}
+	return backend.Generate(kind, target)
 }
 
 func newProject(args []string) error {

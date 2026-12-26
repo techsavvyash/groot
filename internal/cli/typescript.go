@@ -95,8 +95,14 @@ func inspectTypeScript() (ir.Application, error) {
 }
 
 func runTypeScript(action string, asJSON bool, manifest project.Manifest) error {
-	if action == "wire" {
-		return errors.New("groot wire applies to Go projects")
+	if action == "wire" || action == "dev" {
+		root, err := typeScriptFramework("")
+		if err != nil {
+			return err
+		}
+		if err := runNativeCommand(".", "node", typeScriptScript(root, "scaffold"), "wire"); err != nil || action == "wire" {
+			return err
+		}
 	}
 	if err := checkTypeScript(asJSON); err != nil {
 		return err
@@ -125,6 +131,8 @@ func checkTypeScript(asJSON bool) error {
 	var diagnostic *typeScriptDiagnostic
 	if _, err := inspectTypeScript(); err != nil {
 		diagnostic = &typeScriptDiagnostic{Rule: "GRT100", Remediation: err.Error()}
+	} else if err := checkTypeScriptWiring(); err != nil {
+		diagnostic = &typeScriptDiagnostic{Rule: "GRT201", Remediation: err.Error()}
 	} else if data, err := exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput(); err != nil {
 		err := typeScriptCommandError("typecheck TypeScript project", string(data), err)
 		diagnostic = &typeScriptDiagnostic{Rule: "GRT100", Remediation: err.Error()}
@@ -142,6 +150,18 @@ func checkTypeScript(asJSON bool) error {
 	}
 	if diagnostic != nil {
 		return errors.New("groot checks failed (1)")
+	}
+	return nil
+}
+
+func checkTypeScriptWiring() error {
+	root, err := typeScriptFramework("")
+	if err != nil {
+		return err
+	}
+	data, err := exec.Command("node", typeScriptScript(root, "scaffold"), "check-wire").CombinedOutput()
+	if err != nil {
+		return typeScriptCommandError("check TypeScript settings (run groot wire)", string(data), err)
 	}
 	return nil
 }

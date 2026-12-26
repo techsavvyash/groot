@@ -23,8 +23,11 @@ function digest(content: string) {
   return createHash("sha256").update(content).digest("hex")
 }
 let generated: Record<string, string> = {}
+let checkingWire = false
 function generatedWrite(root: string, file: string, content: string) {
-  write(file, content)
+  if (checkingWire) {
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== content) throw new Error(`stale wiring: ${path.relative(root, file)}; run groot wire`)
+  } else write(file, content)
   generated[path.relative(root, file)] = digest(content)
 }
 function render(root: string, items: Item[], wiringOnly = false) {
@@ -202,7 +205,7 @@ function main() {
       path.join(root, ".groot-generated.json"),
       JSON.stringify(generated, null, 2) + "\n",
     )
-  } else if (action === "generate" || action === "wire") {
+  } else if (action === "generate" || action === "wire" || action === "check-wire") {
     if (action === "generate") {
       if (!kind || !["service", "http", "mcp"].includes(kind) || !value)
         throw new Error("usage: generate service|http|mcp FEATURE/NAME")
@@ -317,13 +320,15 @@ function main() {
       if (
         (rel === "src/index.ts" ||
           rel === "src/settings.ts" ||
-          (action !== "wire" && rel.endsWith("/module.ts"))) &&
+          (action === "generate" && rel.endsWith("/module.ts"))) &&
         fs.existsSync(target) &&
         !generated[rel]
       )
         throw new Error(`untracked generated target: ${rel}`)
     }
-    render(root, items, action === "wire")
+    checkingWire = action === "check-wire"
+    render(root, items, action !== "generate")
+    if (checkingWire) return
     write(metadata, JSON.stringify(items, null, 2) + "\n")
     write(manifest, JSON.stringify(generated, null, 2) + "\n")
   } else

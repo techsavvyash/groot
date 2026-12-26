@@ -1,0 +1,7 @@
+version: 1
+modules:
+  - name: shipping
+    services:
+      - name: quote
+        transports: [http, mcp]
+      - name: calculate-tax
