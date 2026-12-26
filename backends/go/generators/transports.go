@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/types"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -15,11 +16,26 @@ import (
 )
 
 type transportOptions struct {
-	ports      []string
-	controller string
+	ports                              []string
+	controller, method, path, toolName string
 }
 
-func parseTransportArgs(args []string, name string) (transportOptions, error) {
+var generatedRouteSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]*$`)
+var generatedToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+func validGeneratedRoute(path string) bool {
+	if len(path) > 512 || !strings.HasPrefix(path, "/") || strings.Contains(path, "//") {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "." || part == ".." || !generatedRouteSegment.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseTransportArgs(args []string, kind, feature, name string) (transportOptions, error) {
 	var opts transportOptions
 	for len(args) > 0 {
 		flag, value, inline := strings.Cut(args[0], "=")
@@ -50,6 +66,21 @@ func parseTransportArgs(args []string, name string) (transportOptions, error) {
 				value = title(value)
 			}
 			opts.controller = value
+		case "--method":
+			if kind != "http" || opts.method != "" || !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, value) {
+				return opts, errors.New("--method requires one of GET, POST, PUT, PATCH or DELETE on an HTTP handler")
+			}
+			opts.method = value
+		case "--path":
+			if kind != "http" || opts.path != "" || !validGeneratedRoute(value) {
+				return opts, errors.New("--path requires one literal HTTP path without parameters")
+			}
+			opts.path = value
+		case "--name":
+			if kind != "mcp" || opts.toolName != "" || !generatedToolName.MatchString(value) {
+				return opts, errors.New("--name requires one valid MCP tool name")
+			}
+			opts.toolName = value
 		default:
 			return opts, fmt.Errorf("unsupported transport option %q", flag)
 		}
@@ -57,11 +88,17 @@ func parseTransportArgs(args []string, name string) (transportOptions, error) {
 	if len(opts.ports) == 0 {
 		opts.ports = []string{title(name)}
 	}
+	if opts.method == "" {
+		opts.method = "POST"
+	}
+	if opts.path == "" {
+		opts.path = "/v1/" + feature + "/" + name
+	}
 	return opts, nil
 }
 
 func (g generation) planTransport(kind, feature, name string, args []string) ([]filetree.Change, error) {
-	opts, err := parseTransportArgs(args, name)
+	opts, err := parseTransportArgs(args, kind, feature, name)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +269,14 @@ func checkController(source []byte, path string, opts transportOptions) error {
 func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptions, echo bool) string {
 	action := title(name)
 	tool := strings.ReplaceAll(feature+"_"+name, "-", "_")
+	if opts.toolName != "" {
+		tool = opts.toolName
+	}
+	queryInput := opts.method == "GET" || opts.method == "DELETE"
+	inputValue := "input.Value"
+	if kind == "http" && !queryInput {
+		inputValue = "input.Body.Value"
+	}
 	var usecases []string
 	for _, port := range opts.ports {
 		usecases = append(usecases, fmt.Sprintf("%q", "operation:"+feature+"/"+portOperation(port)))
@@ -260,7 +305,11 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 	}
 	resultShape := fmt.Sprintf("%s %s %cjson:%q%c", outputField, outputType, 96, tag, 96)
 	if kind == "http" {
-		fmt.Fprintf(&src, "type %sInput struct {Body struct{ Value string %cjson:\"value\"%c }}\n", action, 96, 96)
+		if queryInput {
+			fmt.Fprintf(&src, "type %sInput struct {Value string %cquery:\"value\" required:\"true\"%c}\n", action, 96, 96)
+		} else {
+			fmt.Fprintf(&src, "type %sInput struct {Body struct{ Value string %cjson:\"value\"%c }}\n", action, 96, 96)
+		}
 		fmt.Fprintf(&src, "type %sOutput struct {Body struct{%s}}\n", action, resultShape)
 	} else {
 		fmt.Fprintf(&src, "type %sInput struct {Value string %cjson:\"value\"%c}\n", action, 96, 96)
@@ -273,7 +322,7 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		fmt.Fprintf(&src, "func (c *%s) Register%s(%s) {\n", controller, action, hostParam)
 	}
 	if kind == "http" {
-		fmt.Fprintf(&src, "huma.Register(api,huma.Operation{OperationID:%q,Method:http.MethodPost,Path:%q,Metadata:map[string]any{\"groot.dev/operationId\":%q,\"groot.dev/uses\":[]string{%s}}},\n", tool, "/v1/"+feature+"/"+name, "operation:"+feature+"/"+name, capabilities)
+		fmt.Fprintf(&src, "huma.Register(api,huma.Operation{OperationID:%q,Method:http.Method%s,Path:%q,Metadata:map[string]any{\"groot.dev/operationId\":%q,\"groot.dev/uses\":[]string{%s}}},\n", tool, title(strings.ToLower(opts.method)), opts.path, "operation:"+feature+"/"+name, capabilities)
 		fmt.Fprintf(&src, "func(ctx context.Context,input *%sInput)(*%sOutput,error){\n", action, action)
 	} else {
 		fmt.Fprintf(&src, "mcp.AddTool(server,&mcp.Tool{Name:%q,Description:%q,Meta:mcp.Meta{\"groot.dev/operationId\":%q,\"groot.dev/uses\":[]string{%s}}},\n", tool, "Run "+feature+" "+name, "operation:"+feature+"/"+name, capabilities)
@@ -291,7 +340,7 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		case !echo:
 			fmt.Fprintf(&src, "_=%s\n", port)
 		case kind == "http":
-			fmt.Fprintf(&src, "%s,err:=%s.Execute(ctx,input.Body.Value)\nif err!=nil{return nil,huma.Error500InternalServerError(\"Internal error\")}\n", result, port)
+			fmt.Fprintf(&src, "%s,err:=%s.Execute(ctx,%s)\nif err!=nil{return nil,huma.Error500InternalServerError(\"Internal error\")}\n", result, port, inputValue)
 		default:
 			fmt.Fprintf(&src, "%s,err:=%s.Execute(ctx,input.Value)\nif err!=nil{return nil,%sOutput{},err}\n", result, port, action)
 		}

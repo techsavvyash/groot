@@ -71,7 +71,7 @@ function httpGroup(operation: Operation, protectedAccess: boolean) {
     HttpApiError.InternalServerErrorNoContent,
   ]
   let endpoint = HttpApiEndpoint.make(method)("execute", path, {
-    payload: operation.contract?.input ?? Input,
+    ...(["GET", "DELETE"].includes(method) ? { query: operation.contract?.input ?? Input } : { payload: operation.contract?.input ?? Input }),
     success: operation.contract?.output ?? Output,
     error,
   }).annotate(OpenApi.Identifier, id).middleware(RequestObservation)
@@ -118,8 +118,10 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy) {
   })
   const handle = (operation: Operation) =>
     HttpApiBuilder.group(exposedApi, operationName(operation), (handlers) =>
-      handlers.handle("execute", ({ payload }) =>
-        execute(operation, operation.contract ? payload : (payload as { value: string }).value, "http", fault => fault.status === 400 ? new PublicInvalid({ code: fault.code, message: fault.message }) : fault.status === 503 ? new PublicUnavailable({ code: fault.code, message: fault.message }) : new HttpApiError.InternalServerError({}))))
+      handlers.handle("execute", (request) => {
+        const decoded = request as { readonly query?: unknown; readonly payload?: unknown }
+        const input = decoded.query ?? decoded.payload
+        return execute(operation, operation.contract ? input : (input as { value: string }).value, "http", fault => fault.status === 400 ? new PublicInvalid({ code: fault.code, message: fault.message }) : fault.status === 503 ? new PublicUnavailable({ code: fault.code, message: fault.message }) : new HttpApiError.InternalServerError({})) }))
   return HttpApiBuilder.layer(exposedApi, options).pipe(
     Layer.provide([handle(first).pipe(Layer.provide(observation)), ...rest.map(entry => handle(entry).pipe(Layer.provide(observation)))])
   )
@@ -222,7 +224,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     if (options.access && (typeof options.access.authenticate !== "function" || typeof options.access.authorize !== "function")) return yield* Effect.fail(new Error("invalid access policy"))
     const started = Effect.isEffect(operations) ? yield* operations : operations
     const profile: Startup = Array.isArray(started) ? { operations: started, http: true, mcp: true } : started as Startup
-    const entries = profile.operations
+    const entries = profile.operations.filter(operation => (profile.http && operation.http) || (profile.mcp && operation.mcp))
     const operationIds = new Set<string>()
     for (const operation of entries) {
       if (!/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*$/.test(operation.feature) || operation.feature.length > 64 || !/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*$/.test(operation.name) || operation.name.length > 64) throw new Error("invalid operation identifier")

@@ -123,38 +123,51 @@ type outboundContract struct {
 	contract *types.Interface
 }
 
-func (g generation) contract(feature string, names []string) (outboundContract, error) {
+func (g generation) outboundInterfaces(feature string, names []string) (string, []*types.Interface, error) {
 	pkgPath := g.featurePath(feature) + "ports/outbound"
 	pkgs, err := gosource.Load(g.dir, pkgPath)
 	if err != nil {
-		return outboundContract{}, err
+		return "", nil, err
 	}
 	pkg := pkgs[0]
 	if len(pkg.Errors) != 0 {
-		return outboundContract{}, fmt.Errorf("could not load outbound ports: %s", pkg.Errors[0])
+		return "", nil, fmt.Errorf("could not load outbound ports: %s", pkg.Errors[0])
 	}
 	if err := gosource.Ready(pkg); err != nil {
-		return outboundContract{}, err
+		return "", nil, err
 	}
-	methods := map[string]*types.Func{}
+	interfaces := make([]*types.Interface, 0, len(names))
 	for _, symbol := range names {
 		object, valid := pkg.Types.Scope().Lookup(symbol).(*types.TypeName)
 		if !valid {
-			return outboundContract{}, fmt.Errorf("outbound port %s is missing; generate or declare it first", symbol)
+			return "", nil, fmt.Errorf("outbound port %s is missing; generate or declare it first", symbol)
 		}
 		typ, valid := types.Unalias(object.Type()).(*types.Named)
 		if !valid || typ.TypeParams().Len() != 0 {
-			return outboundContract{}, fmt.Errorf("outbound port %s must be a named non-generic interface", symbol)
+			return "", nil, fmt.Errorf("outbound port %s must be a named non-generic interface", symbol)
 		}
 		contract, valid := typ.Underlying().(*types.Interface)
 		if !valid || !contract.IsMethodSet() {
-			return outboundContract{}, fmt.Errorf("outbound port %s is not a value interface", symbol)
+			return "", nil, fmt.Errorf("outbound port %s is not a value interface", symbol)
 		}
-		for index := 0; index < contract.NumMethods(); index++ {
-			method := contract.Method(index)
+		for method := range contract.Methods() {
 			if !method.Exported() {
-				return outboundContract{}, fmt.Errorf("outbound port %s has a private method", symbol)
+				return "", nil, fmt.Errorf("outbound port %s has a private method", symbol)
 			}
+		}
+		interfaces = append(interfaces, contract)
+	}
+	return pkgPath, interfaces, nil
+}
+
+func (g generation) contract(feature string, names []string) (outboundContract, error) {
+	pkgPath, interfaces, err := g.outboundInterfaces(feature, names)
+	if err != nil {
+		return outboundContract{}, err
+	}
+	methods := map[string]*types.Func{}
+	for _, contract := range interfaces {
+		for method := range contract.Methods() {
 			if previous := methods[method.Name()]; previous != nil && !types.Identical(previous.Type(), method.Type()) {
 				return outboundContract{}, fmt.Errorf("outbound ports have incompatible signatures for %s", method.Name())
 			}

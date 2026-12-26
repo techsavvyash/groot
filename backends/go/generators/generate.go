@@ -94,10 +94,11 @@ var Config = c.Group(%q)
 	case "error":
 		return g.planError(feature, name, args)
 	case "service":
-		if len(args) != 0 {
-			return nil, errors.New("expected generate service FEATURE/NAME")
+		ports, err := parseServiceArgs(args)
+		if err != nil {
+			return nil, err
 		}
-		return g.planService(feature, name)
+		return g.planService(feature, name, ports)
 	case "port":
 		if len(args) == 1 && (args[0] == "inbound" || args[0] == "outbound") {
 			return g.planPort(feature, name, args[0])
@@ -187,12 +188,20 @@ func (g generation) createModule(feature, layout string) ([]filetree.Change, err
 	return append(changes, app...), nil
 }
 
-func (g generation) planService(feature, name string) ([]filetree.Change, error) {
+func (g generation) planService(feature, name string, dependencies []string) ([]filetree.Change, error) {
 	replacements := g.substitutions(feature, name)
 	files := make([]source, 0, len(service))
 	for _, file := range service {
 		files = append(files, source{replacements.Replace(file.path), replacements.Replace(file.body)})
 	}
+	if len(dependencies) > 0 {
+		outbound, _, err := g.outboundInterfaces(feature, dependencies)
+		if err != nil {
+			return nil, err
+		}
+		files[1].body, files[2].body = serviceWithDependencies(title(name), outbound, dependencies)
+	}
+
 	changes, err := g.createFiles(featureDir(feature), files)
 	if err != nil {
 		return nil, err

@@ -48,6 +48,7 @@ function digest(content: string) {
   return createHash("sha256").update(content).digest("hex")
 }
 let generated: Record<string, string> = {}
+let serviceRequirements: { feature: string; name: string; ports: { symbol: string; file: string }[] } | undefined
 let checkingWire = false
 let validatingWire = false
 function generatedWrite(root: string, file: string, content: string) {
@@ -201,6 +202,11 @@ function applicationModules(root: string, requested: readonly string[], update: 
     let modules: ts.ArrayLiteralExpression | undefined, transports: ts.Expression | undefined
     const seenProperties = new Set<string>()
     for (const prop of initializer.arguments[0]!.properties) {
+      if (ts.isShorthandPropertyAssignment(prop) && ["access", "limits", "readiness", "telemetry"].includes(prop.name.text)) {
+        if (seenProperties.has(prop.name.text) || prop.objectAssignmentInitializer) throw new Error("unsupported application bootstrap property")
+        seenProperties.add(prop.name.text)
+        continue
+      }
       if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports", "access", "limits", "readiness", "telemetry"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
       seenProperties.add(prop.name.text)
       if (prop.name.text === "name" && (!ts.isStringLiteral(prop.initializer) || !slug.test(prop.initializer.text))) throw new Error("invalid application name")
@@ -337,12 +343,16 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
         const symbol = pascal(item.name)
         write(
           path.join(dir, "app", `${item.name}.ts`),
-          `import * as Effect from "effect/Effect"\nexport const ${symbol}Service = Effect.succeed({ execute: (value: string) => Effect.succeed(value) })\n`,
+          serviceRequirements?.feature === feature && serviceRequirements.name === item.name
+            ? `import * as Effect from "effect/Effect"\n${serviceRequirements.ports.map(port => `import { ${port.symbol} } from "../ports/outbound/${port.file}.js"`).join("\n")}\nexport const ${symbol}Service = Effect.gen(function* () {\n${serviceRequirements.ports.map(port => `  yield* ${port.symbol}`).join("\n")}\n  return { execute: (value: string) => Effect.succeed(value) }\n})\n`
+            : `import * as Effect from "effect/Effect"\nexport const ${symbol}Service = Effect.succeed({ execute: (value: string) => Effect.succeed(value) })\n`,
           false,
         )
         write(
           path.join(root, "test", `${feature}-${item.name}.test.mjs`),
-          `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { ${symbol}Service } from "../dist/modules/${feature}/app/${item.name}.js"\ntest("${feature}/${item.name} operation", async () => {\n  const result = await Effect.runPromise(Effect.flatMap(${symbol}Service, service => service.execute("example")))\n  assert.equal(result, "example")\n})\n`,
+          serviceRequirements?.feature === feature && serviceRequirements.name === item.name
+            ? `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\n${serviceRequirements.ports.map(port => `import { ${port.symbol} } from "../dist/modules/${feature}/ports/outbound/${port.file}.js"`).join("\n")}\nimport { ${symbol}Service } from "../dist/modules/${feature}/app/${item.name}.js"\ntest("${feature}/${item.name} operation", async () => {\n  let operation = Effect.flatMap(${symbol}Service, service => service.execute("example"))\n${serviceRequirements.ports.map(port => `  operation = Effect.provideService(operation, ${port.symbol}, {})`).join("\n")}\n  assert.equal(await Effect.runPromise(operation), "example")\n})\n`
+            : `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { ${symbol}Service } from "../dist/modules/${feature}/app/${item.name}.js"\ntest("${feature}/${item.name} operation", async () => {\n  const result = await Effect.runPromise(Effect.flatMap(${symbol}Service, service => service.execute("example")))\n  assert.equal(result, "example")\n})\n`,
           false,
         )
         write(
@@ -722,14 +732,22 @@ function special(): boolean {
       throw new Error("expected FEATURE/NAME")
     const [feature, name] = parts as [string, string]
     const requested: string[] = []
-    let controller: string | undefined
+    let controller: string | undefined, method: string | undefined, routePath: string | undefined, toolName: string | undefined
     for (let i = 0; i < args.length; i += 2) {
       if (!args[i + 1]) throw new Error("missing option value")
       if (args[i] === "--uses") requested.push(...args[i + 1]!.split(","))
       else if (args[i] === "--controller" && !controller)
         controller = args[i + 1]
+      else if (args[i] === "--method" && kind === "http" && !method) method = args[i + 1]
+      else if (args[i] === "--path" && kind === "http" && !routePath) routePath = args[i + 1]
+      else if (args[i] === "--name" && kind === "mcp" && !toolName) toolName = args[i + 1]
       else throw new Error("unknown transport option")
     }
+    if (requested.length === 0) requested.push(pascal(name))
+    const single = requested.length === 1
+    if (method && !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error("invalid HTTP method")
+    if (routePath && (routePath.length > 512 || !routePath.startsWith("/") || routePath.includes("//") || routePath.split("/").some(part => part === "." || part === ".." || !/^[A-Za-z0-9._~-]*$/.test(part)))) throw new Error("invalid HTTP path")
+    if (toolName && !/^[A-Za-z0-9_.-]{1,128}$/.test(toolName)) throw new Error("invalid MCP name")
     if (
       !requested.length ||
       new Set(requested).size !== requested.length ||
@@ -801,16 +819,21 @@ function special(): boolean {
       )
       .join(", ")
     const steps = requested.map((_, i) => `  results.push(yield* service${i}.execute(input.value))`).join("\n")
+    const metadata = kind === "http" ? { ...(method ? { method } : {}), ...(routePath ? { path: routePath } : {}) } : { ...(toolName ? { toolName } : {}) }
+    const metadataSource = Object.keys(metadata).length ? `export const Metadata = ${JSON.stringify(metadata)} as const\n` : ""
+    const outputSchema = single ? "{ result: Schema.String }" : "{ results: Schema.Array(Schema.String) }"
+    const handlerBody = single ? "  return { result: yield* service0.execute(input.value) }" : `  const results: string[] = []\n${steps}\n  return { results }`
+    const expected = single ? `{ result: "example" }` : `{ results: [${requested.map(() => '"example"').join(", ")}] }`
     write(
       target,
-      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\nimport * as Schema from "effect/Schema"\n${imports}\nexport const Input = Schema.Struct({ value: Schema.String })\nexport const Output = Schema.Struct({ results: Schema.Array(Schema.String) })\nexport const declaredErrors: readonly string[] = []\nexport function handle(${params}, input: typeof Input.Type): Effect.Effect<typeof Output.Type, unknown> {\n return Effect.gen(function* () {\n  const results: string[] = []\n${steps}\n  return { results }\n })\n}\n`,
+      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\nimport * as Schema from "effect/Schema"\n${imports}\nexport const Input = Schema.Struct({ value: Schema.String })\nexport const Output = Schema.Struct(${outputSchema})\n${metadataSource}export const declaredErrors: readonly string[] = []\nexport function handle(${params}, input: typeof Input.Type): Effect.Effect<typeof Output.Type, unknown> {\n return Effect.gen(function* () {\n${handlerBody}\n })\n}\n`,
     )
     const fakeServices = requested
       .map(() => `{ execute: value => Effect.succeed(value) }`)
       .join(", ")
     write(
       testFile,
-      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n assert.deepEqual(await Effect.runPromise(handle(${fakeServices}, { value: "example" })), { results: [${requested.map(() => '"example"').join(", ")}] })\n})\n`,
+      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n assert.deepEqual(await Effect.runPromise(handle(${fakeServices}, { value: "example" })), ${expected})\n})\n`,
     )
     items.push({
       feature,
@@ -1245,7 +1268,22 @@ function special(): boolean {
 }
 function main() {
   const [action, kind, value, ...extra] = process.argv.slice(2)
-  if (extra.length) throw new Error("unsupported generator options")
+  if (extra.length && action === "generate" && kind === "service") {
+    if (extra.length !== 2 || extra[0] !== "--requires" || !value) throw new Error("invalid service requirements")
+    const parts = value.split("/")
+    if (parts.length !== 2 || !parts.every(part => slug.test(part))) throw new Error("expected FEATURE/NAME")
+    const [feature, name] = parts as [string, string]
+    const requested = extra[1]!.split(",")
+    if (!requested.length || new Set(requested).size !== requested.length || requested.some(symbol => !/^[A-Z][A-Za-z0-9_]*$/.test(symbol))) throw new Error("invalid service requirements")
+    const directory = path.join(process.cwd(), "src/modules", feature, "ports/outbound")
+    const files = fs.existsSync(directory) ? fs.readdirSync(directory).filter(file => file.endsWith(".ts")) : []
+    const ports = requested.map(symbol => {
+      const file = files.find(file => new RegExp(`\\b(?:class|const)\\s+${symbol}\\b`).test(fs.readFileSync(path.join(directory, file), "utf8")))
+      if (!file) throw new Error(`unknown outbound port ${symbol}`)
+      return { symbol, file: file.slice(0, -3) }
+    })
+    serviceRequirements = { feature, name, ports }
+  } else if (extra.length) throw new Error("unsupported generator options")
   if (action === "new") {
     if (value && value !== "--pinned") throw new Error("unsupported new option")
     const name = kind
