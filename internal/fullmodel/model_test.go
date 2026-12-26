@@ -76,3 +76,10 @@ func TestBuildAndAuthoredModel(t *testing.T) {
 		t.Fatalf("missing authored type: %+v", model)
 	}
 }
+
+func TestInvalidSchemaDiagnosticDoesNotEchoRawValue(t *testing.T) {
+	model := map[string]any{"language": "private-canary", "irVersion": "2.0"}
+	if err := Validate(model); err == nil || strings.Contains(err.Error(), "private-canary") {
+		t.Fatalf("unsafe or absent validation diagnostic: %v", err)
+	}
+}

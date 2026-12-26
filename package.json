@@ -9,9 +9,10 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "npm run build --workspaces",
+    "build": "npm run build --workspace @groot/typescript-runtime && npm run build --workspace @groot/typescript-backend",
     "pretypecheck": "npm run build --workspace @groot/typescript-runtime",
     "typecheck": "npm run typecheck --workspaces",
-    "test": "npm test --workspaces"
+    "test": "npm test --workspaces",
+    "pretest": "npm run build --workspace @groot/typescript-runtime"
   }
 }

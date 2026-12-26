@@ -247,6 +247,14 @@ func (runner planRunner) Exists(dir string, step planning.Step) (bool, error) {
 		files = []string{"module" + extension}
 	case "config":
 		files = []string{"config" + extension}
+	case "errors":
+		files = []string{"errors" + extension}
+	case "error":
+		if runner.language == "go" {
+			files = []string{filepath.Join("ports", "inbound", "error_"+strings.ReplaceAll(name, "-", "_")+extension)}
+		} else {
+			files = []string{filepath.Join("errors", name+extension)}
+		}
 	case "port":
 		files = []string{filepath.Join("ports", step.Args[0], name+extension)}
 	case "adapter":

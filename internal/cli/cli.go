@@ -23,6 +23,8 @@ const usage = `Usage:
   groot generate port inbound|outbound feature/name
   groot generate adapter outbound feature/name --implements PORT
   groot generate config FEATURE
+  groot generate errors FEATURE
+  groot generate error FEATURE/name --kind invalid|unavailable
   groot generate ... --dry-run [--json]
   groot refactor module FEATURE --layout compact|split
   groot plan [--json]
@@ -35,9 +37,13 @@ const usage = `Usage:
   groot diff --base FILE_OR_GITREF [--json] [--fail-on breaking]
   groot workspace inspect|graph|check
   groot storage check
+  groot routes [--env ENV] [--json]
+  groot openapi [--json]
+  groot mcp tools [--json]
+  groot contracts export|check [--json]
   groot wire
   groot check [--json]
-  groot test
+  groot test [--provider FAMILY=CANDIDATE | --all-providers]
   groot config list|schema|sync|validate|explain KEY|diff ENV ENV [--json] [--env ENV]
   groot dev
   groot run
@@ -67,6 +73,8 @@ func Run(args []string) error {
 		return refactorProject(args[1:])
 	case "plan", "apply":
 		return runPlanCommand(args[0], args[1:])
+	case "routes", "openapi", "tools", "mcp", "contracts":
+		return runContract(args[0], args[1:])
 	case "graph", "impact", "context", "workspace", "storage":
 		return runQuery(args[0], args[1:])
 	case "diff":
@@ -108,7 +116,28 @@ func Run(args []string) error {
 			}
 		}
 		return nil
-	case "check", "wire", "dev", "run", "build", "test":
+	case "test":
+		options, err := parseTests(args[1:])
+		if err != nil {
+			return err
+		}
+		manifest, err := project.Load(".")
+		if err != nil {
+			return err
+		}
+		if err := checkAuthoredModel(manifest.Language); err != nil {
+			return err
+		}
+		if manifest.Language == "go" {
+			err = verify(false, false)
+		} else {
+			err = checkTypeScript(false)
+		}
+		if err != nil {
+			return err
+		}
+		return runTests(manifest, options)
+	case "check", "wire", "dev", "run", "build":
 		asJSON := args[0] == "check" && len(args) == 2 && args[1] == "--json"
 		if !asJSON && len(args) != 1 {
 			return errors.New(usage)
@@ -124,6 +153,16 @@ func Run(args []string) error {
 				}
 			}
 			return err
+		}
+		if args[0] != "wire" {
+			if err := checkTrackedContracts(manifest); err != nil {
+				if asJSON {
+					if outputErr := writeConfigJSON([]map[string]string{{"rule": "GRT401", "remediation": err.Error()}}); outputErr != nil {
+						return outputErr
+					}
+				}
+				return err
+			}
 		}
 		if manifest.Language == "typescript" {
 			if args[0] == "build" {
@@ -141,8 +180,6 @@ func Run(args []string) error {
 		switch args[0] {
 		case "build":
 			return packageProject(manifest)
-		case "test":
-			return runNativeCommand(".", "go", "test", "./...")
 		case "run", "dev":
 			return backend.Serve(runtimeEnvironment(manifest)...)
 		default:

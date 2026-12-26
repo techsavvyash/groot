@@ -3,6 +3,8 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import test from "node:test"
 import { setTimeout } from "node:timers/promises"
+import { exportContracts } from "../src/host.ts"
+import * as Effect from "effect/Effect"
 
 test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15000 }, async (t) => {
   const hostModule = new URL("../src/host.ts", import.meta.url).href
@@ -13,7 +15,8 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
       yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => console.log("released")))
       let count = 0
       return [
-        { feature: "book-shop", name: "quote", http: true, mcp: true, execute: (value) => {
+        { feature: "book-shop", name: "quote", http: true, mcp: true, faults: [{tag:"Invalid", code:"book.invalid", category:"invalid", message:"Invalid book", status:400}], declaredErrors:["book.invalid"], execute: (value) => {
+          if (value === "invalid") return Effect.fail({ _tag: "Invalid", secret: "private business data" })
           if (value === "failure") return Effect.fail("private business data")
           if (value === "defect") throw new Error("private business data")
           return Effect.sync(() => value + ":" + ++count)
@@ -51,12 +54,19 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   })
   assert.deepEqual(await (await request("/healthz")).json(), { status: "ok" })
   const spec = await (await request("/openapi.json")).json()
+  const exported = exportContracts([{ feature: "book-shop", name: "quote", http: true, mcp: true, execute: Effect.succeed }, { feature: "book-shop", name: "internal", http: false, mcp: false, execute: Effect.succeed }])
+  assert.deepEqual(exported.openapi, spec)
   const path = "/v1/book-shop/quote"
   assert.deepEqual(Object.keys(spec.paths), [path])
   assert.equal(spec.paths[path].post.operationId, "book_shop_quote")
   assert.equal(spec.paths[path].post.requestBody.content["application/json"].schema.properties.value.type, "string")
   assert.deepEqual(await (await request(path, { value: "http" })).json(), { result: "http:1" })
   assert.equal((await request(path, { value: 123 })).status, 400)
+  const invalid = await request(path, { value: "invalid" })
+  const invalidBody = await invalid.text()
+  assert.equal(invalid.status, 400, invalidBody + output)
+  assert.match(invalidBody, /book.invalid/)
+
   assert.equal((await request("/v1/book-shop/internal", { value: "hidden" })).status, 404)
   for (const value of ["failure", "defect"]) {
     const response = await request(path, { value })
@@ -82,11 +92,17 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   const initialized = await request("/mcp", { jsonrpc: "2.0", method: "notifications/initialized" }, headers)
   assert.equal(initialized.status, 202)
   const tools = await (await rpc("tools/list", {})).json()
+  assert.deepEqual(exported.tools, tools.result)
   assert.deepEqual(tools.result.tools.map(({ name }: { name: string }) => name), ["book_shop_quote"])
   assert.equal(tools.result.tools[0].inputSchema.properties.value.type, "string")
   const call = async (value: string) =>
     (await rpc("tools/call", { name: "book_shop_quote", arguments: { value } })).json()
   assert.deepEqual((await call("mcp")).result.structuredContent, { result: "mcp:2" })
+  const invalidTool = await call("invalid")
+  assert.equal(invalidTool.result.isError, true)
+  assert.match(JSON.stringify(invalidTool), /book.invalid/)
+  assert.doesNotMatch(JSON.stringify(invalidTool), /private business data/)
+
   for (const value of ["failure", "defect"]) {
     const failure = await call(value)
     assert.equal(failure.result.isError, true)

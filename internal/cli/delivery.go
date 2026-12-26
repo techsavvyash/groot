@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	runtimeDebug "runtime/debug"
 	"strings"
 
@@ -93,17 +92,15 @@ func runDoctor(args []string) error {
 			return err
 		}
 	} else {
-		file, err := filetree.Read(root, "node_modules/@groot/typescript-runtime/package.json")
-		if err != nil {
+		if err := verifyTypeScriptRuntime(root, version); err != nil {
 			return err
-		}
-		var installed struct{ Version string }
-		if !file.Exists() || json.Unmarshal(file.Data, &installed) != nil || installed.Version != version {
-			return errors.New("installed TypeScript runtime is missing or differs from the backend runtime version")
 		}
 		if err := checkTypeScript(false); err != nil {
 			return err
 		}
+	}
+	if err := checkTrackedContracts(manifest); err != nil {
+		return err
 	}
 	model, err := fullModel(".")
 	if err != nil {
@@ -151,8 +148,13 @@ func packageProject(manifest project.Manifest) error {
 	profileFile := filetree.ExistingFile(profile, 0644)
 	var assets map[string]filetree.File
 	if manifest.Language == "go" {
+		var target struct{ GOOS, GOARCH string }
+		environment, err := exec.Command("go", "env", "-json", "GOOS", "GOARCH").Output()
+		if err != nil || json.Unmarshal(environment, &target) != nil || target.GOOS == "" || target.GOARCH == "" {
+			return errors.New("could not determine the Go build target")
+		}
 		name := "service"
-		if runtime.GOOS == "windows" {
+		if target.GOOS == "windows" {
 			name += ".exe"
 		}
 		native := filepath.Join(stage, name)
@@ -165,9 +167,12 @@ func packageProject(manifest project.Manifest) error {
 		}
 		file := filetree.ExistingFile(data, 0755)
 		meta.Entrypoint = "dist/app/" + name
-		meta.Target = runtime.GOOS + "/" + runtime.GOARCH
+		meta.Target = target.GOOS + "/" + target.GOARCH
 		assets = map[string]filetree.File{meta.Entrypoint: file, "dist/app/groot.yaml": profileFile}
-		return publishBuild(root, meta, model, assets, map[string]filetree.File{name: file})
+		return publishBuild(root, manifest, meta, model, assets, map[string]filetree.File{name: file})
+	}
+	if err := verifyTypeScriptRuntime(root, version); err != nil {
+		return err
 	}
 	meta.BackendProtocol = backendprotocol.Version
 	meta.Entrypoint = "dist/app/index.js"
@@ -186,10 +191,10 @@ func packageProject(manifest project.Manifest) error {
 			compatibility[filepath.Join("dist", filepath.FromSlash(relative))] = file
 		}
 	}
-	return publishBuild(root, meta, model, assets, compatibility)
+	return publishBuild(root, manifest, meta, model, assets, compatibility)
 }
 
-func publishBuild(root *os.Root, meta delivery.Metadata, model map[string]any, assets, compatibility map[string]filetree.File) error {
+func publishBuild(root *os.Root, manifest project.Manifest, meta delivery.Metadata, model map[string]any, assets, compatibility map[string]filetree.File) error {
 	current, err := delivery.SourceDigest(root, meta.Language)
 	if err != nil {
 		return err
@@ -197,5 +202,45 @@ func publishBuild(root *os.Root, meta delivery.Metadata, model map[string]any, a
 	if current != meta.SourceSHA256 {
 		return errors.New("project sources changed while building")
 	}
-	return delivery.Publish(root, meta, model, assets, nil, compatibility)
+	contracts, err := contractDocuments(manifest, ".")
+	if err != nil {
+		return err
+	}
+	tracked, err := hasTrackedContracts(root)
+	if err != nil {
+		return err
+	}
+	if tracked {
+		if err := compareContracts(root, contracts); err != nil {
+			return err
+		}
+	}
+	return delivery.Publish(root, meta, model, assets, contracts, compatibility)
+}
+
+func verifyTypeScriptRuntime(root *os.Root, version string) error {
+	file, err := filetree.Read(root, "node_modules/@groot/typescript-runtime/package.json")
+	if err != nil {
+		return err
+	}
+	var installed struct{ Version string }
+	if !file.Exists() || json.Unmarshal(file.Data, &installed) != nil || installed.Version != version {
+		return errors.New("installed TypeScript runtime is missing or differs from the backend runtime version")
+	}
+	framework, err := typeScriptFramework("")
+	if err != nil {
+		return err
+	}
+	expected, err := delivery.RuntimeFilesDigest(filepath.Join(framework, "runtimes", "typescript", "dist"), "typescript")
+	if err != nil {
+		return err
+	}
+	actual, err := delivery.RuntimeFilesDigest(filepath.Join(root.Name(), "node_modules", "@groot", "typescript-runtime", "dist"), "typescript")
+	if err != nil {
+		return err
+	}
+	if actual != expected {
+		return errors.New("installed TypeScript runtime build is stale. Build the framework runtime and run npm ci in the project")
+	}
+	return nil
 }

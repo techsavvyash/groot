@@ -41,7 +41,7 @@ var slug = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$`)
 func ValidateStep(step Step) error {
 	args := step.Args
 	switch step.Kind {
-	case "module", "config":
+	case "module", "config", "errors":
 		if !slug.MatchString(step.Target) {
 			return errors.New("expected a lowercase feature slug")
 		}
@@ -66,6 +66,10 @@ func ValidateStep(step Step) error {
 		}
 	case "adapter":
 		if validAdapterFlags(args) {
+			return nil
+		}
+	case "error":
+		if len(args) == 2 && args[0] == "--kind" && (args[1] == "invalid" || args[1] == "unavailable") {
 			return nil
 		}
 	case "http", "mcp":

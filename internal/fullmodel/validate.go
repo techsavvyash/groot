@@ -27,7 +27,7 @@ func validate(model row) error {
 		return err
 	}
 	if err := resolved.Validate(model); err != nil {
-		return fmt.Errorf("invalid IR 2.0: %w", err)
+		return errors.New("document does not conform to the IR 2.0 schema")
 	}
 	ids := map[string]row{}
 	keys := map[string]row{}

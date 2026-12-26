@@ -484,6 +484,80 @@ export function model(root: string) {
   operations.sort((a, b) =>
     String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0,
   )
+  const errors: Record<string, unknown>[] = []
+  for (const module of graph.modules) {
+    const feature = module.id.slice(7),
+      catalog = path.join(root, "src/modules", feature, "errors.ts")
+    if (!fs.existsSync(catalog)) continue
+    const source = ts.createSourceFile(
+      catalog,
+      fs.readFileSync(catalog, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    )
+    const faultAliases = new Set<string>()
+    for (const stmt of source.statements)
+      if (
+        ts.isImportDeclaration(stmt) &&
+        ts.isStringLiteral(stmt.moduleSpecifier) &&
+        stmt.moduleSpecifier.text === "@groot/typescript-runtime" &&
+        stmt.importClause?.namedBindings &&
+        ts.isNamedImports(stmt.importClause.namedBindings)
+      )
+        for (const item of stmt.importClause.namedBindings.elements)
+          if ((item.propertyName?.text ?? item.name.text) === "Fault")
+            faultAliases.add(item.name.text)
+    function scan(node: ts.Node): void {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        faultAliases.has(node.expression.expression.text) &&
+        node.expression.name.text === "catalog" &&
+        node.arguments[0] &&
+        ts.isArrayLiteralExpression(node.arguments[0])
+      )
+        for (const entry of node.arguments[0].elements) {
+          if (!ts.isObjectLiteralExpression(entry)) continue
+          const values: Record<string, string | number> = {}
+          for (const prop of entry.properties)
+            if (
+              ts.isPropertyAssignment(prop) &&
+              ts.isIdentifier(prop.name) &&
+              (ts.isStringLiteral(prop.initializer) ||
+                ts.isNumericLiteral(prop.initializer))
+            )
+              values[prop.name.text] = ts.isNumericLiteral(prop.initializer)
+                ? Number(prop.initializer.text)
+                : prop.initializer.text
+          if (
+            typeof values.tag !== "string" ||
+            typeof values.code !== "string" ||
+            typeof values.category !== "string" ||
+            typeof values.message !== "string"
+          )
+            continue
+          errors.push({
+            id: `error:${feature}/${values.tag}`,
+            code: values.code,
+            category: values.category,
+            message: values.message,
+            ...(typeof values.status === "number"
+              ? { status: values.status }
+              : {}),
+            outcome: values.category === "invalid" ? "rejected" : "failed",
+            source: {
+              file: path.relative(root, catalog).split(path.sep).join("/"),
+              line:
+                source.getLineAndCharacterOfPosition(entry.getStart()).line + 1,
+            },
+            evidence: "native",
+          })
+        }
+      ts.forEachChild(node, scan)
+    }
+    scan(source)
+  }
   const diagnostics: Record<string, unknown>[] = []
   const configFile = path.join(root, "tsconfig.json")
   if (fs.existsSync(configFile)) {
@@ -622,7 +696,7 @@ export function model(root: string) {
     hosts,
     routes,
     tools,
-    errors: [],
+    errors,
     events: [],
     workflows: [],
     storage: [],

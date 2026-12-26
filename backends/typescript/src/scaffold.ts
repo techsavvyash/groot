@@ -202,7 +202,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
         group
           .map((item) => {
             const symbol = pascal(item.name)
-            return `export { handle as ${symbol[0]!.toLowerCase() + symbol.slice(1)} } from "./${item.name}.js"`
+            return `export { handle as ${symbol[0]!.toLowerCase() + symbol.slice(1)}, declaredErrors as ${symbol[0]!.toLowerCase() + symbol.slice(1)}Errors } from "./${item.name}.js"`
           })
           .join("\n") + "\n"
       generatedWrite(
@@ -245,7 +245,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
       const transport = x.http ? "http" : "mcp"
       if (!x.controller)
         return [
-          `import { handle as Handler${i} } from "./modules/${x.feature}/adapters/inbound/${transport}/${x.name}.js"`,
+          `import { handle as Handler${i}, declaredErrors as Declared${i} } from "./modules/${x.feature}/adapters/inbound/${transport}/${x.name}.js"`,
         ]
       const file = x.controller.replace(
         /[A-Z]/g,
@@ -254,9 +254,26 @@ function render(root: string, items: Item[], wiringOnly = false) {
       const symbol = pascal(x.name)
       const member = symbol[0]!.toLowerCase() + symbol.slice(1)
       return [
-        `import { ${member} as Handler${i} } from "./modules/${x.feature}/adapters/inbound/${transport}/${file}.controller.js"`,
+        `import { ${member} as Handler${i}, ${member}Errors as Declared${i} } from "./modules/${x.feature}/adapters/inbound/${transport}/${file}.controller.js"`,
       ]
     })
+    .join("\n")
+  const errorFeatures = features.filter((feature) =>
+    fs.existsSync(path.join(root, "src/modules", feature, "errors.ts")),
+  )
+  const errorImports = errorFeatures
+    .map(
+      (feature) =>
+        `import { Errors as Errors${pascal(feature)} } from "./modules/${feature}/errors.js"`,
+    )
+    .join("\n")
+  const errorChecks = items
+    .map((item, i) =>
+      item.uses
+        ? `  Fault.declare(${errorFeatures.includes(item.feature) ? `Errors${pascal(item.feature)}` : "[]"}, Declared${i})`
+        : "",
+    )
+    .filter(Boolean)
     .join("\n")
   const moduleImports = features
     .map(
@@ -271,13 +288,13 @@ function render(root: string, items: Item[], wiringOnly = false) {
       const effect = x.uses
         ? `Effect.gen(function* () { ${x.uses.map((_, j) => `const service${j} = yield* Port${i}_${j};`).join(" ")} return yield* Handler${i}(${x.uses.map((_, j) => `service${j}`).join(", ")}, value) })`
         : `Effect.flatMap(Port${i}_0, service => service.execute(value))`
-      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(${effect}, Context.add(context, Settings, { ...store.service, snapshot: Effect.succeed(snapshot) }))) }`
+      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${x.uses ? `faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: Declared${i}, ` : ""}execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(${effect}, Context.add(context, Settings, { ...store.service, snapshot: Effect.succeed(snapshot) }))) }`
     })
     .join(",\n")
   generatedWrite(
     root,
     path.join(root, "src/index.ts"),
-    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings } from "./settings.js"\n${imports}\n${handlers}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n  ${items.length ? `const graph = Groot.layer(${layers})\n  const context = yield* Layer.build(Layer.provide(graph, Layer.succeed(Settings, store.service)))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
+    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n  ${items.length ? `const graph = Groot.layer(${layers})\n  const context = yield* Layer.build(Layer.provide(graph, Layer.succeed(Settings, store.service)))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
   )
 }
 function special(): boolean {
@@ -288,7 +305,9 @@ function special(): boolean {
     (kind === "http" || kind === "mcp") &&
     args.length > 0
   if (
-    !["module", "port", "config", "adapter"].includes(kind ?? "") &&
+    !["module", "port", "config", "adapter", "error", "errors"].includes(
+      kind ?? "",
+    ) &&
     !transportWithOptions
   )
     return false
@@ -358,10 +377,23 @@ function special(): boolean {
     safe(target)
     safe(testFile)
     if (controller) {
-      const controllerName = controller.replace(/[A-Z]/g, (ch, index) => (index ? "-" : "") + ch.toLowerCase())
-      const controllerFile = path.join(modules, feature, "adapters/inbound", kind!, `${controllerName}.controller.ts`)
+      const controllerName = controller.replace(
+        /[A-Z]/g,
+        (ch, index) => (index ? "-" : "") + ch.toLowerCase(),
+      )
+      const controllerFile = path.join(
+        modules,
+        feature,
+        "adapters/inbound",
+        kind!,
+        `${controllerName}.controller.ts`,
+      )
       safe(controllerFile)
-      if (fs.existsSync(controllerFile) && !generated[path.relative(root, controllerFile)]) throw new Error("controller target already exists")
+      if (
+        fs.existsSync(controllerFile) &&
+        !generated[path.relative(root, controllerFile)]
+      )
+        throw new Error("controller target already exists")
     }
     if (fs.existsSync(target) || fs.existsSync(testFile))
       throw new Error("operation already exists")
@@ -390,7 +422,7 @@ function special(): boolean {
       .join("\n")
     write(
       target,
-      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\n${imports}\nexport function handle(${params}, value: string): Effect.Effect<string, unknown> {\n return Effect.gen(function* () {\n  let current = value\n${steps}\n  return current\n })\n}\n`,
+      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\n${imports}\nexport const declaredErrors: readonly string[] = []\nexport function handle(${params}, value: string): Effect.Effect<string, unknown> {\n return Effect.gen(function* () {\n  let current = value\n${steps}\n  return current\n })\n}\n`,
     )
     const fakeServices = requested
       .map(() => `{ execute: value => Effect.succeed(value) }`)
@@ -518,6 +550,74 @@ function special(): boolean {
         `import { Groot } from "@groot/typescript-runtime"\nimport { Services } from "./services.js"\nexport const Module = Groot.module({ name: "${value}", services: Services })\n`,
       )
     }
+  } else if (kind === "error" || kind === "errors") {
+    if (action !== "generate" || !value)
+      throw new Error("expected generate error or errors")
+    const parts = value.split("/"),
+      feature = parts[0]!
+    if (
+      !slug.test(feature) ||
+      (kind === "errors"
+        ? parts.length !== 1 || args.length !== 0
+        : parts.length !== 2 ||
+          !parts[1] ||
+          !slug.test(parts[1]) ||
+          args.length !== 2 ||
+          args[0] !== "--kind" ||
+          !["invalid", "unavailable"].includes(args[1]!))
+    )
+      throw new Error("invalid error declaration")
+    if (!fs.existsSync(path.join(modules, feature, "module.ts")))
+      throw new Error(`unknown module: ${feature}`)
+    const catalog = path.join(modules, feature, "errors.ts"),
+      catalogRel = path.relative(root, catalog)
+    const manifest = path.join(root, ".groot-errors.json")
+    safe(catalog)
+    safe(manifest)
+    const entries = fs.existsSync(manifest)
+      ? (JSON.parse(fs.readFileSync(manifest, "utf8")) as {
+          feature: string
+          name: string
+          kind: string
+        }[])
+      : []
+    if (
+      fs.existsSync(catalog) &&
+      (!generated[catalogRel] ||
+        digest(fs.readFileSync(catalog, "utf8")) !== generated[catalogRel])
+    )
+      throw new Error("error catalog has handwritten changes")
+    if (kind === "errors" && fs.existsSync(catalog))
+      throw new Error("error catalog already exists")
+    if (kind === "error") {
+      const name = parts[1]!,
+        target = path.join(modules, feature, "errors", `${name}.ts`)
+      safe(target)
+      if (
+        fs.existsSync(target) ||
+        entries.some((e) => e.feature === feature && e.name === name)
+      )
+        throw new Error("error already exists")
+      const symbol = pascal(name)
+      write(
+        target,
+        `import * as Schema from "effect/Schema"\nexport class ${symbol} extends Schema.TaggedError<${symbol}>()("${symbol}", {}) {}\n`,
+      )
+      entries.push({ feature, name, kind: args[1]! })
+    }
+    const definitions = entries
+      .filter((e) => e.feature === feature)
+      .map(
+        (e) =>
+          `  { tag: "${pascal(e.name)}", code: "${feature}.${e.name.replaceAll("-", "_")}", category: "${e.kind}", message: "${pascal(e.name)}", status: ${e.kind === "invalid" ? 400 : 503} }`,
+      )
+      .join(",\n")
+    generatedWrite(
+      root,
+      catalog,
+      `import { Fault } from "@groot/typescript-runtime"\nexport const Errors = Fault.catalog([\n${definitions}\n])\n`,
+    )
+    write(manifest, JSON.stringify(entries, null, 2) + "\n")
   } else if (kind === "adapter") {
     if (
       action !== "generate" ||

@@ -46,7 +46,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["kind", "target"],
       "properties": {
-        "kind": { "enum": ["module", "config", "service", "port", "adapter", "http", "mcp"] },
+        "kind": { "enum": ["module", "config", "service", "port", "adapter", "http", "mcp", "error", "errors"] },
         "target": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*(/[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*)?$" },
         "args": {
           "type": "array",

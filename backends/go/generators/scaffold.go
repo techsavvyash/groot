@@ -183,12 +183,14 @@ func Injector(dir string, update bool) error {
 	}
 	defer gen.root.Close()
 	i := 0
+	var catalogFeatures []string
 	needsSettings := false
 	for _, feature := range features {
 		if !feature.IsDir() || !namePattern.MatchString(feature.Name()) {
 			continue
 		}
 		name := feature.Name()
+		catalogFeatures = append(catalogFeatures, name)
 		registrations, err := registrations(gen, name)
 		if err != nil {
 			return err
@@ -288,6 +290,11 @@ func Injector(dir string, update bool) error {
  return nil,nil,nil
  }`, providers.String())
 	}
+	catalogs, err := gen.catalogs(catalogFeatures, aliases, &imports)
+	if err != nil {
+		return err
+	}
+
 	src := fmt.Sprintf(header+`//go:build wireinject
 
  package main
@@ -296,12 +303,12 @@ func Injector(dir string, update bool) error {
  %s
  %s
  func assemble(cfg groot.Config%s)(*groot.Runtime,error){
- rt,err:=groot.New(cfg)
+ rt,err:=groot.New(cfg%s)
  if err!=nil{return nil,err}
  %s
  return rt,nil
  }
- `, runtimeModule, imports.String(), set, build, assembleParams, register.String())
+ `, runtimeModule, imports.String(), set, build, assembleParams, catalogs, register.String())
 
 	data, err := format.Source([]byte(src))
 	if err != nil {

@@ -65,6 +65,11 @@ func (g generation) plan(kind, target string, args []string) ([]filetree.Change,
 			return nil, err
 		}
 		return g.createModule(target, layout)
+	case "errors":
+		if len(args) != 0 || !namePattern.MatchString(target) {
+			return nil, errors.New("expected generate errors FEATURE")
+		}
+		return g.planErrors(target)
 	case "config":
 		if len(args) != 0 || !namePattern.MatchString(target) {
 			return nil, errors.New("expected generate config FEATURE")
@@ -82,10 +87,12 @@ var Config = c.Group(%q)
 `, pkg, runtimeModule+"/config", target)}})
 	}
 	feature, name, ok := strings.Cut(target, "/")
-	if !ok || !namePattern.MatchString(feature) || !namePattern.MatchString(name) {
+	if !ok || !namePattern.MatchString(feature) || (kind == "error" && !errorSlug.MatchString(name)) || (kind != "error" && !namePattern.MatchString(name)) {
 		return nil, errors.New("expected feature/name in lower-case kebab-case")
 	}
 	switch kind {
+	case "error":
+		return g.planError(feature, name, args)
 	case "service":
 		if len(args) != 0 {
 			return nil, errors.New("expected generate service FEATURE/NAME")

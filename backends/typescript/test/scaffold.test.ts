@@ -53,6 +53,8 @@ test("wire composes module settings and startup validates before acquisition", a
       run(project, "generate", "service", "payments/create").status,
       0,
     )
+    assert.equal(run(project, "generate", "errors", "payments").status, 0)
+    assert.equal(run(project, "generate", "error", "payments/invalid-payment", "--kind", "invalid").status, 0)
     const moduleDir = path.join(project, "src/modules/payments")
     const moduleFile = path.join(moduleDir, "module.ts")
     fs.writeFileSync(
@@ -142,6 +144,10 @@ test("module, config, ports and layout refactor preserve handwritten files", () 
       0,
     )
     assert.equal(run(project, "generate", "config", "payments").status, 0)
+    assert.equal(run(project, "generate", "errors", "payments").status, 0)
+    assert.equal(run(project, "generate", "error", "payments/invalid-payment", "--kind", "invalid").status, 0)
+    assert.match(fs.readFileSync(path.join(project, "src/modules/payments/errors.ts"), "utf8"), /payments.invalid_payment/)
+
     assert.equal(run(project, "generate", "service", "payments/create").status, 0)
     assert.equal(run(project, "refactor", "module", "payments", "--layout", "split").status, 0)
     assert.match(fs.readFileSync(path.join(project, "src/modules/payments/services.ts"), "utf8"), /CreateService/)

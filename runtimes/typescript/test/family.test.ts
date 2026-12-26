@@ -139,3 +139,29 @@ test("all family selectors are checked before any earlier provider acquires", as
   await assert.rejects(Effect.runPromise(Effect.scoped(Layer.build(graph))), /Unknown provider/)
   assert.equal(started, 0)
 })
+
+test("selector runs once per graph and its chosen candidate remains fixed", async () => {
+  let calls = 0
+  const picked: string[] = []
+  const acquire = (value: string) => Effect.sync(() => { picked.push(value); return { read: () => value, write: () => value } })
+  const selection = Effect.sync(() => ++calls === 1 ? "memory" as const : "postgres" as const)
+  const repository = Groot.family("repository").as(Reader, Writer).providers(Groot.provide(acquire("memory")).named("memory"), Groot.provide(acquire("postgres")).named("postgres")).select(selection)
+  const module = Groot.module({ name: "payments", services: Groot.services(repository) })
+  const graph = Groot.layer(module)
+  const one = Effect.scoped(Effect.flatMap(Layer.build(graph), context => Effect.succeed(Context.get(context, Reader).read())))
+  const result = await Promise.all([Effect.runPromise(one), Effect.runPromise(one)])
+  assert.deepEqual(result.sort(), ["memory", "postgres"])
+  assert.equal(calls, 2)
+  assert.deepEqual(picked.sort(), ["memory", "postgres"])
+})
+
+test("selected candidate configuration must be part of the validated schema", async () => {
+  const selectorGroup = Config.group("payments", { backend: Config.provider("backend", { values: ["postgres"], default: "postgres" }) })
+  const postgresGroup = Config.group("postgres", { dsn: Config.secret("dsn", { required: true, when: { key: "payments.backend", equals: "postgres" } }) })
+  class Settings extends Context.Service<Settings, Config.ConfigService<typeof selectorGroup.fields>>()("CandidateSettings") {}
+  let acquired = 0
+  const family = Groot.family("repository").as(Reader, Writer).providers(Groot.provide(Effect.sync(() => { acquired++; return {read: () => "", write: () => ""} })).named("postgres").config(postgresGroup)).select(Config.selector(Settings, "backend", "payments.backend"))
+  const store = await Effect.runPromise(Config.make(selectorGroup, { directory: "/nonexistent", env: {} }))
+  await assert.rejects(Effect.runPromise(Effect.scoped(Layer.build(Layer.provide(family.layer, Layer.succeed(Settings, store.service))))), /candidate configuration not in startup schema/)
+  assert.equal(acquired, 0)
+})

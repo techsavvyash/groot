@@ -4,7 +4,30 @@ title: "05 · Contracts and checks"
 
 # Contracts and startup checks
 
-Design proposal for [Books Preview](books-preview.md). This supersedes the per-handler registration and error mapping in the earlier shipping sketch. Commands describe future behavior.
+## Export and check the public API
+
+From the service created in the [quickstart](quickstart.md), refresh the wiring and inspect what clients can discover.
+
+```sh
+groot wire
+groot routes --json
+groot routes --env test --json
+groot openapi --json
+groot mcp tools --json
+groot contracts export
+groot contracts check
+groot build
+```
+
+The first `routes` command preserves symbolic paths. The second resolves them against the selected environment. OpenAPI and MCP discovery are separate documents. Export writes `api/openapi.json` and `api/mcp.json`. Review and commit both if you want contract changes to appear in code review. Tracking either file enables the drift gate on both. A missing or stale export fails `groot check --json` with `GRT401`. Review the underlying declaration and run `groot contracts export` again to accept an intentional change. The build includes current copies under `dist/contracts`.
+
+Go compiles a temporary registration program with inert dependencies. It constructs the Huma API and lists MCP tools through the official SDK. It runs registration code, so use a trusted project. Effect loads the installed runtime and reconstructs the supported operations from static declarations. Neither path needs a listening service or a working database. Keep registration unconditional and free of side effects.
+
+The [live acceptance test](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/contracts_test.go) updates the business rule in a generated application. A public HTTP quote and a separate comparison tool both reflect that change. The test compares the exported and packaged documents with live discovery, verifies a private operation stays inaccessible and exercises the drift gate.
+
+## Target conventions
+
+The following design uses [Books Preview](books-preview.md) to illustrate richer contracts. Consult the [implementation checklist](implementation.md) for the evidence behind each guarantee.
 
 ## One route declaration, two outputs
 

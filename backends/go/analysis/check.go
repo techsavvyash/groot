@@ -237,5 +237,9 @@ func Scan(dir string) ([]Diagnostic, error) {
 		return result, nil
 	}
 	duplicates, err := registrations(root, graph)
-	return append(result, duplicates...), err
+	if err != nil {
+		return nil, err
+	}
+	faults, err := validateFaults(root, graph)
+	return append(append(result, duplicates...), faults...), err
 }

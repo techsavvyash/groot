@@ -1,6 +1,7 @@
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import { validateCandidate } from "./config.ts"
 
 type Port = Context.Key<unknown, unknown>
 type Ports = readonly [Port, ...Port[]]
@@ -34,7 +35,9 @@ export function provide<A, E, R>(acquire: Effect.Effect<A, E, R>) {
   }
 }
 
-type Entry = { readonly layer: Layer.Layer<never, unknown, unknown>; readonly preflight?: Effect.Effect<unknown, unknown, unknown> }
+type Selection = readonly [symbol, string]
+const SelectedFamilies = Context.Service<ReadonlyMap<symbol, string>>("@groot/SelectedFamilies")
+type Entry = { readonly layer: Layer.Layer<never, unknown, unknown>; readonly rawLayer?: Layer.Layer<never, unknown, unknown>; readonly preflights?: readonly Effect.Effect<Selection, unknown, unknown>[] }
 type Provider = Entry & {
   readonly acquire: Effect.Effect<unknown, unknown, unknown>
   readonly ports: Ports
@@ -62,16 +65,16 @@ type Composed<T extends readonly Entry[]> = Layer.Layer<
   Inputs<T>
 >
 
-function compose<T extends readonly Entry[]>(
-  entries: T,
-): Composed<T> {
-  if (!entries.length) return Layer.empty as unknown as Composed<T>
-  let result = entries[0]!.layer
-  for (const next of entries.slice(1))
-    result = Layer.provideMerge(next.layer, result)
-  // Validate every selector before opening any resource in the graph.
-  const checks = entries.flatMap(entry => entry.preflight ? [entry.preflight] : [])
-  const validated = checks.length ? Layer.unwrap(Effect.as(Effect.all(checks), result)) : result
+function rawCompose<T extends readonly Entry[]>(entries: T): Layer.Layer<never, unknown, unknown> {
+  if (!entries.length) return Layer.empty
+  let result = entries[0]!.rawLayer ?? entries[0]!.layer
+  for (const next of entries.slice(1)) result = Layer.provideMerge(next.rawLayer ?? next.layer, result)
+  return result
+}
+function compose<T extends readonly Entry[]>(entries: T): Composed<T> {
+  const raw = rawCompose(entries)
+  const checks = entries.flatMap(entry => entry.preflights ?? [])
+  const validated = checks.length ? Layer.unwrap(Effect.map(Effect.all(checks), values => Layer.provide(raw, Layer.succeed(SelectedFamilies, new Map(values))))) : raw
   return validated as Composed<T>
 }
 
@@ -101,7 +104,8 @@ function defineModule<const D extends Declaration>(declaration: D) {
   validate([declaration])
   return Object.freeze({
     ...declaration,
-    preflight: Effect.all(declaration.services.flatMap(service => service.preflight ? [service.preflight] : [])),
+    preflights: declaration.services.flatMap(service => service.preflights ?? []),
+    rawLayer: rawCompose(declaration.services),
     layer: compose<D["services"]>(declaration.services),
   })
 }
@@ -135,8 +139,13 @@ export function family(name: string) {
             select<const S extends C[number]["name"] | Effect.Effect<C[number]["name"], unknown, unknown>>(selection: S) {
               if (typeof selection === "string" && !candidates.some(candidate => candidate.name === selection)) throw new Error(`Unknown provider for family ${name}`)
               const selected = (typeof selection === "string" ? Effect.succeed(selection) : selection) as Effect.Effect<C[number]["name"], unknown, unknown>
-              const preflight = Effect.flatMap(selected, value => candidates.some(candidate => candidate.name === value) ? Effect.succeed(value) : Effect.fail(new Error(`Unknown provider for family ${name}`)))
-              const acquire = Effect.flatMap(preflight, value => candidates.find(candidate => candidate.name === value)!.acquire) as Effect.Effect<Effect.Success<C[number]["acquire"]>, Effect.Error<C[number]["acquire"]> | SelectionError<S>, Effect.Services<C[number]["acquire"]> | SelectionServices<S>>
+              const token: symbol = Symbol(name)
+              const preflight: Effect.Effect<Selection, unknown, unknown> = Effect.flatMap(selected, value => {
+                const candidate = candidates.find(candidate => candidate.name === value)
+                if (!candidate) return Effect.fail(new Error(`Unknown provider for family ${name}`))
+                return candidate.settings === undefined ? Effect.succeed([token, value] as const) : Effect.as(validateCandidate(selection, candidate.settings), [token, value] as const)
+              })
+              const acquire = Effect.flatMap(SelectedFamilies, choices => candidates.find(candidate => candidate.name === choices.get(token))!.acquire) as Effect.Effect<Effect.Success<C[number]["acquire"]>, Effect.Error<C[number]["acquire"]> | SelectionError<S>, Effect.Services<C[number]["acquire"]> | SelectionServices<S>>
               type Output = Context.Service.Identifier<P[number]>
               const layer = Layer.effectContext(
                 Effect.map(acquire, (instance) => {
@@ -147,12 +156,8 @@ export function family(name: string) {
                   return context as Context.Context<Output>
                 }),
               )
-              return Object.freeze({
-                acquire,
-                preflight,
-                ports: Object.freeze(ports),
-                layer,
-              })
+              const entry = { layer, preflights: [preflight] }
+              return Object.freeze({ acquire, preflights: [preflight], ports: Object.freeze(ports), rawLayer: layer, layer: compose([entry] as const) })
             },
           }
         },
@@ -163,6 +168,7 @@ export function family(name: string) {
 type Candidate = {
   readonly name: string
   readonly acquire: Effect.Effect<unknown, unknown, unknown>
+  readonly settings?: unknown
 }
 type CompatibleCandidates<P extends Ports, C extends readonly Candidate[]> = {
   [I in keyof C]: P extends Compatible<Effect.Success<C[I]["acquire"]>, P>

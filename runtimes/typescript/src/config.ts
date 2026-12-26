@@ -556,9 +556,16 @@ export function watch<F extends Fields>(
   )
 }
 
+const selectorMetadata = new WeakMap<object, { validate: (group: Group<Fields>) => Effect.Effect<void, ConfigError, unknown> }>()
+/** Verify the selected candidate's schema belongs to the already validated startup snapshot. */
+export function validateCandidate(selection: unknown, group: unknown): Effect.Effect<void, ConfigError, unknown> {
+  if (!group || typeof group !== "object" || !("definitions" in group) || !Array.isArray(group.definitions)) return Effect.fail(new ConfigError("invalid candidate configuration"))
+  const metadata = selection && typeof selection === "object" ? selectorMetadata.get(selection) : undefined
+  return metadata ? metadata.validate(group as Group<Fields>) : Effect.fail(new ConfigError("candidate configuration requires a Config.selector"))
+}
 /** Resolve a provider selector from immutable startup settings. */
 export function selector<I, F extends Fields, K extends keyof F>(tag: Context.Key<I, ConfigService<F>>, field: K, key: string): Effect.Effect<Extract<Values<F>[K], string>, ConfigError, I> {
-  return Effect.flatMap(tag, service => {
+  const result = Effect.flatMap(tag, service => {
     const definition = service.definitions.find(d => d.key === key)
     if (service.fieldKeys[field] !== key || !definition || definition.type !== "provider" || definition.lifecycle !== "startup") return Effect.fail(new ConfigError(`${key}: invalid provider selector`))
     return Effect.flatMap(service.snapshot, snapshot => {
@@ -566,4 +573,13 @@ export function selector<I, F extends Fields, K extends keyof F>(tag: Context.Ke
       return typeof value === "string" ? Effect.succeed(value as Extract<Values<F>[K], string>) : Effect.fail(new ConfigError(`${key}: provider selection is missing`))
     })
   })
+  selectorMetadata.set(result, { validate: group => Effect.flatMap(tag, service => {
+    for (const definition of group.definitions) {
+      const actual = service.definitions.find(d => d.key === definition.key)
+      if (!actual || JSON.stringify(actual) !== JSON.stringify(definition)) return Effect.fail(new ConfigError(`${definition.key}: candidate configuration not in startup schema`))
+    }
+    return Effect.void
+  }) })
+  return result
+
 }

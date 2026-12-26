@@ -11,6 +11,7 @@ const scripts = {
   config: "config-cli",
   model: "model-cli",
   check: "check-cli",
+  contracts: "contracts-cli",
 } as const
 const protocolVersion = 1
 

@@ -1,0 +1,93 @@
+// Package contracts calls native registrations in an isolated export process.
+package contracts
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"github.com/techsavvyash/groot/internal/project"
+)
+
+type documents struct {
+	OpenAPI json.RawMessage `json:"openapi"`
+	Tools   json.RawMessage `json:"tools"`
+}
+
+// Export uses the same native registration functions as the running application.
+// It uses an isolated process, with no deployment environment or listener.
+func Export(root string) (openapiJSON, toolsJSON []byte, err error) {
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	manifest, err := project.Load(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	plan, err := inspect(root, manifest.Transports)
+	if err != nil {
+		return nil, nil, err
+	}
+	temp, err := os.MkdirTemp("", "groot-contracts-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(temp)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	binary, err := compile(ctx, root, temp, manifest, plan)
+	if err != nil {
+		return nil, nil, err
+	}
+	command := exec.CommandContext(ctx, binary)
+	command.Dir = temp
+	command.Env = []string{}
+	data, err := command.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, errors.New("native contract export timed out")
+		}
+		return nil, nil, errors.New("native registration failed during export")
+	}
+	var result documents
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&result); err != nil || len(result.OpenAPI) == 0 || len(result.Tools) == 0 {
+		return nil, nil, errors.New("native contract exporter returned invalid output")
+	}
+	return result.OpenAPI, result.Tools, nil
+}
+
+func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan []entry) (string, error) {
+	actual := filepath.Join(temp, "export.go")
+	if err := os.WriteFile(actual, []byte(program(manifest, plan)), 0600); err != nil {
+		return "", err
+	}
+	virtual := filepath.Join(root, "groot_contract_"+rand.Text()+".go")
+	data, err := json.Marshal(map[string]map[string]string{"Replace": {virtual: actual}})
+	if err != nil {
+		return "", err
+	}
+	overlay := filepath.Join(temp, "overlay.json")
+	if err := os.WriteFile(overlay, data, 0600); err != nil {
+		return "", err
+	}
+	binary := filepath.Join(temp, "groot-contract-export")
+	command := exec.CommandContext(ctx, "go", "build", "-overlay", overlay, "-o", binary, virtual)
+	command.Dir = root
+	if err := command.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", errors.New("native contract build timed out")
+		}
+		return "", fmt.Errorf("build native contract export: %w", err)
+	}
+	return binary, nil
+}

@@ -25,9 +25,9 @@ case ${1:-} in
 esac
 
 unset GROOT_ENV GROOT_CONFIG_DIRECTORY GROOT_ADDR GROOT_MCP_STDIO GROOT_FRAMEWORK GROOT_HTTP_ENABLED GROOT_MCP_ENABLED
+npm run build
 npm run typecheck
 npm test
-npm run build
 go vet ./... ./runtimes/go/...
 (cd runtimes/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 GROOT_ACCEPTANCE=1 go test -count=1 -timeout 10m ./... ./runtimes/go/...

@@ -41,3 +41,15 @@ test("uses the project TypeScript checker for Effect context requirements", () =
     assert.ok(result.bindings.some(b => b.targetId === "provider:payments/StoreService"))
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test("extracts native error catalog without execution", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-errors-model-"))
+  try {
+    const dir = path.join(root, "src/modules/payments"); fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "module.ts"), `import { Groot } from "@groot/typescript-runtime"; export const Module = Groot.module({name:"payments",services:Groot.services()});`)
+    fs.writeFileSync(path.join(dir, "errors.ts"), `import { Fault } from "@groot/typescript-runtime"; export const Errors = Fault.catalog([{tag:"BadPayment",code:"payments.bad_payment",category:"invalid",message:"Bad payment",status:400}]);`)
+    const result = model(root)
+    assert.equal(result.errors[0]?.id, "error:payments/BadPayment")
+    assert.equal(result.errors[0]?.code, "payments.bad_payment")
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
