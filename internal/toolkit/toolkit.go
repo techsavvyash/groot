@@ -51,7 +51,9 @@ func valid(path string) (string, error) {
 		return "", err
 	}
 	if _, err := os.Stat(filepath.Join(absolute, "runtimes", "go", "go.mod")); err != nil {
-		return "", fmt.Errorf("cannot find Groot runtimes in %s: %w", absolute, err)
+		if _, tsErr := os.Stat(filepath.Join(absolute, "backends", "typescript", "src", "scaffold.ts")); tsErr != nil {
+			return "", fmt.Errorf("cannot find a Groot toolkit in %s", absolute)
+		}
 	}
 	return absolute, nil
 }

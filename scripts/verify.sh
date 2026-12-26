@@ -39,7 +39,7 @@ python3 tests/model/contract.py
 python3 tests/model/authoring.py
 python3 tests/model/shapes.py
 python3 tests/model/native.py
-python3 tests/model/modules.py go
+python3 tests/model/modules.py
 python3 tests/model/query_regressions.py
 python3 tests/architecture/check.py
 python3 tests/config/check.py

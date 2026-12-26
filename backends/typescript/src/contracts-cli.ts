@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { createRequire } from "node:module"
 import * as Effect from "effect/Effect"
 import { model } from "./model-cli.ts"
+import { StaticTransportReader, type SchemaNode } from "./transport-schema.ts"
 
 /** Export generated native contracts without importing application modules. */
 export async function contracts(root: string) {
@@ -34,28 +35,34 @@ export async function contracts(root: string) {
     )
   )
     throw new Error("invalid native registration metadata")
+  const registrations = new Map<string, typeof metadata[number]>()
+  for (const item of metadata) {
+    const key = `${item.feature}/${item.name}`
+    const existing = registrations.get(key)
+    if (existing) {
+      if (existing.http && item.http || existing.mcp && item.mcp)
+        throw new Error("duplicate native transport registration")
+      existing.http ||= item.http
+      existing.mcp ||= item.mcp
+    } else registrations.set(key, { ...item })
+  }
+  const normalized = [...registrations.values()]
+
   const projected = model(root)
   const operationIds = new Set(projected.operations.map((op) => op.id))
   const routes = new Set(projected.routes.map((route) => route.id)),
     tools = new Set(projected.tools.map((tool) => tool.id))
   if (
-    metadata.some(
+    normalized.some(
       (x) =>
         !operationIds.has(`operation:${x.feature}/${x.name}`) ||
         routes.has(`route:${x.feature}/${x.name}`) !== x.http ||
         tools.has(`tool:${x.feature}/${x.name}`) !== x.mcp,
     ) ||
-    operationIds.size !== metadata.length
+    operationIds.size !== normalized.length
   )
     throw new Error("unsupported dynamic native registration")
   const host = new Map(projected.hosts.map((item) => [item.id, item.enabled]))
-  const operations = metadata.map((x) => ({
-    feature: x.feature,
-    name: x.name,
-    http: x.http && host.get("host:http") === true,
-    mcp: x.mcp && host.get("host:mcp") === true,
-    execute: Effect.succeed,
-  }))
   let runtimePath: string
   try {
     runtimePath = createRequire(path.join(root, "package.json")).resolve(
@@ -68,11 +75,38 @@ export async function contracts(root: string) {
   }
   const runtime = (await import(
     pathToFileURL(runtimePath).href
-  )) as { exportContracts?: (operations: readonly unknown[]) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string }[] } } }
+  )) as {
+    exportContracts?: (operations: readonly unknown[]) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
+    materializeSchema?: (node: SchemaNode, definitions: Record<string, SchemaNode>) => unknown
+  }
   if (typeof runtime.exportContracts !== "function")
     throw new Error(
       "installed TypeScript runtime does not support contract export",
     )
+  const reader = new StaticTransportReader(root)
+  const operations = normalized.flatMap((item) => (["http", "mcp"] as const).flatMap((transport) => {
+    if (!item[transport] || host.get("host:" + transport) !== true) return []
+    const native = reader.read(item.feature, item.name, transport)
+    let contract: Record<string, unknown> | undefined
+    if (native?.input && native.output) {
+      if (typeof runtime.materializeSchema !== "function")
+        throw new Error("installed TypeScript runtime does not support typed contracts; run groot runtime update and npm ci")
+      const { declaredErrors: _, ...annotations } = native.metadata
+      contract = {
+        ...annotations,
+        input: runtime.materializeSchema(native.input, native.definitions),
+        output: runtime.materializeSchema(native.output, native.definitions),
+      }
+    }
+    return [{
+      feature: item.feature,
+      name: item.name,
+      http: transport === "http",
+      mcp: transport === "mcp",
+      execute: Effect.succeed,
+      ...(contract ? { contract } : {}),
+    }]
+  }))
   return runtime.exportContracts(operations)
 }
 if (

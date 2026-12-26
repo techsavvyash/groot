@@ -83,6 +83,11 @@ test("projects port methods, module links and actual generated wire payload shap
       assert.deepEqual((input?.fields as {name:string}[])?.map(field=>field.name),["value"])
       assert.deepEqual((output?.fields as {name:string}[])?.map(field=>field.name),["result"])
     }
+    const beforeIDs=result.types.map(type=>type.id)
+    const portFile=path.join(root,"src/modules/shipping/ports/inbound/quote.ts")
+    fs.writeFileSync(portFile,"\n\n// Whitespace and comments move declarations.\n"+fs.readFileSync(portFile,"utf8"))
+    assert.deepEqual(model(root).types.map(type=>type.id),beforeIDs)
+
     assert.equal(result.routes.length,1)
     assert.equal(result.tools.length,1)
   } finally {fs.rmSync(root,{recursive:true,force:true})}

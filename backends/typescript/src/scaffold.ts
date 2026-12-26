@@ -19,6 +19,7 @@ type Item = {
   mcp: boolean
   uses?: string[]
   controller?: string
+  transport?: "http" | "mcp"
 }
 const runtime = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -45,6 +46,7 @@ function digest(content: string) {
 }
 let generated: Record<string, string> = {}
 let checkingWire = false
+let validatingWire = false
 function generatedWrite(root: string, file: string, content: string) {
   if (checkingWire) {
     if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== content)
@@ -53,6 +55,85 @@ function generatedWrite(root: string, file: string, content: string) {
       )
   } else write(file, content)
   generated[path.relative(root, file)] = digest(content)
+}
+function editableModule(rel: string) {
+  return /^src\/modules\/[^/]+\/(module|services)\.ts$/.test(rel)
+}
+
+function writeModule(root: string, file: string, content: string) {
+  const rel = path.relative(root, file)
+  if (!fs.existsSync(file)) {
+    writeTracked(root, file, content)
+    return
+  }
+  let original = fs.readFileSync(file, "utf8")
+  if (digest(original) === generated[rel]) {
+    writeTracked(root, file, content)
+    return
+  }
+  const parse = (text: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  const desired = parse(content)
+  const existing = parse(original)
+  const calls = (source: ts.SourceFile) => {
+    const result: ts.CallExpression[] = []
+    const walk = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "services")
+        result.push(node)
+      ts.forEachChild(node, walk)
+    }
+    walk(source)
+    return result
+  }
+  const [template] = calls(desired)
+  if (!template) return
+  const targets = calls(existing)
+  if (targets.length !== 1)
+    throw new Error(`Cannot safely update editable declaration ${rel}; expected one Groot.services call`)
+  const target = targets[0]!
+  const printer = ts.createPrinter({ removeComments: true })
+  const print = (node: ts.Node, source: ts.SourceFile) => printer.printNode(ts.EmitHint.Unspecified, node, source)
+  const declarations = new Set(target.arguments.map(node => print(node, existing)))
+  const additions = template.arguments.filter(node => !declarations.has(print(node, desired)))
+  if (!additions.length) return
+  const bindings = new Map<string, string>()
+  function importBindings(statement: ts.ImportDeclaration) {
+    const clause = statement.importClause
+    if (!clause || !ts.isStringLiteral(statement.moduleSpecifier)) return []
+    const packageName = statement.moduleSpecifier.text
+    const result: [string, string][] = clause.name ? [[clause.name.text, `${packageName}#default`]] : []
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings))
+      for (const element of clause.namedBindings.elements)
+        result.push([element.name.text, `${packageName}#${element.propertyName?.text ?? element.name.text}`])
+    else if (clause.namedBindings) result.push([clause.namedBindings.name.text, `${packageName}#*`])
+    return result
+  }
+  for (const statement of existing.statements.filter(ts.isImportDeclaration))
+    for (const [local, source] of importBindings(statement)) bindings.set(local, source)
+  const additionalImports: string[] = []
+  for (const statement of desired.statements.filter(ts.isImportDeclaration)) {
+    const imported = importBindings(statement)
+    const missing = imported.filter(([local, source]) => {
+      const originalSource = bindings.get(local)
+      if (originalSource && originalSource !== source) throw new Error(`Conflicting import ${local} in ${rel}`)
+      return !originalSource
+    })
+    if (!missing.length) continue
+    if (missing.length === imported.length) additionalImports.push(statement.getText(desired))
+    else {
+      const names = missing.map(([local, source]) => {
+        const exported = source.slice(source.lastIndexOf("#") + 1)
+        return exported === local ? local : `${exported} as ${local}`
+      })
+      additionalImports.push(`import { ${names.join(", ")} } from ${statement.moduleSpecifier.getText(desired)}`)
+    }
+  }
+  const end = target.arguments.end
+  const separator = target.arguments.length && !target.arguments.hasTrailingComma ? "," : ""
+  original = original.slice(0, end) + separator + "\n    " +
+    additions.map(node => node.getText(desired)).join(",\n    ") + original.slice(end)
+  write(file, (additionalImports.length ? additionalImports.join("\n") + "\n" : "") + original)
+  // Keep editable declarations outside the generated ownership ledger.
+  delete generated[rel]
 }
 function writeTracked(root: string, file: string, content: string) {
   write(file, content)
@@ -136,7 +217,7 @@ function reconcileNative(root: string, items: Item[]): Item[] {
   const native = nativeTransports(root); if (!native) return items
   const result = items.map(item => ({ ...item, http: false, mcp: false }))
   for (const registration of native.registrations) {
-    const item = result.find(item => item.feature === registration.feature && item.name === registration.name)
+    const item = result.find(item => item.feature === registration.feature && item.name === registration.name && item.transport === registration.transport) ?? result.find(item => item.feature === registration.feature && item.name === registration.name && !item.transport)
     if (!item) throw new Error(`native operation ${registration.feature}/${registration.name} requires an existing handler`)
     const expected = item.uses ?? [pascal(item.name)]
     if (JSON.stringify(expected) !== JSON.stringify(registration.uses) || item.controller !== registration.controller) throw new Error(`native operation ${registration.feature}/${registration.name} does not match its handler`)
@@ -169,12 +250,12 @@ function applicationModules(root: string, requested: readonly string[], update: 
     let modules: ts.ArrayLiteralExpression | undefined, transports: ts.Expression | undefined
     const seenProperties = new Set<string>()
     for (const prop of initializer.arguments[0]!.properties) {
-      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
+      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports", "access"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
       seenProperties.add(prop.name.text)
       if (prop.name.text === "modules" && ts.isArrayLiteralExpression(prop.initializer)) modules = prop.initializer
       if (prop.name.text === "transports") transports = prop.initializer
     }
-    if (seenProperties.size !== 3) throw new Error("incomplete application bootstrap declaration")
+    if (!["name", "modules", "transports"].every(name => seenProperties.has(name))) throw new Error("incomplete application bootstrap declaration")
     if (!modules || !transports || !ts.isIdentifier(transports) || !transportsLocal || transports.text !== transportsLocal) throw new Error("unsupported application bootstrap declaration")
     const names = modules.elements.map(element => { if (!ts.isIdentifier(element) || !imports.has(element.text)) throw new Error("unsupported application module reference"); return imports.get(element.text)! })
     if (new Set(names).size !== names.length) throw new Error("duplicate application module")
@@ -351,21 +432,20 @@ function render(root: string, items: Item[], wiringOnly = false) {
       const moduleFile = path.join(dir, "module.ts"),
         servicesFile = path.join(dir, "services.ts")
       if (
-        fs.existsSync(servicesFile) &&
-        generated[path.relative(root, servicesFile)]
+        fs.existsSync(servicesFile) && fs.existsSync(moduleFile) && /["']\.\/services\.(?:js|ts)["']/.test(fs.readFileSync(moduleFile, "utf8"))
       ) {
-        generatedWrite(
+        writeModule(
           root,
           servicesFile,
           `import { Groot } from "@groot/typescript-runtime"\n${imports}\nexport const Services = Groot.services(\n${declarations}\n)\n`,
         )
-        generatedWrite(
+        writeModule(
           root,
           moduleFile,
           `import { Groot } from "@groot/typescript-runtime"\nimport { Services } from "./services.js"\nexport const Module = Groot.module({ name: "${feature}", services: Services })\n`,
         )
       } else
-        generatedWrite(
+        writeModule(
           root,
           moduleFile,
           `import { Groot } from "@groot/typescript-runtime"\n${imports}\nexport const Module = Groot.module({ name: "${feature}", services: Groot.services(\n${declarations}\n  ) })\n`,
@@ -375,7 +455,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
     const groups = new Map<string, Item[]>()
     for (const item of items)
       if (item.uses && item.controller) {
-        const transport = item.http ? "http" : "mcp",
+        const transport = item.transport ?? (item.http ? "http" : "mcp"),
           id = `${item.feature}/${transport}/${item.controller}`
         const list = groups.get(id) ?? []
         list.push(item)
@@ -432,10 +512,25 @@ function render(root: string, items: Item[], wiringOnly = false) {
       })
     })
     .join("\n")
+  const handlerSchemas = items.map(item => {
+    if (!item.uses) return undefined
+    const transport = item.transport ?? (item.http ? "http" : "mcp")
+    const file = path.join(root, "src/modules", item.feature, "adapters/inbound", transport, `${item.name}.ts`)
+    if (!fs.existsSync(file)) throw new Error(`missing handler ${item.feature}/${item.name}`)
+    const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true)
+    const names = new Set<string>()
+    for (const stmt of source.statements) if (ts.isVariableStatement(stmt) && stmt.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) for (const declaration of stmt.declarationList.declarations) if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text)
+    if (names.has("Input") !== names.has("Output") || names.has("Metadata") && !names.has("Input")) throw new Error(`handler ${item.feature}/${item.name} must export paired Input and Output schemas`)
+    return names.has("Input") ? { transport, metadata: names.has("Metadata") } : undefined
+  })
+  const contractImports = items.flatMap((item, i) => {
+    const schema = handlerSchemas[i]; if (!schema) return []
+    return [`import { Input as Input${i}, Output as Output${i}${schema.metadata ? `, Metadata as Metadata${i}` : ""} } from "./modules/${item.feature}/adapters/inbound/${schema.transport}/${item.name}.js"`]
+  }).join("\n")
   const handlers = items
     .flatMap((x, i) => {
       if (!x.uses) return []
-      const transport = x.http ? "http" : "mcp"
+      const transport = x.transport ?? (x.http ? "http" : "mcp")
       if (!x.controller)
         return [
           `import { handle as Handler${i}, declaredErrors as Declared${i} } from "./modules/${x.feature}/adapters/inbound/${transport}/${x.name}.js"`,
@@ -463,7 +558,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
   const errorChecks = items
     .map((item, i) =>
       item.uses
-        ? `  Fault.declare(${errorFeatures.includes(item.feature) ? `Errors${pascal(item.feature)}` : "[]"}, Declared${i})`
+        ? `  Fault.declare(${errorFeatures.includes(item.feature) ? `Errors${pascal(item.feature)}` : "[]"}, ${handlerSchemas[i]?.metadata ? `(Metadata${i} as { declaredErrors?: readonly string[] }).declaredErrors ?? Declared${i}` : `Declared${i}`})`
         : "",
     )
     .filter(Boolean)
@@ -482,7 +577,9 @@ function render(root: string, items: Item[], wiringOnly = false) {
   let dependencyImports = "",
     dependencies = "",
     canPrune = false
-  if (items.length)
+  const hasRoots = items.some(item => item.http || item.mcp)
+  let pruningFailure = "Cannot safely determine reachable providers; verify TypeScript dependencies and declarations"
+  if (hasRoots)
     try {
       const project = ts.readConfigFile(
         path.join(root, "tsconfig.json"),
@@ -498,13 +595,20 @@ function render(root: string, items: Item[], wiringOnly = false) {
           ...config.options,
           noEmit: true,
         })
-        if (
-          !config.errors.length &&
-          !ts.getPreEmitDiagnostics(program).length
-        ) {
+        const compilerErrors = [...config.errors, ...ts.getPreEmitDiagnostics(program)]
+          .filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error)
+        if (compilerErrors.length) {
+          const diagnostic = compilerErrors[0]!
+          const location = diagnostic.file && diagnostic.start !== undefined
+            ? `${path.relative(root, diagnostic.file.fileName)}:${diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1}: `
+            : ""
+          throw new Error(`${location}TypeScript TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`)
+        }
+        {
           const projection = model(root),
             imports = new Map<string, string>()
-          if (projection.diagnostics.some(d => d.severity === "error")) throw new Error("unresolved provider requirements")
+          const diagnostics = projection.diagnostics.filter(d => d.severity === "error")
+          if (diagnostics.length) throw new Error(diagnostics.map(d => d.message).join("\n"))
           function alias(portId: string): string {
             const existing = imports.get(portId)
             if (existing) return existing
@@ -544,19 +648,22 @@ function render(root: string, items: Item[], wiringOnly = false) {
             if (!requirements.length) continue
             const ports = provider.portIds as string[]
             if (!ports.length) throw new Error("provider has no ports")
+            const candidate = projection.families.flatMap(f => f.candidates as { name: string; providerId: string }[]).find(c => c.providerId === provider.id)
             rules.push(
-              `{ provider: ${alias(ports[0]!)}, requires: [${requirements.map((r) => alias(String(r.portId))).join(", ")}] }`,
+              `{ provider: ${alias(ports[0]!)}, ${candidate ? `candidate: ${JSON.stringify(candidate.name)}, ` : ""}requires: [${requirements.map((r) => alias(String(r.portId))).join(", ")}] }`,
             )
           }
           dependencies = rules.join(", ")
           canPrune = true
         }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof Error) pruningFailure = error.message
       canPrune = false
       dependencyImports = ""
       dependencies = ""
     }
+  if (hasRoots && !canPrune && (checkingWire || validatingWire)) throw new Error(pruningFailure)
   const rootPorts = items
     .flatMap((x, i) => {
       const tags = (x.uses ?? [pascal(x.name)])
@@ -571,7 +678,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
     ? `Groot.reachable(${nativeBootstrap ? "Application.modules" : `[${layers}]`}, [${rootPorts}], [${dependencies}])`
     : `Groot.layer(...${nativeBootstrap ? "Application.modules" : `[${layers}]`})`
 
-  const pruneCheck = items.length && !canPrune ? `  yield* Effect.fail(new Error("Cannot safely determine reachable providers; install dependencies and run groot wire"))` : ""
+  const pruneCheck = hasRoots && !canPrune ? `  yield* Effect.fail(new Error("Cannot safely determine reachable providers; install dependencies and run groot wire"))` : ""
   const pinned = `pinned`
   const pinnedContext = configs.reduce((context, feature, i) => `Context.add(${context}, ${pascal(feature)}Settings, Config.scope(${pinned}, ModuleSchema${i}${scoped ? `, "${feature}"` : ""}))`, `Context.add(context, Settings, ${pinned})`)
   const entries = items
@@ -579,12 +686,23 @@ function render(root: string, items: Item[], wiringOnly = false) {
       const effect = x.uses
         ? `Effect.gen(function* () { ${x.uses.map((_, j) => `const service${j} = yield* Port${i}_${j};`).join(" ")} return yield* Handler${i}(${x.uses.map((_, j) => `service${j}`).join(", ")}, value) })`
         : `Effect.flatMap(Port${i}_0, service => service.execute(value))`
-      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${x.uses ? `faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: Declared${i}, ` : ""}execute: (value: string) => Effect.flatMap(store.service.pin, pinned => Effect.provide(${effect}, ${pinnedContext})) }`
+      const dependencyIds = x.uses ? [...new Set(x.uses.map(symbol => {
+        const direct = items.find(item => item.feature === x.feature && !item.uses && pascal(item.name) === symbol)
+        const binding = portBindings.find(b => b.feature === x.feature && b.port === symbol)
+        const target = direct ?? items.find(item => item.feature === x.feature && !item.uses && `${pascal(item.name)}Service` === binding?.implementation)
+        if (!target) throw new Error(`cannot resolve operation dependency ${symbol}`)
+        return `operation:${x.feature}/${target.name}`
+      }))] : []
+      const schema = handlerSchemas[i]
+      const contract = schema ? `contract: { input: Input${i}, output: Output${i}${schema.metadata ? `, ...Metadata${i}` : ""} }, ` : ""
+      const declared = schema?.metadata ? `(Metadata${i} as { declaredErrors?: readonly string[] }).declaredErrors ?? Declared${i}` : `Declared${i}`
+      const input = schema && x.uses ? `Parameters<typeof Handler${i}>[${x.uses.length}]` : "string"
+      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${contract}${x.uses ? `dependencies: ${JSON.stringify(dependencyIds)}, faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: ${declared}, ` : ""}execute: (value: ${input}) => Effect.flatMap(store.service.pin, pinned => Effect.provide(${effect}, ${pinnedContext})) }`
     })
     .join(",\n")
   const compositionFile = path.join(root, nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts")
   if (nativeBootstrap && !fs.existsSync(path.join(root, "src/index.ts")) && !checkingWire) write(path.join(root, "src/index.ts"), `import "./bootstrap/composition.generated.js"\n`)
-  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n${pruneCheck}\n  ${items.length ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`
+  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { access: Application.access }" : ""})\n`
   const adjusted = nativeBootstrap ? entrySource.replaceAll('"./modules/', '"../modules/').replaceAll('"./settings.js"', '"../settings.js"').replace('const options = yield* Effect.sync(() => startupOptions())', 'const rawOptions = yield* Effect.sync(() => startupOptions())\n  const options = { ...rawOptions, http: rawOptions.http && Application.transports.http, mcp: rawOptions.mcp && Application.transports.mcp }') : entrySource
   generatedWrite(root, compositionFile, nativeBootstrap ? `import { Application } from "./application.js"\n${adjusted}` : adjusted)
 }
@@ -642,8 +760,7 @@ function special(): boolean {
       throw new Error("invalid transport ports or controller")
     const itemsPath = path.join(root, ".groot.json"),
       items = JSON.parse(fs.readFileSync(itemsPath, "utf8")) as Item[]
-    if (items.some((x) => x.feature === feature && x.name === name))
-      throw new Error("operation already exists")
+    if (items.some(x => x.feature === feature && x.name === name && (x.transport === kind || !x.transport && x[kind as "http" | "mcp"]))) throw new Error("operation already exists")
     const portNames = requested.map(symbol => {
       const bindingsFile = path.join(root, ".groot-port-bindings.json")
       const bindings = fs.existsSync(bindingsFile) ? JSON.parse(fs.readFileSync(bindingsFile, "utf8")) as {feature:string;port:string;portFile:string}[] : []
@@ -703,30 +820,29 @@ function special(): boolean {
         (symbol, i) => `service${i}: Context.Service.Shape<typeof ${symbol}>`,
       )
       .join(", ")
-    const steps = requested
-      .map((_, i) => `  current = yield* service${i}.execute(current)`)
-      .join("\n")
+    const steps = requested.map((_, i) => `  results.push(yield* service${i}.execute(input.value))`).join("\n")
     write(
       target,
-      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\n${imports}\nexport const declaredErrors: readonly string[] = []\nexport function handle(${params}, value: string): Effect.Effect<string, unknown> {\n return Effect.gen(function* () {\n  let current = value\n${steps}\n  return current\n })\n}\n`,
+      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\nimport * as Schema from "effect/Schema"\n${imports}\nexport const Input = Schema.Struct({ value: Schema.String })\nexport const Output = Schema.Struct({ results: Schema.Array(Schema.String) })\nexport const declaredErrors: readonly string[] = []\nexport function handle(${params}, input: typeof Input.Type): Effect.Effect<typeof Output.Type, unknown> {\n return Effect.gen(function* () {\n  const results: string[] = []\n${steps}\n  return { results }\n })\n}\n`,
     )
     const fakeServices = requested
       .map(() => `{ execute: value => Effect.succeed(value) }`)
       .join(", ")
     write(
       testFile,
-      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n assert.equal(await Effect.runPromise(handle(${fakeServices}, "example")), "example")\n})\n`,
+      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n assert.deepEqual(await Effect.runPromise(handle(${fakeServices}, { value: "example" })), { results: [${requested.map(() => '"example"').join(", ")}] })\n})\n`,
     )
     items.push({
       feature,
       name,
       http: kind === "http",
       mcp: kind === "mcp",
+      transport: kind as "http" | "mcp",
       uses: requested,
       ...(controller ? { controller } : {}),
     })
     items.sort((a, b) => byOperation(a, b))
-    addNativeRegistration(root, items.find(item => item.feature === feature && item.name === name)!, kind as "http" | "mcp")
+    addNativeRegistration(root, items.find(item => item.feature === feature && item.name === name && item.transport === kind)!, kind as "http" | "mcp")
     render(root, items)
     writeTracked(root, itemsPath, JSON.stringify(items, null, 2) + "\n")
   } else if (kind === "module") {
@@ -1202,8 +1318,9 @@ function main() {
       string
     >
     for (const [file, hash] of Object.entries(generated)) {
+      if (editableModule(file)) continue
       if (
-        action === "wire" &&
+        (action === "wire" || action === "check-wire") &&
         file !== "src/index.ts" && file !== "src/bootstrap/composition.generated.ts" &&
         file !== "src/settings.ts" && !file.startsWith(".groot")
       )
@@ -1280,15 +1397,32 @@ function main() {
       const rel = path.relative(root, target)
       if (
         (rel === "src/index.ts" || rel === "src/bootstrap/composition.generated.ts" ||
-          rel === "src/settings.ts" ||
-          (action === "generate" && rel.endsWith("/module.ts"))) &&
+          rel === "src/settings.ts") &&
         fs.existsSync(target) &&
         !generated[rel]
       )
         throw new Error(`untracked generated target: ${rel}`)
     }
     checkingWire = action === "check-wire"
-    render(root, items, action !== "generate")
+    if (action === "wire") {
+      const artifacts = ["src/index.ts", "src/bootstrap/composition.generated.ts", "src/settings.ts"]
+      const originals = new Map(artifacts.map(rel => {
+        const target = path.join(root, rel)
+        return [target, fs.existsSync(target) ? fs.readFileSync(target) : undefined] as const
+      }))
+      try {
+        // Prepare against the current settings and generated host before validating.
+        render(root, items, true)
+        validatingWire = true
+        render(root, items, true)
+      } catch (error) {
+        for (const [target, original] of originals) {
+          if (original === undefined) fs.rmSync(target, { force: true })
+          else fs.writeFileSync(target, original)
+        }
+        throw error
+      }
+    } else render(root, items, action !== "generate")
     if (checkingWire) return
     writeTracked(root, metadata, JSON.stringify(items, null, 2) + "\n")
     write(manifest, JSON.stringify(generated, null, 2) + "\n")

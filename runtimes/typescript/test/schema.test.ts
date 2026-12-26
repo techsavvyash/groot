@@ -1,0 +1,15 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Effect, Schema } from "effect"
+import { materializeSchema } from "../src/schema.ts"
+
+test("materializes nested typed schema constraints without executing application code", async () => {
+  const schema = materializeSchema({ kind: "record", fields: [
+    { name: "name", optional: false, node: { kind: "string", checks: { minLength: 2 } } },
+    { name: "items", optional: false, node: { kind: "array", element: { kind: "ref", name: "Count" } } },
+    { name: "note", optional: true, node: { kind: "nullable", node: { kind: "string" } } },
+  ] }, { Count: { kind: "integer", checks: { min: 1, max: 9 } } })
+  assert.deepEqual(await Effect.runPromise(Schema.decodeUnknownEffect(schema)({ name: "ok", items: [1, 2] })), { name: "ok", items: [1, 2] })
+  await assert.rejects(Effect.runPromise(Schema.decodeUnknownEffect(schema)({ name: "x", items: [0] })))
+  assert.throws(() => materializeSchema({ kind: "ref", name: "missing" }), /unknown schema reference/)
+})

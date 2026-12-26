@@ -25,17 +25,19 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
       ]
     }))
   `], {
-    env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", NO_COLOR: "1" },
-    stdio: ["ignore", "pipe", "pipe"]
+    env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", GROOT_LIVE_FD: "3", GROOT_ENV: "development", NO_COLOR: "1" },
+    stdio: ["ignore", "pipe", "pipe", "pipe"]
   })
   const exit = once(child, "exit")
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
     await exit
   })
+  let live = ""
+  child.stdio[3]!.on("data", chunk => { live += chunk })
   let output = ""
-  child.stdout.on("data", (chunk) => { output += chunk })
-  child.stderr.on("data", (chunk) => { output += chunk })
+  child.stdout!.on("data", (chunk) => { output += chunk })
+  child.stderr!.on("data", (chunk) => { output += chunk })
   let address: string | undefined
   for (let retry = 0; retry < 80; retry++) {
     address = /Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]
@@ -98,6 +100,10 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   const call = async (value: string) =>
     (await rpc("tools/call", { name: "book_shop_quote", arguments: { value } })).json()
   assert.deepEqual((await call("mcp")).result.structuredContent, { result: "mcp:2" })
+  const malformedTool = await rpc("tools/call", { name: "book_shop_quote", arguments: { value: 123 } })
+  const malformedBody = await malformedTool.json()
+  assert.ok(malformedBody.error || malformedBody.result?.isError, JSON.stringify(malformedBody))
+
   const invalidTool = await call("invalid")
   assert.equal(invalidTool.result.isError, true)
   assert.match(JSON.stringify(invalidTool), /book.invalid/)
@@ -114,4 +120,34 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   assert.deepEqual(await exit, [0, null], output)
   assert.equal(output.match(/released/g)?.length, 1)
   assert.doesNotMatch(output, /private business data/)
+  const observations = live.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(observations.filter(event => event.code === "groot.invalid_request" && event.outcome === "rejected").length, 2, output + live)
+  assert.equal(observations.filter(event => event.code === "book.invalid" && event.outcome === "rejected").length, 2)
+  assert.ok(!live.includes("private business data"))
+})
+
+test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeout: 15000 }, async (t) => {
+  const hostModule = new URL("../src/host.ts", import.meta.url).href
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `
+    import { Effect, Schema } from "effect"; import { run } from ${JSON.stringify(hostModule)};
+    run([{feature:"shipping",name:"estimate",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),output:Schema.Struct({total:Schema.Number}),method:"POST",path:"/custom-estimate",toolName:"estimate_custom",summary:"Estimate shipping"},execute: input => Effect.succeed({total: input.units * 2})}])
+  `], { env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] })
+  const exit = once(child, "exit")
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit })
+  let output = ""; child.stdout.on("data", chunk => { output += chunk }); child.stderr.on("data", chunk => { output += chunk })
+  let address: string | undefined
+  for (let i = 0; i < 80; i++) { address = /Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]; if (address) break; await setTimeout(50) }
+  assert.ok(address, output)
+  const response = await fetch(address + "/custom-estimate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ units: 3 }) })
+  assert.deepEqual(await response.json(), { total: 6 })
+  const openapi = await (await fetch(address + "/openapi.json")).json() as {paths: Record<string, unknown>}
+  assert.ok(openapi.paths["/custom-estimate"])
+  const init = await fetch(address + "/mcp", { method: "POST", headers: {"content-type": "application/json", accept: "application/json, text/event-stream"}, body: JSON.stringify({jsonrpc:"2.0", id:1, method:"initialize", params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}}) })
+  const session = init.headers.get("mcp-session-id"); assert.ok(session)
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": session, "mcp-protocol-version": "2025-11-25" }
+  await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})})
+  const tools = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list",params:{}})})).json() as {result:{tools:{name:string}[]}}
+  assert.equal(tools.result.tools[0]?.name, "estimate_custom")
+  const result = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"estimate_custom",arguments:{units:4}}})})).json() as {result:{structuredContent:unknown}}
+  assert.deepEqual(result.result.structuredContent, {total:8})
 })

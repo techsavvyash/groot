@@ -21,7 +21,7 @@ export function nativeTypes(root: string, program: ts.Program, ports: Row[], mod
     const declaration = symbol?.getDeclarations()?.[0]
     const sourceFile = declaration?.getSourceFile().fileName
     const local = sourceFile?.startsWith(root + path.sep) && !sourceFile.includes(path.sep + "node_modules" + path.sep)
-    const context = local ? `${path.relative(root, sourceFile!).split(path.sep).join("/")}/${declaration!.pos}` : ""
+    const context = local ? `${path.relative(root, sourceFile!).split(path.sep).join("/")}/${declarationIdentity(declaration!)}` : ""
     const hash = createHash("sha256").update(rawName + "\x00" + context).digest("hex").slice(0, 10)
     const id = `type:${moduleId.slice(7)}/domain/${idPart(rawName.slice(0, 35))}-${hash}`
     registered.set(type, id)
@@ -84,6 +84,7 @@ export function nativeTypes(root: string, program: ts.Program, ports: Row[], mod
   }
   type Declaration = {source:ts.SourceFile,node:ts.Node,moduleId:string}
   const declarations: Declaration[] = []
+  const portSymbols = new Map<ts.Symbol, Row>()
   for (const source of program.getSourceFiles()) {
     const relative = path.relative(root, source.fileName).split(path.sep).join("/")
     const match = /^src\/modules\/([^/]+)\/ports\/(inbound|outbound)\//.exec(relative)
@@ -105,6 +106,8 @@ export function nativeTypes(root: string, program: ts.Program, ports: Row[], mod
         for (const heritage of node.heritageClauses ?? []) search(heritage)
         if (!contract) continue
         const port = addPort(moduleId, match[2]!, node.name.text, source, node)
+        const identity = checker.getSymbolAtLocation(node.name)
+        if (identity) portSymbols.set(identity, port)
         const shape = checker.getTypeFromTypeNode(contract)
         port.methods = checker.getPropertiesOfType(shape).flatMap((method)=>{
           const declaration = method.valueDeclaration ?? method.getDeclarations()?.[0]
@@ -142,9 +145,14 @@ export function nativeTypes(root: string, program: ts.Program, ports: Row[], mod
           nativeModuleNamespaces.has(checker.getSymbolAtLocation(node.expression.expression)!) &&
           node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0]))
           declarations.push({source,node:node.arguments[0],moduleId:"module:"+module[1]})
-        ts.forEachChild(node,visit)
       }
-      visit(source)
+      // A dormant example or nested function cannot change the public boundary.
+      for (const statement of source.statements) {
+        if (!ts.isVariableStatement(statement) ||
+            !statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue
+        for (const declaration of statement.declarationList.declarations)
+          if (declaration.initializer && ts.isCallExpression(declaration.initializer)) visit(declaration.initializer)
+      }
     }
   }
   for (const {node,moduleId} of declarations) {
@@ -167,9 +175,12 @@ export function nativeTypes(root: string, program: ts.Program, ports: Row[], mod
           }
         }
         if (item.name.text==="exports" && (ts.isStringLiteral(element)||ts.isIdentifier(element))) {
-          const name=element.text
+          let symbol = ts.isIdentifier(element) ? checker.getSymbolAtLocation(element) : undefined
+          if (symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0) symbol = checker.getAliasedSymbol(symbol)
+          const identity = symbol && portSymbols.get(symbol)
           const matched=ports.filter(port=>port.moduleId===moduleId &&
-            (port.id===name || String(port.id).split("/").at(-1)===name))
+            (ts.isIdentifier(element) ? port === identity :
+              port.id===element.text || String(port.id).split("/").at(-1)===element.text))
           if (matched.length===1) {matched[0]!.visibility="exported";exports.add(String(matched[0]!.id))}
         }
       }
@@ -190,4 +201,13 @@ export function standardWireTypes(moduleId:string, types:Row[]) {
     }
   }
   return {inputTypeId:input,outputTypeId:output}
+}
+
+function declarationIdentity(declaration: ts.Node): string {
+  const names: string[] = []
+  for (let node: ts.Node | undefined = declaration; node && !ts.isSourceFile(node); node = node.parent) {
+    const name=(node as ts.NamedDeclaration).name
+    if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) names.unshift(name.text)
+  }
+  return names.join("/")
 }

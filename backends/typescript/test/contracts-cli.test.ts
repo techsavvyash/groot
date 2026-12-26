@@ -34,6 +34,29 @@ test("exports generated contracts without executing project code and rejects sta
       result.tools.tools.map((tool) => tool.name),
       ["shipping_quote"],
     )
+    for (const transport of ["http", "mcp"] as const) {
+      const directory = path.join(root, "src/modules/shipping/adapters/inbound", transport)
+      fs.mkdirSync(directory, { recursive: true })
+      const metadata = transport === "http" ? '{path:"/custom/quotes",summary:"Custom quote"}' : '{toolName:"custom_quote",summary:"Custom quote"}'
+      fs.writeFileSync(path.join(directory,"quote.ts"), `
+        import { Schema } from "effect"
+        const Code = Schema.String.pipe(Schema.check(Schema.isMinLength(3)))
+        export const Input = Schema.Struct({ code: Code, items: Schema.optionalKey(Schema.Array(Schema.Number)) })
+        export const Output = Schema.Struct({ accepted: Schema.Boolean })
+        export const Metadata = ${metadata} as const
+        export const handle = () => { throw new Error("project handler executed") }
+      `)
+    }
+    assert.equal(run(root,"wire").status,0)
+    const custom=await contracts(root)
+    assert.equal(custom.openapi.paths["/v1/shipping/quote"],undefined)
+    const operation=custom.openapi.paths["/custom/quotes"] as {
+      post:{requestBody:{content:{"application/json":{schema:unknown}}}}
+    }
+    assert.match(JSON.stringify(operation.post.requestBody.content["application/json"].schema),/minLength/)
+    assert.deepEqual(custom.tools.tools.map(tool=>tool.name),["custom_quote"])
+    assert.match(JSON.stringify(custom.tools.tools[0]?.inputSchema),/minLength/)
+    assert.match(JSON.stringify(custom.tools.tools[0]?.outputSchema),/accepted/)
     fs.appendFileSync(path.join(root, "src/bootstrap/composition.generated.ts"), "// stale\n")
     await assert.rejects(contracts(root), /stale/)
   } finally {

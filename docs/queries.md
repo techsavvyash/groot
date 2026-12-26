@@ -32,7 +32,7 @@ Start `groot dev`, call the quote endpoint, and run the following in another ter
 groot inspect service shipping/quote --live --json
 ```
 
-The Go development host reports completions to the CLI through a private pipe on Unix. The CLI groups HTTP calls and MCP tool calls by their operation ID. The report covers 60 seconds and includes successful, rejected and failed calls, error counts, success rate, requests per minute and approximate p50, p95 and p99 durations in seconds. Bounded histograms support these estimates. A full pipe can drop samples, so use this as a local debugging aid.
+Go and Effect development hosts report completions to the CLI through a private pipe on Unix. The CLI groups HTTP calls and MCP tool calls by their operation ID. The report covers 60 seconds and includes successful, rejected and failed calls, error counts, success rate, requests per minute and approximate p50, p95 and p99 durations in seconds. Bounded histograms support these estimates. A full pipe can drop samples, so use this as a local debugging aid.
 
 The CLI accepts IDs from the active model and filters error codes. It writes a private [versioned summary](https://groot-docs.vercel.app/spec/observations/v1/live.schema.json) in `.groot/live.json`. A missing, stale or malformed summary fails the query. Request values, exception text and runtime counts stay out of static IR and compatibility comparisons.
 

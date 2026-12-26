@@ -152,6 +152,11 @@ func checkTypeScript(asJSON bool) error {
 		}
 	}
 
+	if len(diagnostics) == 0 {
+		if _, err := inspectTypeScriptModel("."); err != nil {
+			diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT401", Message: "Native transport schema cannot be projected", Remediation: err.Error()})
+		}
+	}
 	if asJSON {
 		if err := json.NewEncoder(os.Stdout).Encode(diagnostics); err != nil {
 			return err

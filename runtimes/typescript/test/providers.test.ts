@@ -103,3 +103,70 @@ function typeChecks() {
   // @ts-expect-error the implementation does not expose refund
   Groot.provide(Effect.succeed({ create: () => 1 })).as(PaymentRefunder)
 }
+
+test("transport roots share one selected candidate and exclude other branches", async () => {
+  const counts = { primary: 0, released: 0, unavailable: 0 }
+  const unavailable = Effect.suspend(() => {
+    counts.unavailable++
+    return Effect.fail("offline")
+  })
+  const memory = Effect.acquireRelease(
+    Effect.sync(() => { counts.primary++; return { create: () => 1, refund: () => 0 } }),
+    () => Effect.sync(() => { counts.released++ }),
+  )
+  for (const selected of ["memory", "postgres"] as const) {
+    const module = Groot.module({
+      name: "payments",
+      services: Groot.services(
+        Groot.provide(unavailable).as(Store),
+        Groot.family("repo").as(PaymentCreator, PaymentRefunder).providers(
+          Groot.provide(memory).named("memory"),
+          Groot.provide(PaymentService).named("postgres"),
+        ).select(selected),
+      ),
+    })
+    const graph = Groot.reachable([module], [PaymentCreator, PaymentRefunder], [
+      { provider: PaymentCreator, candidate: "postgres", requires: [Store] },
+    ])
+    const read = Effect.gen(function* () {
+      assert.equal(yield* PaymentCreator, yield* PaymentRefunder)
+    })
+    if (selected === "memory") {
+      await Effect.runPromise(Effect.provide(read, graph))
+      assert.deepEqual(counts, { primary: 1, released: 1, unavailable: 0 })
+    } else {
+      await assert.rejects(Effect.runPromise(Effect.provide(read, graph)), /offline/)
+      assert.equal(counts.unavailable, 1)
+    }
+  }
+})
+
+test("a failed selected branch releases its acquired dependency", async () => {
+  const events: string[] = []
+  const storage = Effect.acquireRelease(
+    Effect.sync(() => { events.push("open"); return { count: 0 } }),
+    () => Effect.sync(() => { events.push("close") }),
+  )
+  const failing = Effect.flatMap(Store, () => Effect.sync(() => { events.push("postgres") }).pipe(
+    Effect.andThen(Effect.fail("branch failed")),
+  ))
+  const unused = Effect.sync(() => {
+    events.push("memory")
+    return { create: () => 0, refund: () => 0 }
+  })
+  const module = Groot.module({
+    name: "payments",
+    services: Groot.services(
+      Groot.family("repo").as(PaymentCreator, PaymentRefunder).providers(
+        Groot.provide(unused).named("memory"),
+        Groot.provide(failing).named("postgres"),
+      ).select("postgres"),
+      Groot.provide(storage).as(Store),
+    ),
+  })
+  const graph = Groot.reachable([module], [PaymentCreator, PaymentRefunder], [
+    { provider: PaymentCreator, candidate: "postgres", requires: [Store] },
+  ])
+  await assert.rejects(Effect.runPromise(Effect.scoped(Layer.build(graph))), /branch failed/)
+  assert.deepEqual(events, ["open", "postgres", "close"])
+})

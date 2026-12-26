@@ -169,11 +169,23 @@ export function check(root: string): Diagnostic[] {
     }
     const exports = new Set<string>(),
       imports = new Set<string>()
+    const runtimes = new Set<ts.Symbol>()
+    for (const stmt of source.statements) {
+      if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier) ||
+          stmt.moduleSpecifier.text !== "@groot/typescript-runtime") continue
+      const bindings = stmt.importClause?.namedBindings
+      if (bindings && ts.isNamedImports(bindings))
+        for (const element of bindings.elements) {
+          const identity = checker.getSymbolAtLocation(element.name)
+          if ((element.propertyName ?? element.name).text === "Groot" && identity) runtimes.add(identity)
+        }
+    }
     function visitModule(node: ts.Node): void {
       if (
         ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === "module" &&
+        runtimes.has(checker.getSymbolAtLocation(node.expression.expression)!) &&
         node.arguments[0] &&
         ts.isObjectLiteralExpression(node.arguments[0])
       ) {
@@ -185,20 +197,30 @@ export function check(root: string): Diagnostic[] {
           ) {
             if (prop.name.text === "exports")
               for (const entry of prop.initializer.elements) {
-                if (ts.isIdentifier(entry)) exports.add(entry.text)
-                else if (ts.isStringLiteral(entry)) exports.add(entry.text)
+                if (ts.isIdentifier(entry)) {
+                  let symbol = checker.getSymbolAtLocation(entry)
+                  if (symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0)
+                    symbol = checker.getAliasedSymbol(symbol)
+                  const file = symbol?.valueDeclaration?.getSourceFile().fileName
+                  if (symbol && file && feature(file) === owner && layer(file) === "ports/inbound")
+                    exports.add(symbol.getName())
+                } else if (ts.isStringLiteral(entry)) exports.add(entry.text)
               }
             if (prop.name.text === "imports")
               for (const entry of prop.initializer.elements) {
                 if (ts.isIdentifier(entry) && importedModules.has(entry.text))
                   imports.add(importedModules.get(entry.text)!)
-                else if (ts.isStringLiteral(entry)) imports.add(entry.text)
+                else if (ts.isStringLiteral(entry)) imports.add(entry.text.replace(/^module:/, ""))
               }
           }
       }
-      ts.forEachChild(node, visitModule)
     }
-    visitModule(source)
+    for (const statement of source.statements) {
+      if (!ts.isVariableStatement(statement) ||
+          !statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue
+      for (const declaration of statement.declarationList.declarations)
+        if (declaration.initializer) visitModule(declaration.initializer)
+    }
     moduleExports.set(owner, exports)
     moduleImports.set(owner, imports)
     moduleSources.set(owner, source)

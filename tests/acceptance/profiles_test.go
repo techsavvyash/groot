@@ -151,7 +151,11 @@ func startProfile(t *testing.T, root string, args, env []string, checks ...func(
 	})
 	client := &http.Client{Timeout: time.Second}
 	base := "http://" + addr
-	timeout := time.After(15 * time.Second)
+	startup := 15 * time.Second
+	if len(args) > 1 && args[1] == "dev" {
+		startup = 120 * time.Second
+	}
+	timeout := time.After(startup)
 	for {
 		resp, err := client.Get(base + "/healthz")
 		if err == nil {

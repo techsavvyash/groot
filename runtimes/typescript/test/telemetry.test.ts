@@ -1,0 +1,63 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { once } from "node:events"
+import { Effect, Metric } from "effect"
+import { duration, observe } from "../src/telemetry.ts"
+
+test("records one bounded observation for success and failure", async () => {
+  const registry = new Map()
+  const fault = { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const }
+  const program = Effect.gen(function* () {
+    yield* observe("operation:payments/create", "http", Effect.succeed("ok"), () => fault)
+    yield* Effect.ignore(observe("operation:payments/create", "http", Effect.fail("private-value"), () => fault))
+    const ok = yield* Metric.value(Metric.withAttributes(duration, { "operation.id": "operation:payments/create", transport: "http", outcome: "success" }))
+    const failed = yield* Metric.value(Metric.withAttributes(duration, { "operation.id": "operation:payments/create", transport: "http", outcome: "failed", "error.code": "groot.internal", "error.type": "groot.internal" }))
+    return { ok, failed }
+  })
+  const result = await Effect.runPromise(Effect.provideService(program, Metric.MetricRegistry, registry))
+  assert.equal(result.ok.count, 1)
+  assert.equal(result.failed.count, 1)
+  assert.ok(!JSON.stringify([...registry]).includes("private-value"))
+})
+
+test("optional live descriptor receives only bounded operation fields", async () => {
+  const { spawn } = await import("node:child_process")
+  const source = new URL("../src/telemetry.ts", import.meta.url).href
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { Effect } from "effect"; import { observe } from ${JSON.stringify(source)}; await Effect.runPromise(observe("operation:payments/create", "mcp", Effect.succeed("private-request"), () => ({code:"groot.internal",message:"Internal error",status:500,outcome:"failed"})))`], { env: { ...process.env, GROOT_LIVE_FD: "3", GROOT_ENV: "development" }, stdio: ["ignore", "pipe", "pipe", "pipe"] })
+  let output = ""
+  child.stdio[3]!.on("data", chunk => { output += chunk })
+  const [status] = await once(child, "exit")
+  assert.equal(status, 0)
+  const event = JSON.parse(output)
+  assert.equal(event.operation, "operation:payments/create")
+  assert.equal(event.transport, "mcp")
+  assert.equal(event.outcome, "success")
+  assert.equal(typeof event.durationSeconds, "number")
+  assert.ok(!output.includes("private-request"))
+})
+
+test("native Effect telemetry exports bounded spans and metrics to in-memory OpenTelemetry exporters", async () => {
+  const NodeSdk = await import("@effect/opentelemetry/NodeSdk")
+  const { InMemorySpanExporter, SimpleSpanProcessor } = await import("@opentelemetry/sdk-trace")
+  const { InMemoryMetricExporter, PeriodicExportingMetricReader, AggregationTemporality } = await import("@opentelemetry/sdk-metrics")
+  const spans = new InMemorySpanExporter()
+  const metrics = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
+  const reader = new PeriodicExportingMetricReader({ exporter: metrics, exportIntervalMillis: 60000 })
+  const layer = NodeSdk.layer(() => ({ resource: { serviceName: "test" }, spanProcessor: new SimpleSpanProcessor({ exporter: spans }), metricReader: reader }))
+  const fault = { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const }
+  const program = Effect.gen(function* () {
+    yield* observe("operation:payments/create", "http", Effect.succeed("ok"), () => fault)
+    yield* Effect.ignore(observe("operation:payments/create", "mcp", Effect.fail("groot.internal"), () => fault))
+    yield* Effect.promise(() => reader.forceFlush())
+    return { spans: spans.getFinishedSpans(), metrics: metrics.getMetrics() }
+  })
+  const data = await Effect.runPromise(Effect.provide(program, layer))
+  assert.equal(data.spans.filter(span => span.name === "groot.operation").length, 2)
+  const failed = data.spans.find(span => span.attributes.transport === "mcp")!
+  assert.equal(failed.attributes["error.type"], "groot.internal")
+  assert.equal(failed.status.code, 2)
+  assert.ok(failed.events.length <= 1)
+
+  assert.ok(JSON.stringify(data.metrics).includes("groot.operation.duration"))
+  assert.ok(!JSON.stringify(data.spans.map(span => ({ attributes: span.attributes, events: span.events }))).includes("private-request"))
+})

@@ -5,6 +5,7 @@ import ts from "typescript"
 import { parseDocument } from "yaml"
 import { inspect } from "./inspect.ts"
 import { nativeTypes, standardWireTypes } from "./model-types.ts"
+import { projectTransportSchemas } from "./schema-projection.ts"
 
 /** Project only source evidence into IR 2 sections. Unsupported analyses stay explicit. */
 export function model(root: string) {
@@ -380,8 +381,14 @@ export function model(root: string) {
             )
             .map((p) => String(p.id))
             .sort()
+
+          const operationId = `operation:${feature.text}/${name.text}`
+          const existing = operations.find(item => item.id === operationId)
+          if (existing) {
+            existing.portIds = [...new Set([...(existing.portIds as string[]), ...portIds])].sort()
+          } else {
           operations.push({
-            id: `operation:${feature.text}/${name.text}`,
+            id: operationId,
             moduleId: `module:${feature.text}`,
             kind: "operation",
             portIds,
@@ -393,6 +400,7 @@ export function model(root: string) {
             },
             evidence: "generated",
           })
+          }
           const sourceLocation = {
             file: entryRelative,
             line:
@@ -569,6 +577,7 @@ export function model(root: string) {
     scan(source)
   }
   const diagnostics: Record<string, unknown>[] = []
+  if (familyIncomplete) diagnostics.push({ rule: "groot.family.unsupported", severity: "error", message: "Cannot statically resolve provider family" })
   const configFile = path.join(root, "tsconfig.json")
   if (fs.existsSync(configFile)) {
     const read = ts.readConfigFile(configFile, ts.sys.readFile)
@@ -582,6 +591,11 @@ export function model(root: string) {
     })
     nativeTypes(root,program,ports,modules,types)
     const checker = program.getTypeChecker()
+    for (const module of modules) {
+      for (const dependency of module.imports) if (!modules.some(other => other.id === dependency))
+        diagnostics.push({ rule: "groot.module.unresolved", severity: "error", message: `Imported module ${dependency} is undeclared`, entityId: module.id })
+    }
+
     for (const provider of providers) {
       const constructor = String(provider.constructor),
         source = provider.source as { file: string; line: number }
@@ -613,11 +627,19 @@ export function model(root: string) {
       for (const dependency of dependencies) {
         if (dependency.flags & ts.TypeFlags.Never) continue
         const symbol = dependency.aliasSymbol ?? dependency.symbol
-        const name = symbol?.getName()
-        if (!name || name === "Scope") continue
-        const matches = ports.filter(
-          (p) => String(p.id).split("/").at(-1) === name,
-        )
+        const name = symbol?.getName() ?? checker.typeToString(dependency)
+        const declarations = symbol?.declarations ?? []
+        if (declarations.some(declaration => {
+          const file = declaration.getSourceFile().fileName
+          return file === path.join(root, "src/settings.ts") || name === "Scope" && /\/effect\/.*\/Scope\./.test(file)
+        })) continue
+        const identities = declarations.flatMap(declaration => {
+          const relative = path.relative(root, declaration.getSourceFile().fileName).split(path.sep)
+          const [src, collection, feature, folder, direction] = relative
+          return src === "src" && collection === "modules" && folder === "ports" && (direction === "inbound" || direction === "outbound")
+            ? [`port:${feature}/${direction}/${name}`] : []
+        })
+        const matches = ports.filter(port => identities.includes(String(port.id)))
         if (matches.length !== 1) {
           diagnostics.push({
             rule: "groot.requirement.unresolved",
@@ -629,6 +651,16 @@ export function model(root: string) {
           continue
         }
         const portId = String(matches[0]!.id)
+        const owner = modules.find(module => module.id === provider.moduleId)
+        const targetModule = modules.find(module => module.id === matches[0]!.moduleId)
+        if (owner !== targetModule && (!owner?.imports.includes(targetModule?.id ?? "") || !targetModule?.exports.includes(portId))) {
+          diagnostics.push({
+            rule: "groot.requirement.visibility", severity: "error",
+            message: `Required port ${portId} must be exported by its module and imported by ${owner?.id}`,
+            entityId: provider.id, source,
+          })
+          continue
+        }
         const requirementId = `requirement:${String(provider.id).slice(9)}/provider/${portId.slice(5)}`
         requirements.push({
           id: requirementId,
@@ -665,6 +697,48 @@ export function model(root: string) {
       }
     }
   }
+  for (const requirement of requirements) {
+    if (bindings.some(binding => binding.requirementId === requirement.id)) continue
+    diagnostics.push({
+      rule: "groot.binding.unresolved", severity: "error",
+      message: `No unique provider for ${requirement.portId}`,
+      entityId: requirement.consumerId, source: requirement.source,
+      chain: [requirement.consumerId, requirement.portId],
+    })
+  }
+  const edges = new Map<string, string[]>()
+  const connect = (from: string, to: string) => {
+    const targets = edges.get(from) ?? []
+    if (!targets.includes(to)) targets.push(to)
+    edges.set(from, targets)
+  }
+  for (const module of modules) for (const target of module.imports) connect(module.id, target)
+  for (const binding of bindings) {
+    const requirement = requirements.find(item => item.id === binding.requirementId)
+    if (requirement && typeof binding.targetId === "string") connect(String(requirement.consumerId), binding.targetId)
+  }
+  for (const family of families)
+    for (const candidate of family.candidates as { providerId: string }[]) connect(String(family.id), candidate.providerId)
+  const active = new Set<string>(), visited = new Set<string>(), stack: string[] = []
+  function cycle(id: string) {
+    if (active.has(id)) {
+      const chain = stack.slice(stack.indexOf(id))
+      diagnostics.push({
+        rule: "groot.graph.cycle", severity: "error",
+        message: `Dependency cycle: ${[...chain, id].join(" -> ")}`,
+        entityId: id, chain,
+      })
+      return
+    }
+    if (visited.has(id)) return
+    active.add(id)
+    stack.push(id)
+    for (const next of edges.get(id) ?? []) cycle(next)
+    stack.pop()
+    active.delete(id)
+    visited.add(id)
+  }
+  for (const id of edges.keys()) cycle(id)
   const sortById = (a: Record<string, unknown>, b: Record<string, unknown>) =>
     String(a.id ?? a.requirementId) < String(b.id ?? b.requirementId)
       ? -1
@@ -674,6 +748,7 @@ export function model(root: string) {
   requirements.sort(sortById)
   bindings.sort(sortById)
   // Uninspected sections are never presented as complete, even when empty.
+  projectTransportSchemas(root,routes,tools,operations,errors,types)
   const incomplete = [
     "modules",
     "ports",

@@ -2,6 +2,7 @@ import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import { validateCandidate } from "./config.ts"
+import type { Policy } from "./access.ts"
 
 type Port = Context.Key<unknown, unknown>
 type Ports = readonly [Port, ...Port[]]
@@ -41,6 +42,7 @@ type Entry = { readonly layer: Layer.Layer<never, unknown, unknown>; readonly ra
 type Provider = Entry & {
   readonly acquire: Effect.Effect<unknown, unknown, unknown>
   readonly ports: Ports
+  readonly familyToken?: symbol
 }
 type Services = readonly Provider[]
 
@@ -157,7 +159,7 @@ export function family(name: string) {
                 }),
               )
               const entry = { layer, preflights: [preflight] }
-              return Object.freeze({ acquire, preflights: [preflight], ports: Object.freeze(ports), rawLayer: layer, layer: compose([entry] as const) })
+              return Object.freeze({ acquire, familyToken: token, preflights: [preflight], ports: Object.freeze(ports), rawLayer: layer, layer: compose([entry] as const) })
             },
           }
         },
@@ -179,22 +181,50 @@ type CompatibleCandidates<P extends Ports, C extends readonly Candidate[]> = {
 type SelectionError<S> = S extends Effect.Effect<unknown, infer E, unknown> ? E | Error : never
 type SelectionServices<S> = S extends Effect.Effect<unknown, unknown, infer R> ? R : never
 
+type Reachable<T extends readonly Entry[]> = Layer.Layer<
+  Layer.Success<T[number]["layer"]>,
+  Layer.Error<T[number]["layer"]> | Error,
+  Exclude<Layer.Services<T[number]["layer"]>, Layer.Success<T[number]["layer"]>>
+>
+
 /** Build only providers reachable from enabled transport ports and their declared dependencies. */
-export function reachable<const M extends readonly [Declaration & Entry, ...(Declaration & Entry)[]]>(modules: M, roots: readonly Port[], dependencies: readonly { readonly provider: Port; readonly requires: readonly Port[] }[]): Composed<M> {
+export function reachable<const M extends readonly [Declaration & Entry, ...(Declaration & Entry)[]]>(
+  modules: M, roots: readonly Port[],
+  dependencies: readonly { readonly provider: Port; readonly candidate?: string; readonly requires: readonly Port[] }[],
+): Reachable<M> {
   validate(modules)
-  const services = modules.flatMap(module => [...module.services])
   const owner = new Map<string, Provider>()
-  for (const service of services) for (const port of service.ports) owner.set(port.key, service)
-  const selected = new Set<Provider>()
-  const visit = (port: Port) => {
-    const service = owner.get(port.key)
-    if (!service) throw new Error(`No provider for reachable port ${port.key}`)
-    if (selected.has(service)) return
-    selected.add(service)
-    for (const rule of dependencies) if (service.ports.some(p => p.key === rule.provider.key)) for (const requirement of rule.requires) visit(requirement)
-  }
-  for (const port of roots) visit(port)
-  return compose(services.filter(service => selected.has(service))) as Composed<M>
+  for (const module of modules)
+    for (const service of module.services)
+      for (const port of service.ports) owner.set(port.key, service)
+
+  return Layer.unwrap(Effect.gen(function* () {
+    const ordered: Provider[] = []
+    const active = new Set<Provider>()
+    const visited = new Set<Provider>()
+    const choices = new Map<symbol, string>()
+    const visit = Effect.fnUntraced(function* (port: Port): Effect.fn.Return<void, unknown, unknown> {
+      const service = owner.get(port.key)
+      if (!service) return yield* Effect.fail(new Error(`No provider for reachable port ${port.key}`))
+      if (active.has(service)) return yield* Effect.fail(new Error(`Cyclic provider dependency at ${port.key}`))
+      if (visited.has(service)) return
+      active.add(service)
+      for (const preflight of service.preflights ?? []) {
+        const [token, value] = yield* preflight
+        choices.set(token, value)
+      }
+      const candidate = service.familyToken === undefined ? undefined : choices.get(service.familyToken)
+      for (const rule of dependencies) {
+        if (rule.candidate !== candidate || !service.ports.some(p => p.key === rule.provider.key)) continue
+        for (const required of rule.requires) yield* visit(required)
+      }
+      active.delete(service)
+      visited.add(service)
+      ordered.push(service)
+    })
+    for (const root of roots) yield* visit(root)
+    return Layer.provide(rawCompose(ordered), Layer.succeed(SelectedFamilies, choices))
+  })) as Reachable<M>
 }
 
 /** Explicit application and transport declarations for the native bootstrap. */
@@ -203,8 +233,8 @@ export function transports(...entries: readonly Transport[]) {
   if (new Set(entries.map(entry => entry.kind)).size !== entries.length) throw new Error("Duplicate transport declaration")
   return Object.freeze({ http: entries.some(entry => entry.kind === "http"), mcp: entries.some(entry => entry.kind === "mcp") })
 }
-export function application<const M extends readonly (Declaration & Entry)[]>(declaration: { readonly name: string; readonly modules: M; readonly transports: ReturnType<typeof transports> }) {
+export function application<const M extends readonly (Declaration & Entry)[]>(declaration: { readonly name: string; readonly modules: M; readonly transports: ReturnType<typeof transports>; readonly access?: Policy | undefined }) {
   if (!declaration.name.trim()) throw new Error("An application requires a name")
   validate(declaration.modules)
-  return Object.freeze({ ...declaration, modules: Object.freeze([...declaration.modules]) as unknown as M })
+  return Object.freeze({ ...declaration, access: declaration.access, modules: Object.freeze([...declaration.modules]) as unknown as M })
 }

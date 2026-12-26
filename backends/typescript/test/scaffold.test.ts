@@ -28,10 +28,9 @@ test("generates multiple services and protects existing edits", () => {
     const module = path.join(project, "src/modules/payments/module.ts")
     assert.match(fs.readFileSync(module, "utf8"), /RefundService/)
     fs.appendFileSync(module, "// user edit\n")
-    assert.notEqual(
-      run(project, "generate", "mcp", "payments/create").status,
-      0,
-    )
+    assert.equal(run(project, "generate", "mcp", "payments/create").status, 0)
+    assert.equal(run(project, "generate", "service", "payments/estimate").status, 0)
+    assert.match(fs.readFileSync(module, "utf8"), /EstimateService/)
     assert.match(fs.readFileSync(module, "utf8"), /user edit/)
     assert.equal(
       fs.readFileSync(path.join(project, ".npmrc"), "utf8"),
@@ -82,14 +81,14 @@ export const Module = Groot.module({ name: "payments", services: Groot.services(
     assert.equal(run(project, "generate", "module", "shipping-profiles").status, 0)
     assert.equal(run(project, "generate", "config", "shipping-profiles").status, 0)
     fs.writeFileSync(path.join(project, "src/modules/shipping-profiles/config.ts"), `import { Config } from "@groot/typescript-runtime"; export const Settings = Config.group("shipping_profiles", { limit: Config.integer("limit", { default: 5 }) });`)
-    assert.equal(run(project, "wire").status, 0)
-    assert.match(fs.readFileSync(moduleFile, "utf8"), /retained edit/)
     let result = spawnSync("npm", ["install", "--ignore-scripts"], {
       cwd: project,
       encoding: "utf8",
     })
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(run(project, "wire").status, 0)
+    const wired = run(project, "wire")
+    assert.equal(wired.status, 0, wired.stderr)
+    assert.match(fs.readFileSync(moduleFile, "utf8"), /retained edit/)
     result = spawnSync("npm", ["run", "build"], {
       cwd: project,
       encoding: "utf8",
@@ -223,7 +222,54 @@ test("bootstrap ignores dead declarations and refuses unverifiable reachability"
     fs.appendFileSync(app, `\nconst unused = Groot.application({ name: "unused", modules: [], transports: Transports })\n`)
     assert.equal(run(project, "wire").status, 0)
     const composition = fs.readFileSync(path.join(project, "src/bootstrap/composition.generated.ts"), "utf8")
-    assert.match(composition, /http: false &&/)
-    assert.match(composition, /Cannot safely determine reachable providers/)
+    assert.match(composition, /return \{ operations: \[\]/)
+    assert.doesNotMatch(composition, /Layer.build/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("wire resolves the actual imported port and keeps the last valid graph on failure", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-port-identity-"))
+  const run = (cwd: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+    return result
+  }
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(project, "node_modules"), "dir")
+    for (const [kind, target] of [
+      ["service", "pricing/quote"], ["service", "insurance/quote"],
+      ["service", "shipping/estimate"], ["http", "shipping/estimate"], ["mcp", "shipping/estimate"],
+    ]) {
+      const result = run(project, "generate", kind!, target!)
+      assert.equal(result.status, 0, result.stderr)
+    }
+    const pricing = path.join(project, "src/modules/pricing/module.ts")
+    const shipping = path.join(project, "src/modules/shipping/module.ts")
+    const shippingSource = fs.readFileSync(shipping, "utf8")
+    fs.writeFileSync(pricing, fs.readFileSync(pricing, "utf8").replace('name: "pricing",', 'name: "pricing", exports: [Quote],'))
+    fs.writeFileSync(shipping, shippingSource.replace('name: "shipping",', 'name: "shipping", imports: ["pricing"],'))
+    fs.writeFileSync(path.join(project, "src/modules/shipping/app/estimate.ts"), `
+import * as Effect from "effect/Effect"
+import { Quote as Pricing } from "../../pricing/ports/inbound/quote.js"
+export const EstimateService = Effect.map(Pricing, provider => ({ execute: provider.execute }))
+`)
+    for (const action of ["wire", "check-wire"]) {
+      const result = run(project, action)
+      assert.equal(result.status, 0, result.stderr)
+    }
+    const output = path.join(project, "src/bootstrap/composition.generated.ts")
+    const before = fs.readFileSync(output, "utf8")
+    assert.match(before, /Dependency\d+ } from "\.\.\/modules\/pricing\/ports\/inbound\/quote.js"/)
+    assert.doesNotMatch(before, /Dependency\d+ } from "\.\.\/modules\/insurance\//)
+    fs.writeFileSync(shipping, shippingSource)
+    for (const action of ["wire", "check-wire"]) {
+      const result = run(project, action)
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /must be exported by its module and imported/)
+      assert.equal(fs.readFileSync(output, "utf8"), before)
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
