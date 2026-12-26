@@ -9,8 +9,8 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -101,20 +101,25 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 		ports := intentPortIDs(feature, "outbound", optionPorts(step.Args, "--implements"))
 		family := optionValue(step.Args, "--family")
 		provider := findProvider(model, feature, wantSymbol, ports)
-		if len(ports) > 0 {
-			var actual []string
-			var err error
-			if runner.language == "go" {
-				actual, err = goAdapterPorts(dir, feature, name)
-			} else {
-				actual, err = typeScriptAdapterPorts(dir, feature, name)
-			}
+		var actual []string
+		if runner.language == "typescript" {
+			evidence, err := typeScriptAdapterIntent(dir, feature, name)
 			if err != nil {
 				return err
 			}
-			if !slices.Equal(actual, ports) {
-				return fmt.Errorf("native adapter implements %v, requested %v", actual, ports)
+			actual = evidence.Ports
+			if evidence.Postgres != (optionValue(step.Args, "--driver") == "postgres") {
+				return fmt.Errorf("native adapter driver differs from requested driver")
 			}
+		} else if len(ports) > 0 || family != "" {
+			var err error
+			actual, err = goAdapterPorts(dir, feature, name)
+			if err != nil {
+				return err
+			}
+		}
+		if len(ports) > 0 && !slices.Equal(actual, ports) {
+			return fmt.Errorf("native adapter implements %v, requested %v", actual, ports)
 		}
 		if runner.language == "go" {
 			sourcePath := filepath.Join(dir, "internal", feature, "adapters", "outbound", name, name+".go")
@@ -144,8 +149,12 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 			if !matched {
 				return fmt.Errorf("native family candidate %s is missing", name)
 			}
-			if len(ports) > 0 && !slices.Equal(ports, recordStrings(familyRow, "portIds")) {
+			familyPorts := recordStrings(familyRow, "portIds")
+			if len(ports) > 0 && !slices.Equal(ports, familyPorts) {
 				return fmt.Errorf("native family ports differ from requested ports")
+			}
+			if !slices.Equal(actual, familyPorts) {
+				return fmt.Errorf("native candidate implements %v, family requires %v", actual, familyPorts)
 			}
 			if slices.Contains(step.Args, "--default") {
 				key := modelquery.Text(familyRow, "selectorKey")
@@ -352,23 +361,26 @@ func goAdapterPorts(dir, feature, name string) ([]string, error) {
 	return slices.Compact(ports), nil
 }
 
-var tsAdapterShape = regexp.MustCompile(`Context\.Service\.Shape<typeof ([A-Za-z][A-Za-z0-9_]*)>`)
+type adapterIntent struct {
+	Ports    []string `json:"ports"`
+	Postgres bool     `json:"postgres"`
+}
 
-func typeScriptAdapterPorts(dir, feature, name string) ([]string, error) {
-	path := filepath.Join(dir, "src", "modules", feature, "adapters", "outbound", name+".ts")
-	data, err := os.ReadFile(path)
+func typeScriptAdapterIntent(dir, feature, name string) (adapterIntent, error) {
+	var adapter adapterIntent
+	root, err := typeScriptFramework("")
 	if err != nil {
-		return nil, err
+		return adapter, err
 	}
-	pattern := regexp.MustCompile(`(?m)^export const ` + regexp.QuoteMeta(symbol(name)) + `:\s*Effect\.Effect<([^\n=]+)`)
-	declaration := pattern.FindStringSubmatch(string(data))
-	if declaration == nil {
-		return nil, fmt.Errorf("outbound adapter lacks a native port type annotation")
+	output, err := exec.Command("node", typeScriptScript(root, "adapter-intent"), dir, feature, name).Output()
+	if err != nil {
+		if native, ok := err.(*exec.ExitError); ok {
+			return adapter, fmt.Errorf("inspect TypeScript adapter: %s", strings.TrimSpace(string(native.Stderr)))
+		}
+		return adapter, err
 	}
-	var ports []string
-	for _, capture := range tsAdapterShape.FindAllStringSubmatch(declaration[1], -1) {
-		ports = append(ports, "port:"+feature+"/outbound/"+capture[1])
+	if err := json.Unmarshal(output, &adapter); err != nil {
+		return adapter, fmt.Errorf("invalid TypeScript adapter evidence: %w", err)
 	}
-	slices.Sort(ports)
-	return slices.Compact(ports), nil
+	return adapter, nil
 }

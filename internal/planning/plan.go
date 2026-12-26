@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -92,7 +93,18 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 			return plan, err
 		}
 	}
-	if manifest.Language == "typescript" {
+	storageDependency := manifest.Language == "typescript" && slices.ContainsFunc(steps, func(step Step) bool {
+		return step.Kind == "adapter" && slices.Contains(step.Args, "--driver")
+	})
+	if storageDependency {
+		// npm can replace package directories in place. A dependency-changing
+		// generator needs its own installation so a plan cannot mutate the app.
+		cmd := exec.Command("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund")
+		cmd.Dir = stageDir
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return plan, fmt.Errorf("install staged TypeScript dependencies: %w\n%s", err, strings.TrimSpace(string(output)))
+		}
+	} else if manifest.Language == "typescript" {
 		dependencies := filepath.Join(absolute, "node_modules")
 		info, err := root.Lstat("node_modules")
 		if err != nil && !errors.Is(err, os.ErrNotExist) {

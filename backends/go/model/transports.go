@@ -150,7 +150,10 @@ func (r *reader) register(pkg *packages.Package, module, transport string, owner
 	source := r.source(pkg, call.Pos())
 	canonical, err := r.registrationIdentity(pkg, module, transport, registered)
 	if err != nil {
-		r.transportErrors = append(r.transportErrors, fmt.Errorf("%s: %w", pkg.Fset.Position(call.Pos()), err))
+		if source != nil {
+			err = fmt.Errorf("%s:%d:%d: %w", source["file"], source["line"], source["column"], err)
+		}
+		r.transportErrors = append(r.transportErrors, err)
 		return
 	}
 	ports := r.handlerPorts(pkg, owner, registered.callback)
@@ -255,11 +258,18 @@ func (r *reader) registrationIdentity(pkg *packages.Package, module, transport s
 			return "", fmt.Errorf("transport operation metadata must be a literal map")
 		}
 	}
-	if transport == "http" && strings.HasPrefix(registered.explicitID, "operation:") {
-		if canonical != "" && canonical != registered.explicitID {
-			return "", fmt.Errorf("explicit HTTP operation identity conflicts with transport metadata")
+	if transport == "http" {
+		if strings.HasPrefix(registered.explicitID, "operation:") {
+			if canonical != "" && canonical != registered.explicitID {
+				return "", fmt.Errorf("explicit HTTP operation identity conflicts with transport metadata")
+			}
+			canonical = registered.explicitID
+		} else if canonical == "" {
+			id := r.field(pkg, registered.metadata, "OperationID")
+			if id != nil && literal(pkg, id) == nil {
+				return "", fmt.Errorf("dynamic HTTP operation ID requires a canonical transport operation identity")
+			}
 		}
-		canonical = registered.explicitID
 	}
 	if canonical != "" && (len(canonical) > 160 || !canonicalOperationID.MatchString(canonical) || !strings.HasPrefix(canonical, "operation:"+module+"/")) {
 		return "", fmt.Errorf("transport operation identity must be canonical and owned by the registering module")

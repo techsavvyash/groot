@@ -31,5 +31,8 @@ test("policy authenticates HTTP and filters MCP discovery without leaking errors
   await request("/mcp", "reader", {jsonrpc:"2.0",method:"notifications/initialized"}, headers)
   const list = await (await request("/mcp", "reader", {jsonrpc:"2.0",id:2,method:"tools/list",params:{}}, headers)).json() as {result:{tools:{name:string}[]}}
   assert.deepEqual(list.result.tools.map(tool => tool.name), ["shipping_quote"])
+  const denied = await (await request("/mcp", "reader", {jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"shipping_compare",arguments:{value:"x"}}}, headers)).json() as {result?:{isError?:boolean};error?:unknown}
+  assert.equal(denied.result?.isError, true, JSON.stringify(denied))
+
   assert.doesNotMatch(output, /private-auth-diagnostic/)
 })

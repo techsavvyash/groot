@@ -18,6 +18,31 @@ import (
 )
 
 // These are test-only identities. No test service listens outside loopback.
+const exampleTypeScriptAccess = `import { Effect } from "effect"
+import { Access } from "@groot/typescript-runtime"
+
+export const policy: Access.Policy = {
+  authenticate: credentials => {
+    switch (credentials.bearer) {
+      case "reader":
+      case "editor":
+        return Effect.succeed({ subject: credentials.bearer, workspace: "verified" })
+      case "outage":
+        return Effect.fail(new Error("private-auth-diagnostic"))
+      default:
+        return Effect.fail(new Access.Unauthenticated())
+    }
+  },
+  authorize: (principal, operation) => Effect.succeed(
+    principal.workspace === "verified" && (
+      operation === "operation:shipping/quote" ||
+      operation === "operation:shipping/compare" ||
+      operation === "operation:shipping/tax" && principal.subject === "editor"
+    )
+  )
+}
+`
+
 const exampleGoAccess = `package bootstrap
 
 import (
@@ -80,7 +105,7 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 		}
 	}
 	env = append(env, "GOWORK=off")
-	for _, lang := range []string{"go"} {
+	for _, lang := range []string{"go", "typescript"} {
 		t.Run(lang, func(t *testing.T) {
 			work := t.TempDir()
 			run := func(args ...string) []byte {
@@ -102,17 +127,27 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			run("generate", "http", "shipping/compare", "--uses", "Quote,Tax")
 			run("generate", "mcp", "shipping/compare", "--uses", "Quote,Tax")
 			bootstrap := filepath.Join(work, "internal", "bootstrap")
-			file := filepath.Join(bootstrap, "application.go")
+			extension, policy := ".go", exampleGoAccess
+			find, replacement := "groot.Application{", "groot.Application{\n Access: &policy,"
+			if lang == "typescript" {
+				bootstrap = filepath.Join(work, "src", "bootstrap")
+				extension, policy = ".ts", exampleTypeScriptAccess
+				find, replacement = "Groot.application({", "Groot.application({ access: policy,"
+			}
+			file := filepath.Join(bootstrap, "application"+extension)
 			source, err := os.ReadFile(file)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(filepath.Join(bootstrap, "policy.go"), []byte(exampleGoAccess), 0644); err != nil {
+			if err = os.WriteFile(filepath.Join(bootstrap, "policy"+extension), []byte(policy), 0644); err != nil {
 				t.Fatal(err)
 			}
-			newSource := bytes.Replace(source, []byte("groot.Application{"), []byte("groot.Application{\n Access: &policy,"), 1)
+			newSource := bytes.Replace(source, []byte(find), []byte(replacement), 1)
 			if bytes.Equal(source, newSource) {
 				t.Fatal("cannot locate public application declaration")
+			}
+			if lang == "typescript" {
+				newSource = append([]byte("import { policy } from \"./policy.js\"\n"), newSource...)
 			}
 			if err = os.WriteFile(file, newSource, 0644); err != nil {
 				t.Fatal(err)
@@ -121,7 +156,11 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			run("check")
 			run("build")
 			app := filepath.Join(work, "dist", "app")
-			url := startProfile(t, app, []string{filepath.Join(app, "service")}, append(env, "GROOT_ENV=production"), func(log string) {
+			binary := []string{filepath.Join(app, "service")}
+			if lang == "typescript" {
+				binary = []string{"node", "index.js"}
+			}
+			url := startProfile(t, app, binary, append(env, "GROOT_ENV=production"), func(log string) {
 				if strings.Contains(log, "private-auth-diagnostic") {
 					t.Fatal("policy error in logs")
 				}

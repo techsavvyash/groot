@@ -174,7 +174,7 @@ func runtimeUpdateTarget(path, language string) bool {
 func validateRuntimeStage(dir, language string) error {
 	commands := [][]string{{"go", "mod", "tidy"}, {"go", "build", "./..."}}
 	if language == "typescript" {
-		commands = [][]string{{"npm", "install", "--package-lock-only", "--ignore-scripts", "--install-links", "--no-audit", "--no-fund"}, {"npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"}, {"node", "node_modules/typescript/bin/tsc", "--noEmit"}}
+		commands = [][]string{{"npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"}, {"npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"}, {"node", "node_modules/typescript/bin/tsc", "--noEmit"}}
 	}
 	for _, args := range commands {
 		command := exec.Command(args[0], args[1:]...)

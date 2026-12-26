@@ -1,9 +1,11 @@
 import * as fs from "node:fs"
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
 import { model } from "./model-cli.ts"
+import { memoryStore, postgresAdapter, storeMethods } from "./postgres-scaffold.ts"
 
 type Family = {
   feature: string
@@ -184,6 +186,10 @@ function nativeTransports(root: string): { file: string; source: ts.SourceFile; 
   for (const node of init.arguments) {
     if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression) || node.expression.name.text !== "transport") throw new Error("unsupported native transport declaration")
     const exported = runtimeImports.get(node.expression.expression.text)
+    if (exported === "Custom") {
+      if (node.arguments.length !== 2 || !ts.isStringLiteral(node.arguments[0]!) || !slug.test(node.arguments[0]!.text) || !ts.isIdentifier(node.arguments[1]!)) throw new Error("unsupported custom transport declaration")
+      continue
+    }
     if (exported !== "Http" && exported !== "Mcp") throw new Error("unsupported native transport provider")
     const transport = exported.toLowerCase() as "http" | "mcp"
     if (arrays.has(transport) || node.arguments.length !== 1 || !ts.isArrayLiteralExpression(node.arguments[0]!)) throw new Error("unsupported native transport declaration")
@@ -250,7 +256,7 @@ function applicationModules(root: string, requested: readonly string[], update: 
     let modules: ts.ArrayLiteralExpression | undefined, transports: ts.Expression | undefined
     const seenProperties = new Set<string>()
     for (const prop of initializer.arguments[0]!.properties) {
-      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports", "access"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
+      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports", "access", "limits", "readiness"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
       seenProperties.add(prop.name.text)
       if (prop.name.text === "modules" && ts.isArrayLiteralExpression(prop.initializer)) modules = prop.initializer
       if (prop.name.text === "transports") transports = prop.initializer
@@ -275,7 +281,7 @@ function applicationModules(root: string, requested: readonly string[], update: 
   }
   return state.names
 }
-function render(root: string, items: Item[], wiringOnly = false) {
+function render(root: string, items: Item[], wiringOnly = false, preparingWire = false) {
   const moduleDir = path.join(root, "src/modules")
   const familyManifest = path.join(root, ".groot-families.json")
   const families = fs.existsSync(familyManifest)
@@ -292,6 +298,12 @@ function render(root: string, items: Item[], wiringOnly = false) {
         .map((d) => d.name)
         .sort()
     : []
+  const adapterGroups = fs.existsSync(moduleDir) ? fs.readdirSync(moduleDir, { withFileTypes: true })
+    .filter(item => item.isDirectory()).flatMap(item => {
+      const folder = path.join(moduleDir, item.name, "families")
+      return fs.existsSync(folder) ? fs.readdirSync(folder).filter(file => file.endsWith("-postgres-config.ts"))
+        .map(file => ({ feature: item.name, file })) : []
+    }).sort((a, b) => a.feature.localeCompare(b.feature) || a.file.localeCompare(b.file)) : []
   const names = new Set<string>(); let scoped = false
   for (const feature of configs) {
     const file = path.join(moduleDir, feature, "config.ts")
@@ -332,9 +344,13 @@ function render(root: string, items: Item[], wiringOnly = false) {
         `import { Settings as FamilyGroup${i} } from "./modules/${family.feature}/families/${family.name}-config.js"`,
     )
     .join("\n")
+  const adapterConfigImports = adapterGroups.map(({ feature, file }, i) =>
+    `import { Settings as AdapterGroup${i} } from "./modules/${feature}/families/${file.slice(0, -3)}.js"`
+  ).join("\n")
   const groupNames = [
     ...configs.map((feature, i) => scoped ? `Config.namespace("${feature}", Group${i})` : `Group${i}`),
     ...families.map((family, i) => scoped ? `Config.namespace("${family.feature}", FamilyGroup${i})` : `FamilyGroup${i}`),
+    ...adapterGroups.map(({ feature }, i) => scoped ? `Config.namespace("${feature}", AdapterGroup${i})` : `AdapterGroup${i}`),
   ]
   const schema = groupNames.length
     ? `Config.combine(${groupNames.join(", ")})`
@@ -343,7 +359,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
   generatedWrite(
     root,
     path.join(root, "src/settings.ts"),
-    `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\n${familyConfigImports}\nexport const Schema = ${schema}\n${scopedExports}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
+    `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\n${familyConfigImports}\n${adapterConfigImports}\nexport const Schema = ${schema}\n${scopedExports}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
   )
 
   const adapterFile = path.join(root, ".groot-adapters.json")
@@ -579,7 +595,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
     canPrune = false
   const hasRoots = items.some(item => item.http || item.mcp)
   let pruningFailure = "Cannot safely determine reachable providers; verify TypeScript dependencies and declarations"
-  if (hasRoots)
+  if (hasRoots && !preparingWire)
     try {
       const project = ts.readConfigFile(
         path.join(root, "tsconfig.json"),
@@ -597,12 +613,22 @@ function render(root: string, items: Item[], wiringOnly = false) {
         })
         const compilerErrors = [...config.errors, ...ts.getPreEmitDiagnostics(program)]
           .filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error)
+          .filter(diagnostic => {
+            if (!validatingWire || !diagnostic.file) return true
+            // During repair this file still contains the temporary graph. The
+            // subsequent check-wire validates the regenerated program in full.
+            const composition = nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts"
+            return diagnostic.file.fileName !== path.join(root, composition)
+          })
         if (compilerErrors.length) {
           const diagnostic = compilerErrors[0]!
-          const location = diagnostic.file && diagnostic.start !== undefined
-            ? `${path.relative(root, diagnostic.file.fileName)}:${diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1}: `
+          const start = diagnostic.file && diagnostic.start !== undefined
+            ? diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start)
+            : undefined
+          const location = start && diagnostic.file
+            ? `${path.relative(root, diagnostic.file.fileName)}:${start.line + 1}:${start.character + 1}: `
             : ""
-          throw new Error(`${location}TypeScript TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`)
+          throw new Error(`${location}TypeScript TS${diagnostic.code}; run npm run typecheck for details`)
         }
         {
           const projection = model(root),
@@ -702,7 +728,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
     .join(",\n")
   const compositionFile = path.join(root, nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts")
   if (nativeBootstrap && !fs.existsSync(path.join(root, "src/index.ts")) && !checkingWire) write(path.join(root, "src/index.ts"), `import "./bootstrap/composition.generated.js"\n`)
-  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { access: Application.access }" : ""})\n`
+  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { access: Application.access, limits: Application.limits, readiness: Application.readiness, custom: Application.transports.custom }" : ""})\n`
   const adjusted = nativeBootstrap ? entrySource.replaceAll('"./modules/', '"../modules/').replaceAll('"./settings.js"', '"../settings.js"').replace('const options = yield* Effect.sync(() => startupOptions())', 'const rawOptions = yield* Effect.sync(() => startupOptions())\n  const options = { ...rawOptions, http: rawOptions.http && Application.transports.http, mcp: rawOptions.mcp && Application.transports.mcp }') : entrySource
   generatedWrite(root, compositionFile, nativeBootstrap ? `import { Application } from "./application.js"\n${adjusted}` : adjusted)
 }
@@ -803,6 +829,7 @@ function special(): boolean {
     for (const [file, hash] of Object.entries(generated)) {
       const full = path.join(root, file)
       safe(full)
+      if (editableModule(file)) continue
       if (
         !fs.existsSync(full) ||
         digest(fs.readFileSync(full, "utf8")) !== hash
@@ -1031,11 +1058,12 @@ function special(): boolean {
     let implemented: string[] = [],
       familyName: string | undefined,
       isDefault = false,
-      bind = false
+      bind = false, driver: "postgres" | undefined
     for (let i = 1; i < args.length; i++) {
       const flag = args[i]
       if (flag === "--default") isDefault = true
       else if (flag === "--bind") bind = true
+      else if (flag === "--driver" && !driver && args[i + 1] === "postgres") { driver = "postgres"; i++ }
       else if (flag === "--implements" && args[i + 1])
         implemented.push(...args[++i]!.split(","))
       else if (flag === "--family" && args[i + 1] && !familyName)
@@ -1099,6 +1127,7 @@ function special(): boolean {
     for (const [file, hash] of Object.entries(generated)) {
       const full = path.join(root, file)
       safe(full)
+      if (editableModule(file)) continue
       if (
         !fs.existsSync(full) ||
         digest(fs.readFileSync(full, "utf8")) !== hash
@@ -1108,6 +1137,47 @@ function special(): boolean {
     const items = JSON.parse(
       fs.readFileSync(path.join(root, ".groot.json"), "utf8"),
     ) as Item[]
+    const store = ports.every(port => fs.readFileSync(path.join(portsDir, port.file + ".ts"), "utf8").includes(storeMethods))
+    const postgres = driver === "postgres" ? postgresAdapter(feature, name, store) : undefined
+    const configTarget = path.join(modules, feature, "families", `adapter-${name}-postgres-config.ts`)
+    const migration = postgres?.migration && path.join(path.dirname(target), name, postgres.migration.name)
+    if (postgres) {
+      safe(configTarget)
+      if (fs.existsSync(configTarget)) throw new Error("PostgreSQL configuration already exists")
+      if (migration) {
+        safe(migration)
+        if (fs.existsSync(migration)) throw new Error("PostgreSQL migration already exists")
+      }
+      const pinnedLibrary = path.join(root, ".groot/runtime/typescript/storage")
+      const library = fs.existsSync(path.join(pinnedLibrary, "package.json")) ? pinnedLibrary : path.resolve(runtime, "../typescript-storage")
+      if (!fs.existsSync(path.join(library, "dist/index.js")) && library !== pinnedLibrary) {
+        const build = spawnSync("npm", ["run", "build"], { cwd: library, encoding: "utf8" })
+        if (build.error || build.status !== 0) throw new Error("Build the framework TypeScript storage package before generating a PostgreSQL adapter")
+      }
+      if (!fs.existsSync(path.join(library, "dist/index.js"))) throw new Error("The pinned toolkit is missing the built TypeScript storage package")
+      const dependencies = path.join(root, "node_modules")
+      if (fs.existsSync(dependencies) && fs.lstatSync(dependencies).isSymbolicLink())
+        throw new Error("PostgreSQL dependency installation requires a local node_modules directory")
+      const dependency = "@groot/typescript-storage"
+      const relative = path.relative(root, library).split(path.sep).join("/")
+      const dependencyPath = relative.startsWith("../") ? relative : "./" + relative
+      const packagePath = path.join(root, "package.json")
+      safe(packagePath)
+      const metadata = JSON.parse(fs.readFileSync(packagePath, "utf8")) as { dependencies?: Record<string, string> }
+      const declared = metadata.dependencies?.[dependency]
+      if (declared && (!declared.startsWith("file:") || path.resolve(root, declared.slice(5)) !== library))
+        throw new Error(`Existing ${dependency} dependency does not point to this project toolkit`)
+      if (!declared || !fs.existsSync(path.join(dependencies, dependency, "dist/index.js"))) {
+        // npm --save normalizes away the ./ prefix. On legacy starters whose
+        // .npmrc packs file dependencies, npm ci would then install a copy
+        // despite recording a link in the lock. Preserve the manifest spelling.
+        metadata.dependencies = { ...metadata.dependencies, [dependency]: "file:" + dependencyPath }
+        write(packagePath, JSON.stringify(metadata, null, 2) + "\n")
+        const linkMode = library === pinnedLibrary ? "--no-install-links" : "--install-links"
+        const install = spawnSync("npm", ["install", linkMode, "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: root, encoding: "utf8" })
+        if (install.error || install.status !== 0) throw new Error(`Install ${dependency} failed`)
+      }
+    }
     if (familyName) {
       if (!family) {
         family = {
@@ -1143,13 +1213,20 @@ function special(): boolean {
       adapters.push({ feature, name, port: ports[0]!.symbol, portFile: ports[0]!.file })
       writeTracked(root, manifest, JSON.stringify(adapters, null, 2) + "\n")
     }
-    const acquisition =
-      name === "memory"
-        ? "Effect.succeed({})"
-        : `Effect.fail(new Error("Configure the ${name} adapter before use"))`
+    const acquisition = postgres?.acquisition ?? (name === "memory"
+      ? store ? memoryStore : "Effect.succeed({})"
+      : `Effect.fail(new Error("Configure the ${name} adapter before use"))`)
+    const settingsReason = familyName
+      ? `, { required: true, when: { key: "${feature.replaceAll("-", "_")}.${familyName.replaceAll("-", "_")}.provider", equals: "${name}" } }`
+      : ""
+    if (postgres) {
+      writeTracked(root, configTarget, `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("${feature.replaceAll("-", "_")}", { ${pascal(feature)}${pascal(name)}DSN: Config.secret("${name.replaceAll("-", "_")}.dsn"${settingsReason}) })\n`)
+      if (migration && postgres.migration) write(migration, postgres.migration.sql)
+    }
+    const signature = postgres ? "" : `: Effect.Effect<${ports.map(p => `Context.Service.Shape<typeof ${p.symbol}>`).join(" & ")}, Error>`
     write(
       target,
-      `import * as Effect from "effect/Effect"\nimport type * as Context from "effect/Context"\n${ports.map(p => `import type { ${p.symbol} } from "../../ports/outbound/${p.file}.js"`).join("\n")}\nexport const ${pascal(name)}: Effect.Effect<${ports.map(p => `Context.Service.Shape<typeof ${p.symbol}>`).join(" & ")}, Error> = ${acquisition}\n`,
+      `import * as Effect from "effect/Effect"\n${postgres?.imports ?? ""}import type * as Context from "effect/Context"\n${ports.map(p => `import type { ${p.symbol} } from "../../ports/outbound/${p.file}.js"`).join("\n")}\nexport const ${pascal(name)}${signature} = ${acquisition}${postgres ? ` satisfies Effect.Effect<${ports.map(p => `Context.Service.Shape<typeof ${p.symbol}>`).join(" & ")}, unknown, unknown>` : ""}\n`,
     )
     render(root, items)
   } else if (kind === "config") {
@@ -1199,8 +1276,8 @@ function special(): boolean {
     }
     const serviceItems = JSON.parse(fs.readFileSync(path.join(root, ".groot.json"), "utf8")) as Item[]
     const boundService = binding && serviceItems.find(item => item.feature === feature && !item.uses && `${pascal(item.name)}Service` === binding!.implementation)
-    const shape = boundService ? `Context.Service.Shape<typeof ${pascal(boundService.name)}>` : "{}"
-    const typeImport = boundService ? `import type { ${pascal(boundService.name)} } from "./${boundService.name}.js"\n` : ""
+    const shape = boundService ? `Context.Service.Shape<typeof ${pascal(boundService.name)}>` : value === "outbound" ? storeMethods : "{}"
+    const typeImport = boundService ? `import type { ${pascal(boundService.name)} } from "./${boundService.name}.js"\n` : value === "outbound" ? 'import type * as Effect from "effect/Effect"\n' : ""
     write(target, `import * as Context from "effect/Context"\n${typeImport}export class ${symbol} extends Context.Service<${symbol}, ${shape}>()("${feature}/${symbol}") {}\n`)
     if (binding) {
       const bindingFile = path.join(root, ".groot-port-bindings.json")
@@ -1217,6 +1294,7 @@ function main() {
   const [action, kind, value, ...extra] = process.argv.slice(2)
   if (extra.length) throw new Error("unsupported generator options")
   if (action === "new") {
+    if (value && value !== "--pinned") throw new Error("unsupported new option")
     const name = kind
     if (!name || !slug.test(name))
       throw new Error("project name must be a lowercase slug")
@@ -1271,7 +1349,7 @@ function main() {
     write(path.join(root, "src/bootstrap/application.ts"), `import { Groot } from "@groot/typescript-runtime"\nimport { Transports } from "./transports.js"\nexport const Application = Groot.application({ name: "${name}", modules: [], transports: Transports })\n`)
     writeTracked(root, path.join(root, ".groot.json"), "[]\n")
     write(path.join(root, ".gitignore"), "node_modules/\ndist/\n.env\n")
-    write(path.join(root, ".npmrc"), "install-links=true\n")
+    write(path.join(root, ".npmrc"), value === "--pinned" ? "install-links=false\n" : "install-links=true\n")
     render(root, [])
     write(
       path.join(root, ".groot-generated.json"),
@@ -1412,7 +1490,7 @@ function main() {
       }))
       try {
         // Prepare against the current settings and generated host before validating.
-        render(root, items, true)
+        render(root, items, true, true)
         validatingWire = true
         render(root, items, true)
       } catch (error) {

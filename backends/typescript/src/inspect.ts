@@ -20,7 +20,7 @@ export interface Provider {
 }
 
 /** Inspect explicit declarations without importing or executing application code. */
-export function inspect(directory: string): Application {
+export function inspect(directory: string, options: { allowAmbiguousPorts?: boolean } = {}): Application {
   const root = path.resolve(directory)
   const files: string[] = []
   function walk(dir: string) {
@@ -229,7 +229,7 @@ export function inspect(directory: string): Application {
                 `${file}: port ${port.text} must be imported from inbound or outbound`,
               )
             const portId = `port:${name}/${direction}/${port.text}`
-            add(portId)
+            if (!options.allowAmbiguousPorts) add(portId)
             return portId
           })
           .sort()

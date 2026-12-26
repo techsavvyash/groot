@@ -28,12 +28,23 @@ export const viaReexport = reexported(Effect.succeed(42))
 const { runSync: destructured } = Effect
 export const viaDestructuring = destructured(Effect.succeed(42))
 export const detached = Promise.resolve(42)
+const executorName = "runSync"
+export const bracket = Effect[executorName](Effect.succeed(42))
+export const viaCall = Effect.runSync.call(undefined, Effect.succeed(42))
+import { ManagedRuntime } from "effect"
+import * as Layer from "effect/Layer"
+const runtime = ManagedRuntime.make(Layer.empty)
+export const launched = runtime.runSync(Effect.succeed(42))
 export const clock = globalThis.Date.now()
 export const fs = process.getBuiltinModule("node:fs")?.readFileSync("file")
+import { createRequire as makeRequire } from "node:module"
+export const unmanaged = makeRequire(import.meta.url)
+const enqueue = globalThis.queueMicrotask
+enqueue(() => {})
 const local = { now: () => 42, resolve: () => 42, runSync: () => 42 }
 export const looksSimilar = [local.now(), local.resolve(), local.runSync()]
 `)
     const diagnostics = check(root).map(x => x.chain.at(-1))
-    deepEqual(diagnostics, ["Effect.runSync", "Effect.runSync", "Effect.runSync", "Promise.resolve", "DateConstructor.now", "getBuiltinModule"])
+    deepEqual(diagnostics, ["Effect.runSync", "Effect.runSync", "Effect.runSync", "Promise.resolve", "Effect.runSync", "Effect.runSync", "ManagedRuntime.runSync", "DateConstructor.now", "getBuiltinModule", "createRequire", "queueMicrotask"])
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })

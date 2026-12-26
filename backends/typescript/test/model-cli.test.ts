@@ -39,6 +39,33 @@ test("uses the project TypeScript checker for Effect context requirements", () =
     const result = model(root)
     assert.ok(result.requirements.some(r => r.consumerId === "provider:payments/PaymentService" && r.portId === "port:payments/outbound/Store"))
     assert.ok(result.bindings.some(b => b.targetId === "provider:payments/StoreService"))
+
+    const moduleFile = path.join(dir, "module.ts")
+    const serviceFile = path.join(dir, "service.ts")
+    const original = fs.readFileSync(moduleFile, "utf8")
+    fs.writeFileSync(moduleFile, original.replace("Groot.provide(StoreService).as(Store),", ""))
+    const missing = model(root).diagnostics.find(issue => issue.rule === "groot.binding.unresolved")
+    assert.deepEqual(missing?.chain, ["provider:payments/PaymentService", "port:payments/outbound/Store"])
+    assert.equal((missing?.source as {file: string}).file, "src/modules/payments/service.ts")
+    assert.ok((missing?.source as {column: number}).column > 0)
+
+    fs.writeFileSync(moduleFile, original.replace("PaymentService, StoreService", "PaymentService, StoreService, AlternateStore").replace(
+      "Groot.provide(StoreService).as(Store),",
+      "Groot.provide(StoreService).as(Store),Groot.provide(AlternateStore).as(Store),",
+    ))
+    fs.appendFileSync(serviceFile, '; export const AlternateStore = Effect.succeed({value: "alternate"})')
+    const ambiguous = model(root).diagnostics.find(issue => issue.rule === "groot.binding.ambiguous")
+    assert.deepEqual(ambiguous?.chain, ["provider:payments/PaymentService", "port:payments/outbound/Store",
+      "provider:payments/AlternateStore", "provider:payments/StoreService"])
+
+    fs.writeFileSync(moduleFile, original)
+    const service = fs.readFileSync(serviceFile, "utf8").replace('Effect.succeed({value: "x"})',
+      'Effect.gen(function*(){ const creator = yield* Creator; return {value: creator.create()} })')
+    fs.writeFileSync(serviceFile, 'import { Creator } from "./ports/inbound/creator.js"; ' + service)
+    const cycle = model(root).diagnostics.find(issue => issue.rule === "groot.graph.cycle")
+    assert.deepEqual(cycle?.chain, ["provider:payments/PaymentService", "provider:payments/StoreService"])
+    assert.equal((cycle?.source as {file: string}).file, "src/modules/payments/service.ts")
+    assert.ok((cycle?.source as {column: number}).column > 0)
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 

@@ -6,9 +6,9 @@ title: "19 · PostgreSQL and recovery"
 
 First define the guarantee the service needs. A saved quote might need to survive a restart. A stock reservation might also need an atomic availability check, a receipt and an event. The two examples below have different contracts.
 
-## Start with a swappable store in Go
+## Start with a swappable store
 
-Run these commands in a new [Go service](quickstart.md). `--driver postgres` asks for the pgx implementation explicitly. A provider's name alone has no effect on its driver.
+Run these commands in a new [Go or Effect TypeScript service](quickstart.md). The flag `--driver postgres` selects pgx in Go and the Effect SQL PostgreSQL adapter in TypeScript. A provider's name alone has no effect on its driver.
 
 ```sh
 groot generate service payments/quote
@@ -18,12 +18,52 @@ groot generate adapter outbound payments/memory --family repository \
   --implements PaymentStore,RefundStore --default
 groot generate adapter outbound payments/postgres --family repository --driver postgres
 groot generate http payments/quote
-groot config sync
 ```
 
-Edit `internal/payments/app/quote.go` to receive the ports the service uses. For example, `NewQuote(writer outbound.PaymentStore, reader outbound.RefundStore)` can save through the first and load through the second. Pass a test double to the updated constructor in `quote_test.go`. Then run `groot wire`, `groot check`, `groot test` and `groot build`. The [executable walkthrough](https://github.com/techsavvyash/groot/blob/main/tests/storage/generated.py) includes the complete service and test. The shared memory instance makes a write through one port visible to the other. Both ports refer to the selected implementation in the running graph.
+The [executable walkthrough](https://github.com/techsavvyash/groot/blob/main/tests/storage/generated.py) includes the application logic and unit tests for both languages. Save through one port and read through the other to see how they share the selected instance. The example uses a single key so that you can also check the stored value across restarts.
 
-The generated ports provide `Load` and `Save` for a string key and value. The PostgreSQL adapter uses a primary key and an upsert. Custom methods need their own SQL and tests. Use `--implements PaymentStore --bind --driver postgres` for one direct binding without a provider family.
+### Go
+
+In `internal/payments/app/quote.go`, receive `writer outbound.PaymentStore` and `reader outbound.RefundStore` in `NewQuote`. Store both on `Quote`. In `Execute`, call `writer.Save(ctx, "invoice", value)` and check its error. Call `reader.Load(ctx, "invoice")` and handle the value, presence flag and error separately. Pass a test double for each port to the updated constructor in `quote_test.go`.
+
+### Effect TypeScript
+
+The starter pins the optional storage library alongside the runtime. The driver step adds `@groot/typescript-storage` to the project and updates the lock. Run `npm ci` to install the reviewed lock after applying a plan or checking out the project. A service using only memory has no PostgreSQL client dependency.
+
+In `src/modules/payments/app/quote.ts`, acquire both ports in the service effect.
+
+```ts
+import { Effect } from "effect"
+import { PaymentStore } from "../ports/outbound/payment-store.js"
+import { RefundStore } from "../ports/outbound/refund-store.js"
+
+export const QuoteService = Effect.gen(function* () {
+  const writer = yield* PaymentStore
+  const reader = yield* RefundStore
+  return {
+    execute: (value: string) => Effect.gen(function* () {
+      if (value !== "read") yield* writer.save("invoice", value)
+      const stored = yield* reader.load("invoice")
+      if (stored === undefined) return yield* Effect.fail(new Error("no invoice"))
+      return stored
+    })
+  }
+})
+```
+
+In `test/payments-quote.test.mjs`, provide both tags with `Effect.provideService` using one in-memory fake. The test owns the Effect runner. The application service only describes the operation.
+
+### Build and select the provider
+
+```sh
+groot wire
+groot config sync
+groot check
+groot test
+groot build
+```
+
+The generated ports store a string key and value. The PostgreSQL adapter uses a primary key and an upsert. Custom methods need their own SQL and tests. Use `--implements PaymentStore --bind --driver postgres` for one direct binding without a provider family.
 
 With the default memory selection, run the service without a database. To activate persistent storage, apply its migration and provide the following settings at startup through the deployment environment.
 
@@ -60,9 +100,9 @@ Review the SQL itself. The CLI flags changes outside its supported additive form
 
 ## When one write has several effects
 
-The [inventory fixture](https://github.com/techsavvyash/groot/tree/main/tests/storage) keeps application code independent of its transaction adapter. `storage.NewSQL` binds narrow ports to one SQL transaction. `storage.NewMemory` and `storage.BindMemory` provide a draft copy and matching ports in tests. The application authorizes, checks a version and commits the updated aggregate, retry receipt, audit entry and outbox event together. A duplicate key with a different intent fails.
+The [inventory fixture](https://github.com/techsavvyash/groot/tree/main/tests/storage) keeps application code independent of its transaction adapter. In Go, `storage.NewSQL` binds narrow ports to one SQL transaction. `storage.NewMemory` and `storage.BindMemory` provide a draft copy and matching ports in tests. In Effect, `transaction(client, bind)` acquires a native SQL transaction and supplies a guard for each port effect. The guard rejects use outside that transaction. The application authorizes, checks a version and commits the updated aggregate, retry receipt, audit entry and outbox event together. A duplicate key with a different intent fails.
 
-Use the [shared DDL](https://github.com/techsavvyash/groot/blob/main/runtimes/go/storage/postgres.sql) as a reviewed migration for the Go delivery helpers. It is also available from `storage.PostgresSchema()`. An application supplies the publisher, its retry policy and a worker to call `Relay.RunOnce`. Publish outside the claim transaction and acknowledge only after durable confirmation. Expiring leases can cause redelivery. Preserve the event ID. A consumer can use `storage.Consume` to commit its inbox record and local change together.
+Use the [shared DDL](https://github.com/techsavvyash/groot/blob/main/runtimes/go/storage/postgres.sql) as a reviewed migration for the delivery helpers in either language. It is also available from `storage.PostgresSchema()` in Go. An application supplies the publisher, its retry policy and a worker to call `Relay.RunOnce` or `relayOnce`. Publish outside the claim transaction and acknowledge only after durable confirmation. Expiring leases can cause redelivery. Preserve the event ID. A consumer can use `storage.Consume` or `consume` to commit its inbox record and local change together.
 
 | Operator evidence | Action |
 | --- | --- |
@@ -74,6 +114,6 @@ Use the [shared DDL](https://github.com/techsavvyash/groot/blob/main/runtimes/go
 
 This provides local atomicity. A remote provider must supply its own idempotency or reconciliation evidence. The service owns operator authentication and authorization.
 
-For projections, scope each read by workspace, caller visibility, query, filters and projection version. The Go `CursorCodec` signs an expiring position. Put only non-sensitive sort keys in a cursor because its contents remain visible. `ReadThrough` uses the same scope for caching. Choose a finite TTL and bypass the cache for sensitive or immediately consistent reads. The backing read remains available during a cache failure.
+For projections, scope each read by workspace, caller visibility, query, filters and projection version. The Go `CursorCodec` and Effect `cursorCodec` sign an expiring position. Put only non-sensitive sort keys in a cursor because its contents remain visible. `ReadThrough` and `readThrough` use the same scope for caching. Choose a finite TTL and bypass the cache for sensitive or immediately consistent reads. The backing read remains available during a cache failure.
 
 [Architecture guarantees](architecture.md) · [Provider selection](providers.md) · [Verification](implementation.md)

@@ -36,3 +36,6 @@ export function authorize(policy: Policy, principal: Principal, operations: read
     return { allowed: true, principal } as const
   })
 }
+
+export interface Limits { readonly bodyBytes?: number; readonly concurrent?: number; readonly requestTimeoutMs?: number; readonly readyTimeoutMs?: number; readonly drainTimeoutMs?: number }
+export type ReadyCheck = Effect.Effect<void, unknown>

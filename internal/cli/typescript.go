@@ -47,7 +47,11 @@ func newTypeScriptProject(name, framework string, pin bool) error {
 			break
 		}
 	}
-	if err := runNativeCommand(".", "node", typeScriptScript(root, "scaffold"), "new", name); err != nil {
+	args := []string{typeScriptScript(root, "scaffold"), "new", name}
+	if pin {
+		args = append(args, "--pinned")
+	}
+	if err := runNativeCommand(".", "node", args...); err != nil {
 		return err
 	}
 	if pin {
@@ -55,7 +59,7 @@ func newTypeScriptProject(name, framework string, pin bool) error {
 			return err
 		}
 	}
-	return runNativeCommand(name, "npm", "install", "--install-links", "--no-fund", "--no-audit")
+	return runNativeCommand(name, "npm", "install", "--ignore-scripts", "--no-fund", "--no-audit")
 }
 
 func generateTypeScript(kind, target string) error {
@@ -94,7 +98,7 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest) error 
 		if err != nil {
 			return err
 		}
-		if err := runNativeCommand(".", "node", typeScriptScript(root, "scaffold"), "wire"); err != nil || action == "wire" {
+		if err := managedTypeScriptWire(".", root, manifest.Config.Directory); err != nil || action == "wire" {
 			return err
 		}
 	}
@@ -128,33 +132,34 @@ type typeScriptDiagnostic struct {
 
 func checkTypeScript(asJSON bool) error {
 	diagnostics := []typeScriptDiagnostic{}
-	if _, err := inspectTypeScript(); err != nil {
-		diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT100", Remediation: err.Error()})
-	} else if err := checkTypeScriptWiring(); err != nil {
-		diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT201", Remediation: err.Error()})
-	} else {
-		root, err := typeScriptFramework("")
+	root, err := typeScriptFramework("")
+	if err != nil {
+		return err
+	}
+	data, err := backendprotocol.Call(root, "check", ".")
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &diagnostics); err != nil {
+		return fmt.Errorf("decode TypeScript diagnostics: %w", err)
+	}
+	if len(diagnostics) == 0 {
+		model, err := inspectTypeScriptModel(".")
 		if err != nil {
-			return err
+			diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT401", Message: "Native transport schema cannot be projected", Remediation: err.Error()})
+		} else {
+			diagnostics = append(diagnostics, typeScriptGraphDiagnostics(model)...)
 		}
-		data, err := backendprotocol.Call(root, "check", ".")
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(data, &diagnostics); err != nil {
-			return fmt.Errorf("decode TypeScript diagnostics: %w", err)
+	}
+	if len(diagnostics) == 0 {
+		if err := checkTypeScriptWiring(); err != nil {
+			diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT201", Remediation: err.Error()})
 		}
 	}
 	if len(diagnostics) == 0 {
 		data, err := exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput()
 		if err != nil {
-			diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT100", Message: "TypeScript source failed native typechecking", Remediation: typeScriptCommandError("typecheck TypeScript", string(data), err).Error()})
-		}
-	}
-
-	if len(diagnostics) == 0 {
-		if _, err := inspectTypeScriptModel("."); err != nil {
-			diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT401", Message: "Native transport schema cannot be projected", Remediation: err.Error()})
+			diagnostics = append(diagnostics, nativeTypeScriptDiagnostics(string(data))...)
 		}
 	}
 	if asJSON {
@@ -163,7 +168,11 @@ func checkTypeScript(asJSON bool) error {
 		}
 	} else {
 		for _, d := range diagnostics {
-			fmt.Fprintf(os.Stderr, "%s %s:%d:%d %s\n%s\n", d.Rule, d.File, d.Line, d.Column, d.Message, d.Remediation)
+			fmt.Fprintf(os.Stderr, "%s %s:%d:%d %s\n", d.Rule, d.File, d.Line, d.Column, d.Message)
+			if len(d.Chain) > 0 {
+				fmt.Fprintln(os.Stderr, strings.Join(d.Chain, " → "))
+			}
+			fmt.Fprintln(os.Stderr, d.Remediation)
 		}
 	}
 	if len(diagnostics) > 0 {

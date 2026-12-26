@@ -55,6 +55,9 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
     signal: AbortSignal.timeout(3000)
   })
   assert.deepEqual(await (await request("/healthz")).json(), { status: "ok" })
+  assert.equal((await request("/v1/book-shop/quote", { value: "x" }, { "x-forwarded-for": "127.0.0.1" })).status, 401)
+  assert.equal((await request("/v1/book-shop/quote", { value: "x" }, { origin: "https://outside.example" })).status, 401)
+
   const spec = await (await request("/openapi.json")).json()
   const exported = exportContracts([{ feature: "book-shop", name: "quote", http: true, mcp: true, execute: Effect.succeed }, { feature: "book-shop", name: "internal", http: false, mcp: false, execute: Effect.succeed }])
   assert.deepEqual(exported.openapi, spec)
@@ -150,4 +153,26 @@ test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeou
   assert.equal(tools.result.tools[0]?.name, "estimate_custom")
   const result = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"estimate_custom",arguments:{units:4}}})})).json() as {result:{structuredContent:unknown}}
   assert.deepEqual(result.result.structuredContent, {total:8})
+})
+
+test("readiness, admission limits and a scoped custom transport share one host", { timeout: 15000 }, async (t) => {
+  const hostModule = new URL("../src/host.ts", import.meta.url).href
+  const transportModule = new URL("../src/transports.ts", import.meta.url).href
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `
+    import { Effect, Layer } from "effect"; import { HttpRouter, HttpServerResponse } from "effect/http";
+    import { run } from ${JSON.stringify(hostModule)}; import { Custom } from ${JSON.stringify(transportModule)};
+    const extra = Layer.mergeAll(HttpRouter.add("GET", "/extra", HttpServerResponse.text("custom")), Layer.effectDiscard(Effect.acquireRelease(Effect.void, () => Effect.sync(() => console.log("custom-released")))));
+    run([{feature:"shipping",name:"slow",http:true,mcp:false,execute: () => Effect.andThen(Effect.sleep(300), Effect.succeed("done"))}], {custom:[Custom.transport("events", extra)], readiness:[Effect.fail("private-ready-diagnostic")], limits:{bodyBytes:100,requestTimeoutMs:30,drainTimeoutMs:1000}})
+  `], { env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] })
+  const exit = once(child, "exit")
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit })
+  let output = ""; child.stdout!.on("data", chunk => { output += chunk }); child.stderr!.on("data", chunk => { output += chunk })
+  let address: string | undefined
+  for (let i = 0; i < 80; i++) { address = /Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]; if (address) break; await setTimeout(50) }
+  assert.ok(address, output)
+  assert.equal(await (await fetch(address + "/extra")).text(), "custom")
+  const ready = await fetch(address + "/readyz"); assert.equal(ready.status, 503); assert.doesNotMatch(await ready.text(), /private-ready/)
+  const oversized = await fetch(address + "/v1/shipping/slow", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: "x".repeat(200) }) }); assert.equal(oversized.status, 413)
+  const slow = await fetch(address + "/v1/shipping/slow", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: "x" }) }); assert.equal(slow.status, 504)
+  child.kill("SIGTERM"); assert.deepEqual(await exit, [0, null]); assert.match(output, /custom-released/)
 })

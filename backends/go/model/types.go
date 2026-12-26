@@ -64,7 +64,9 @@ func (r *reader) describeType(module, space string, t types.Type) string {
 		if pkg := named.Obj().Pkg(); pkg != nil {
 			setSource(entity, r.source(r.packages[pkg.Path()], named.Obj().Pos()))
 		}
-		if named.TypeArgs().Len() > 0 {
+		// Wire payloads need the instantiated shape, with concrete type
+		// arguments already substituted by go/types.
+		if named.TypeArgs().Len() > 0 && space != "wire" {
 			var arguments []string
 			for index := 0; index < named.TypeArgs().Len(); index++ {
 				arguments = append(arguments, r.describeType(module, space, named.TypeArgs().At(index)))

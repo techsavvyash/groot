@@ -10,7 +10,7 @@ import { projectTransportSchemas } from "./schema-projection.ts"
 /** Project only source evidence into IR 2 sections. Unsupported analyses stay explicit. */
 export function model(root: string) {
   root = path.resolve(root)
-  const graph = inspect(root)
+  const graph = inspect(root, { allowAmbiguousPorts: true })
   const modules = graph.modules.map((m) => ({
     id: m.id,
     imports: [] as string[],
@@ -406,6 +406,7 @@ export function model(root: string) {
             line:
               source.getLineAndCharacterOfPosition(operation.getStart()).line +
               1,
+            column: source.getLineAndCharacterOfPosition(operation.getStart()).character + 1,
           }
           const isExposed = (field: string) => {
             const value = property(operation, field)
@@ -598,8 +599,8 @@ export function model(root: string) {
 
     for (const provider of providers) {
       const constructor = String(provider.constructor),
-        source = provider.source as { file: string; line: number }
-      const sourceFile = program.getSourceFile(path.join(root, source.file))
+        registration = provider.source as { file: string; line: number }
+      const sourceFile = program.getSourceFile(path.join(root, registration.file))
       if (!sourceFile) continue
       let identifier: ts.Identifier | undefined
       const find = (node: ts.Node): void => {
@@ -609,6 +610,17 @@ export function model(root: string) {
       }
       find(sourceFile)
       if (!identifier) continue
+      let symbol = checker.getSymbolAtLocation(identifier)
+      if (symbol && (symbol.flags & ts.SymbolFlags.Alias)) symbol = checker.getAliasedSymbol(symbol)
+      const declaration = symbol?.valueDeclaration ?? identifier
+      const nativeSource = declaration.getSourceFile()
+      const relative = path.relative(root, nativeSource.fileName)
+      const useNativeSource = !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
+      const location = useNativeSource ? declaration : identifier
+      const file = location.getSourceFile()
+      const position = file.getLineAndCharacterOfPosition(location.getStart(file))
+      const source = { file: path.relative(root, file.fileName).split(path.sep).join("/"),
+        line: position.line + 1, column: position.character + 1 }
       const effect = checker.getTypeAtLocation(identifier) as ts.TypeReference
       const args = effect.typeArguments
       if (
@@ -627,7 +639,7 @@ export function model(root: string) {
       for (const dependency of dependencies) {
         if (dependency.flags & ts.TypeFlags.Never) continue
         const symbol = dependency.aliasSymbol ?? dependency.symbol
-        const name = symbol?.getName() ?? checker.typeToString(dependency)
+        const name = symbol?.getName() ?? "unnamed Effect context requirement"
         const declarations = symbol?.declarations ?? []
         if (declarations.some(declaration => {
           const file = declaration.getSourceFile().fileName
@@ -647,6 +659,7 @@ export function model(root: string) {
             message: `Cannot resolve required port ${name}`,
             entityId: provider.id,
             source,
+            chain: [provider.id],
           })
           continue
         }
@@ -657,7 +670,7 @@ export function model(root: string) {
           diagnostics.push({
             rule: "groot.requirement.visibility", severity: "error",
             message: `Required port ${portId} must be exported by its module and imported by ${owner?.id}`,
-            entityId: provider.id, source,
+            entityId: provider.id, source, chain: [provider.id, portId],
           })
           continue
         }
@@ -669,41 +682,41 @@ export function model(root: string) {
           source,
           evidence: "native",
         })
-        const targets = [
-          ...providers
-            .filter(
-              (p) =>
-                p.kind !== "candidate" &&
-                Array.isArray(p.portIds) &&
-                p.portIds.includes(portId),
-            )
-            .map((p) => String(p.id)),
-          ...families
-            .filter(
-              (f) => Array.isArray(f.portIds) && f.portIds.includes(portId),
-            )
-            .map((f) => String(f.id)),
-        ]
-        if (targets.length === 1)
-          bindings.push({ requirementId, targetId: targets[0], source })
-        else
-          diagnostics.push({
-            rule: "groot.binding.unresolved",
-            severity: "error",
-            message: `Required port ${name} has ${targets.length} bindings`,
-            entityId: provider.id,
-            source,
-          })
       }
+    }
+  }
+  const targetsByPort = new Map<string, string[]>()
+  for (const entry of [...providers.filter(p => p.kind !== "candidate"), ...families]) {
+    for (const portId of entry.portIds as string[]) {
+      const candidates = targetsByPort.get(portId) ?? []
+      candidates.push(String(entry.id))
+      targetsByPort.set(portId, candidates)
     }
   }
   for (const requirement of requirements) {
     if (bindings.some(binding => binding.requirementId === requirement.id)) continue
+    const candidates = [...new Set(targetsByPort.get(String(requirement.portId)) ?? [])].sort()
+    if (candidates.length === 1) {
+      bindings.push({ requirementId: requirement.id, targetId: candidates[0], source: requirement.source })
+    } else {
+      const ambiguous = candidates.length > 1
+      diagnostics.push({
+        rule: ambiguous ? "groot.binding.ambiguous" : "groot.binding.unresolved", severity: "error",
+        message: ambiguous ? `Multiple providers bind ${requirement.portId}` : `Missing provider for ${requirement.portId}`,
+        entityId: requirement.consumerId, source: requirement.source,
+        chain: [requirement.consumerId, requirement.portId, ...candidates],
+      })
+    }
+  }
+  for (const [portId, targets] of targetsByPort) {
+    const candidates = [...new Set(targets)].sort()
+    if (candidates.length < 2 || requirements.some(requirement => requirement.portId === portId)) continue
+    const conflicting = [...providers, ...families].find(entry => entry.id === candidates[1])
     diagnostics.push({
-      rule: "groot.binding.unresolved", severity: "error",
-      message: `No unique provider for ${requirement.portId}`,
-      entityId: requirement.consumerId, source: requirement.source,
-      chain: [requirement.consumerId, requirement.portId],
+      rule: "groot.binding.ambiguous", severity: "error",
+      message: `Multiple providers bind ${portId}`,
+      entityId: portId, source: conflicting?.source,
+      chain: [portId, ...candidates],
     })
   }
   const edges = new Map<string, string[]>()
@@ -719,14 +732,35 @@ export function model(root: string) {
   }
   for (const family of families)
     for (const candidate of family.candidates as { providerId: string }[]) connect(String(family.id), candidate.providerId)
+  const paths = new Map<string, string[]>()
+  const queue = [...routes, ...tools].map(({ id }) => String(id)).sort()
+  for (const id of queue) paths.set(id, [id])
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i]!
+    for (const next of (edges.get(id) ?? []).slice().sort()) {
+      if (paths.has(next)) continue
+      paths.set(next, [...paths.get(id)!, next])
+      queue.push(next)
+    }
+  }
+  for (const diagnostic of diagnostics) {
+    const chain = diagnostic.chain as string[] | undefined
+    const prefix = chain?.length ? paths.get(chain[0]!) : undefined
+    if (prefix && chain) diagnostic.chain = [...new Set([...prefix, ...chain])]
+  }
+
   const active = new Set<string>(), visited = new Set<string>(), stack: string[] = []
   function cycle(id: string) {
     if (active.has(id)) {
       const chain = stack.slice(stack.indexOf(id))
+      const last = chain.at(-1)
+      const closing = requirements.find(requirement => requirement.consumerId === last &&
+        bindings.some(binding => binding.requirementId === requirement.id && binding.targetId === id))
+      const provider = providers.find(entry => entry.id === id)
       diagnostics.push({
-        rule: "groot.graph.cycle", severity: "error",
+        rule: id.startsWith("module:") ? "groot.module.cycle" : "groot.graph.cycle", severity: "error",
         message: `Dependency cycle: ${[...chain, id].join(" -> ")}`,
-        entityId: id, chain,
+        entityId: id, chain, source: closing?.source ?? provider?.source,
       })
       return
     }
@@ -738,7 +772,7 @@ export function model(root: string) {
     active.delete(id)
     visited.add(id)
   }
-  for (const id of edges.keys()) cycle(id)
+  for (const id of [...edges.keys()].sort()) cycle(id)
   const sortById = (a: Record<string, unknown>, b: Record<string, unknown>) =>
     String(a.id ?? a.requirementId) < String(b.id ?? b.requirementId)
       ? -1

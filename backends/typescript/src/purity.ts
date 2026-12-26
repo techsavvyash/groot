@@ -26,11 +26,14 @@ export function executionCapability(checker: ts.TypeChecker, expression: ts.Expr
       const name = symbol.getName()
       for (const declaration of symbol.getDeclarations() ?? []) {
         const source = declaration.getSourceFile().fileName.replaceAll("\\", "/")
-        if (source.includes("/effect/") && /\/Effect\.d\.[cm]?ts$/.test(source) && executors.test(name))
-          return { name: "Effect." + name, category: "effect" }
-        if (/\/@types\/node\/(?:process|globals|module)\.d\.ts$/.test(source) && ["getBuiltinModule", "require"].includes(name))
+        if (source.includes("/effect/") && /\/(Effect|ManagedRuntime|Runtime)\.d\.[cm]?ts$/.test(source) && executors.test(name))
+          return { name: source.includes("/ManagedRuntime.") ? "ManagedRuntime." + name : "Effect." + name, category: "effect" }
+        if (/\/@types\/node\/(?:process|globals|module)\.d\.ts$/.test(source) && ["getBuiltinModule", "require", "createRequire", "registerHooks"].includes(name))
           return { name, category: "ambient" }
-        if (/\/lib\.[^/]+\.d\.ts$/.test(source)) {
+        if ((/\/@types\/node\/timers\.d\.ts$/.test(source) || /\/typescript\/lib\/lib\.[^/]+\.d\.ts$/.test(source)) &&
+            /^(setTimeout|setInterval|setImmediate|queueMicrotask)$/.test(name))
+          return { name, category: "async" }
+        if (/\/typescript\/lib\/lib\.[^/]+\.d\.ts$/.test(source)) {
           const owner = ts.isInterfaceDeclaration(declaration.parent) ? declaration.parent.name.text : ""
           if ((owner === "DateConstructor" || owner === "Performance") && name === "now")
             return { name: owner + ".now", category: "ambient" }
@@ -84,13 +87,26 @@ export function executionCapability(checker: ts.TypeChecker, expression: ts.Expr
     if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isNonNullExpression(value) || ts.isSatisfiesExpression(value))
       return find(value.expression)
     if (ts.isPropertyAccessExpression(value)) {
+      if (["call", "apply"].includes(value.name.text)) {
+        const method = checker.getSymbolAtLocation(value.name)
+        if (method?.getDeclarations()?.some(decl =>
+          /\/typescript\/lib\/lib\.[^/]+\.d\.ts$/.test(decl.getSourceFile().fileName.replaceAll("\\", "/"))
+        )) return find(value.expression)
+      }
       const resolved=follow(checker.getSymbolAtLocation(value.name))
       if (resolved) return resolved
       if (executors.test(value.name.text) && effectNamespace(value.expression))
         return {name:"Effect."+value.name.text,category:"effect"}
     }
-    if (ts.isElementAccessExpression(value) && value.argumentExpression && ts.isStringLiteralLike(value.argumentExpression))
-      return follow(checker.getTypeAtLocation(value.expression).getProperty(value.argumentExpression.text))
+    if (ts.isElementAccessExpression(value) && value.argumentExpression) {
+      const key = checker.getTypeAtLocation(value.argumentExpression)
+      if (key.isStringLiteral()) {
+        const resolved = follow(checker.getTypeAtLocation(value.expression).getProperty(key.value))
+        if (resolved) return resolved
+        if (executors.test(key.value) && effectNamespace(value.expression))
+          return { name: "Effect." + key.value, category: "effect" }
+      }
+    }
     if (ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) && value.expression.name.text === "bind")
       return find(value.expression.expression)
     return follow(checker.getSymbolAtLocation(value))

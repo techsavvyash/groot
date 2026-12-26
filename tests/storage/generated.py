@@ -1,4 +1,5 @@
 """Serve a real generated service against two implementations of two ports."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,43 @@ from postgres import Postgres
 ROOT = Path(__file__).resolve().parents[2]
 SELECTOR = "GROOT_PAYMENTS__REPOSITORY__PROVIDER"
 SECRET = "GROOT_PAYMENTS__POSTGRES__DSN"
+TS_RULE = '''import { Effect } from "effect"
+import { PaymentStore } from "../ports/outbound/payment-store.js"
+import { RefundStore } from "../ports/outbound/refund-store.js"
+
+export const QuoteService = Effect.gen(function* () {
+  const writer = yield* PaymentStore
+  const reader = yield* RefundStore
+  return {
+    execute: (value: string) => Effect.gen(function* () {
+      if (value !== "read") yield* writer.save("invoice", value)
+      const stored = yield* reader.load("invoice")
+      if (stored === undefined) return yield* Effect.fail(new Error("no invoice"))
+      return stored
+    })
+  }
+})
+'''
+TS_TEST = '''import { test } from "node:test"
+import assert from "node:assert/strict"
+import { Effect } from "effect"
+import { QuoteService } from "../dist/modules/payments/app/quote.js"
+import { PaymentStore } from "../dist/modules/payments/ports/outbound/payment-store.js"
+import { RefundStore } from "../dist/modules/payments/ports/outbound/refund-store.js"
+
+test("round trip through both ports", async () => {
+  const rows = new Map()
+  const store = {
+    save: (key, value) => Effect.sync(() => { rows.set(key, value) }),
+    load: key => Effect.sync(() => rows.get(key)),
+  }
+  const run = Effect.flatMap(QuoteService, q => q.execute("parcel")).pipe(
+    Effect.provideService(PaymentStore, store),
+    Effect.provideService(RefundStore, store)
+  )
+  assert.equal(await Effect.runPromise(run), "parcel")
+})
+'''
 GO_RULE = '''package app
 
 import (
@@ -122,11 +160,15 @@ def serve(app, binary, env, expected, *, missing_schema=False):
                 assert server.returncode == 0, f"server exited with status {server.returncode}"
 
 
-def check(work, cli, pg):
+def check(work, cli, pg, language, development):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "PG"))}
-    env.update(GOWORK="off", GROOT_FRAMEWORK=str(ROOT))
+    env.update(GOWORK="off")
+    if development:
+        env["GROOT_FRAMEWORK"] = str(ROOT)
+    go = language == "go"
     app = work / "shop"
-    subprocess.run([cli, "new", "shop", "--lang", "go"], cwd=work, env=env, check=True)
+    subprocess.run([cli, "new", "shop", "--lang", language], cwd=work, env=env, check=True)
+    assert (app / ".groot/runtime/manifest.json").exists() != development
 
     def run(*args, fail=False, **settings):
         result = subprocess.run([cli, *args], cwd=app, env={**env, **settings},
@@ -134,7 +176,7 @@ def check(work, cli, pg):
         for key in (SECRET, "GROOT_MIGRATION_DSN"):
             if key in settings:
                 assert settings[key] not in result.stdout + result.stderr, "CLI leaked a database connection"
-        assert (result.returncode != 0) == fail, (args, result.stderr[:500])
+        assert (result.returncode != 0) == fail, (args, result.stderr[:800], result.stdout[:400])
         return result.stdout
 
     run("generate", "service", "payments/quote")
@@ -145,22 +187,35 @@ def check(work, cli, pg):
     run("generate", "adapter", "outbound", "payments/postgres", "--family", "repository",
         "--driver", "postgres")
     run("generate", "http", "payments/quote")
-    (app / "internal/payments/app/quote.go").write_text(GO_RULE)
-    (app / "internal/payments/app/quote_test.go").write_text(GO_TEST)
+    if go:
+        (app / "internal/payments/app/quote.go").write_text(GO_RULE)
+        (app / "internal/payments/app/quote_test.go").write_text(GO_TEST)
+    else:
+        (app / "src/modules/payments/app/quote.ts").write_text(TS_RULE)
+        (app / "test/payments-quote.test.mjs").write_text(TS_TEST)
+        subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=app,
+                       env=env, timeout=180, check=True)
     run("wire")
     run("config", "sync")
     run("check")
     run("test")
     run("build")
-    binary = [app / "service"]
+    detached = work / "deployed app"
+    shutil.copytree(app / "dist/app", detached)
+    assert not any(p.is_symlink() for p in detached.rglob("*"))
+    binary = [detached / "service"] if go else ["node", "index.js"]
+    if not go:
+        assert (detached / "node_modules/@groot/typescript-storage/dist/index.js").exists()
+        assert not (detached / "node_modules/@groot/typescript-runtime/storage").exists()
     run("config", "validate", "--env", "test")
     run("config", "validate", "--env", "test", fail=True, **{SELECTOR: "postgres"})
     db = {SELECTOR: "postgres", SECRET: pg.env["GROOT_TEST_POSTGRES"]}
     run("config", "validate", "--env", "test", **db)
     run("config", "explain", "payments.postgres.dsn", "--json", **db)
-    serve(app, binary, env, [("temporary", "temporary"), ("read", "temporary")])
-    serve(app, binary, {**env, **db}, [], missing_schema=True)
-    migration, = app.glob("internal/payments/adapters/outbound/postgres/*.sql")
+    serve(detached, binary, env, [("temporary", "temporary"), ("read", "temporary")])
+    serve(detached, binary, {**env, **db}, [], missing_schema=True)
+    source = "internal" if go else "src/modules"
+    migration, = app.glob(source + "/payments/adapters/outbound/postgres/*.sql")
     operator = {"GROOT_MIGRATION_DSN": db[SECRET]}
 
     def migrate(action, *args, fail=False):
@@ -181,24 +236,33 @@ def check(work, cli, pg):
     migration.write_bytes(initial + b"\n-- history drift\n")
     migrate("verify", fail=True)
     migration.write_bytes(initial)
-    serve(app, binary, {**env, **db}, [("first", "first"), ("saved", "saved")])
-    serve(app, binary, {**env, **db}, [("read", "saved")])
-    serve(app, binary, env, [("temporary", "temporary")])
+    serve(detached, binary, {**env, **db}, [("first", "first"), ("saved", "saved")])
+    serve(detached, binary, {**env, **db}, [("read", "saved")])
+    serve(detached, binary, env, [("temporary", "temporary")])
     assert pg.sql("SELECT store_value FROM payments_postgres_entries WHERE store_key='invoice'") == "saved"
     pg.backup_and_restore()
     pg.compare_restore()
     restored = pg.env["GROOT_TEST_RESTORED"]
     operator["GROOT_MIGRATION_DSN"] = restored
     migrate("verify")
-    serve(app, binary, {**env, **db, SECRET: restored}, [("read", "saved")])
-    print("Generated service passed memory identity, migration review, persistence and restore", flush=True)
+    serve(detached, binary, {**env, **db, SECRET: restored}, [("read", "saved")])
+    print(language, "generated service passed memory identity, migration review, persistence and restore", flush=True)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--language", choices=("go", "typescript", "both"), default="both")
+    parser.add_argument("--development", action="store_true")
+    parser.add_argument("--cli", type=Path)
+    options = parser.parse_args()
     bindir = os.environ.get("GROOT_PG_BINDIR") or str(Path(shutil.which("initdb")).parent)
     with TemporaryDirectory(prefix="grapp-", dir="/tmp") as scratch:
         work = Path(scratch)
-        cli = work / "groot"
-        subprocess.run(["go", "build", "-o", cli, "./cmd/groot"], cwd=ROOT, check=True)
-        with Postgres(work, bindir) as postgres:
-            check(work, cli, postgres)
+        cli = options.cli.resolve() if options.cli else work / "groot"
+        if not options.cli:
+            subprocess.run(["go", "build", "-o", cli, "./cmd/groot"], cwd=ROOT, check=True)
+        for target in ("go", "typescript") if options.language == "both" else [options.language]:
+            folder = work / target
+            folder.mkdir()
+            with Postgres(folder, bindir) as postgres:
+                check(folder, cli, postgres, target, options.development)

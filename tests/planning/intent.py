@@ -60,6 +60,42 @@ def exercise(cli, work, language):
     intent.write_text(json.dumps(spec()))
     assert run("inspect", "--full") == view
     assert not run("apply")["files"]
+    if language == "typescript":
+        storage = spec()
+        storage["generate"] += [
+            {"kind": "port", "target": "shipping/store", "args": ["outbound"]},
+            {"kind": "port", "target": "shipping/refund-store", "args": ["outbound"]},
+            {"kind": "port", "target": "shipping/cache", "args": ["outbound"]},
+            {"kind": "adapter", "target": "shipping/memory", "args": ["outbound", "--implements", "Store,RefundStore", "--family", "repository", "--default"]},
+            {"kind": "adapter", "target": "shipping/postgres", "args": ["outbound", "--family", "repository", "--driver", "postgres"]},
+            {"kind": "adapter", "target": "shipping/pg-cache", "args": ["outbound", "--implements", "Cache", "--bind", "--driver", "postgres"]},
+        ]
+        intent.write_text(json.dumps(storage))
+        dependency = app / "node_modules/@groot/typescript-storage"
+        assert not dependency.exists()
+        candidate = run("plan")
+        assert candidate["files"] and not dependency.exists()
+        run("apply", "--expect", candidate["id"])
+        assert not dependency.exists()
+        native = app / "src/modules/shipping/adapters/outbound/pg-cache.ts"
+        text = native.read_text()
+        text = text.replace('import type * as Context', 'import type * as NativeContext')
+        text = text.replace('import type { Cache }', 'import type { Cache as CachePort }')
+        text = text.replace('Context.Service.Shape<typeof Cache>', 'NativeContext.Service.Shape<\n  typeof CachePort\n>')
+        native.write_text(text)
+        stable = inventory(app)
+        assert not run("apply")["files"]
+        assert stable == inventory(app)
+        direct = storage["generate"][-1]
+        original = direct["args"]
+        for drift in (["outbound", "--implements", "Cache", "--bind"],
+                      ["outbound", "--implements", "Store", "--bind", "--driver", "postgres"]):
+            direct["args"] = drift
+            intent.write_text(json.dumps(storage))
+            before = inventory(app)
+            run("plan", fail=True)
+            assert before == inventory(app)
+        direct["args"] = original
     print(language, "generation intent and drift passed", flush=True)
 
 

@@ -4,7 +4,7 @@ import * as Fault from "./fault.ts"
 
 export type Transport = "http" | "mcp"
 export interface Observation { readonly operation: string; readonly transport: Transport; readonly outcome: "success" | "rejected" | "failed"; readonly code?: string; readonly durationSeconds: number }
-export const duration = Metric.histogram("groot.operation.duration", { description: "Operation duration in seconds", boundaries: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] })
+export const duration = Metric.histogram("groot.operation.duration", { description: "Operation duration in seconds", attributes: { unit: "s" }, boundaries: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10] })
 let live: WriteStream | undefined
 let blocked = false
 let disabled = false

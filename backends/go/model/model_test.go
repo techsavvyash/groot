@@ -85,7 +85,9 @@ import (
  "`+payments+`ports/inbound"
  "`+groot+`/config"
 )
-type ChargeInput struct{Body struct{Amount string `+"`json:\"amount\"`"+`}}
+type Envelope[T any] struct{Items []T `+"`json:\"items\"`"+`}
+type LineItem struct{Amount string `+"`json:\"amount\"`"+`}
+type ChargeInput struct{Body Envelope[LineItem]}
 type ChargeOutput struct{Body struct{Amount int64 `+"`json:\"amount\"`"+`}}
 func RegisterCharge(api huma.API, charge inbound.Charge, settings config.Snapshot){
  huma.Register(api,huma.Operation{OperationID:"submit_payment",Method:http.MethodPost,Path:root.Prefix.Get(settings)+"/payments",Metadata:map[string]any{"groot.dev/operationId":"operation:payments/charge"}},
@@ -143,6 +145,15 @@ func RegisterCharge(server *mcp.Server,charge inbound.Charge){
 	want := `{"kind":"concat","parts":[{"key":"payments.route_prefix","kind":"config"},{"kind":"literal","value":"/payments"}]}`
 	if string(raw) != want || route["method"] != "POST" {
 		t.Errorf("symbolic route = %s", raw)
+	}
+	request := find("types", route["inputTypeId"].(string))
+	requestFields := request["fields"].([]any)
+	items := requestFields[0].(map[string]any)
+	list := find("types", items["typeId"].(string))
+	line := find("types", list["elementTypeId"].(string))
+	if request["kind"] != "record" || len(requestFields) != 1 || items["name"] != "items" || list["kind"] != "list" ||
+		line["fields"].([]any)[0].(map[string]any)["name"] != "amount" {
+		t.Fatalf("wrong instantiated Huma body shape: request=%v list=%v line=%v", request, list, line)
 	}
 	tool := find("tools", "tool:payments/charge")
 	if tool["operationId"] != route["operationId"] {

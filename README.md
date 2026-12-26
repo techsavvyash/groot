@@ -26,6 +26,9 @@ The installed CLI and language tools move together under the prefix. The source 
 | `runtimes/go` | Standalone Go module for HTTP, MCP, configuration and error handling |
 | `backends/typescript` | Effect and TypeScript Compiler API workspace |
 | `runtimes/typescript` | Independent Effect runtime workspace |
+| `runtimes/typescript-storage` | Optional Effect SQL, outbox, transaction and read helpers |
+
+Both languages can generate a [memory and PostgreSQL provider family](docs/migrations.md). A single startup setting selects one instance for every port in the family. Review schema changes separately with `groot migrate plan`.
 
 Both backends use [Groot IR 1.0](docs/ir-v1.md) for explicit provider exports. [IR 2.0](docs/ir-v2.md) describes the application graph, contracts, configuration and authored evidence. See the [JSON Schema](spec/ir/v1/application.schema.json) and [conformance suite](tests/conformance/README.md).
 

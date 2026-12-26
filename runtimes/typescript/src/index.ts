@@ -13,7 +13,7 @@ export { startupOptions, type StartupOptions } from "./project.ts"
 
 export * as Fault from "./fault.ts"
 
-export { Http, Mcp } from "./transports.ts"
+export { Http, Mcp, Custom, type CustomTransport } from "./transports.ts"
 
 export { materializeSchema, type SchemaNode } from "./schema.ts"
 
