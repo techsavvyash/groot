@@ -126,7 +126,8 @@ func runtimeAsset(path, language string) bool {
 		return true
 	}
 	if language == "go" {
-		return name == "go.mod" || name == "go.sum" || strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+		return name == "go.mod" || name == "go.sum" || path == "storage/postgres.sql" ||
+			strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
 	}
 	if path == "package.json" {
 		return true

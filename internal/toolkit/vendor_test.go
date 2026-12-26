@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestPinnedGoRuntimeIncludesOnlyEmbeddedMigration(t *testing.T) {
+	for path, want := range map[string]bool{
+		"storage/postgres.sql":   true,
+		"storage/schema.go":      true,
+		"storage/schema_test.go": false,
+		"storage/local.sql":      false,
+		"example/postgres.sql":   false,
+	} {
+		if runtimeAsset(path, "go") != want {
+			t.Errorf("runtimeAsset(%q, go) should be %t", path, want)
+		}
+	}
+}
+
 func TestMissingPinnedRuntimeManifestIsRejected(t *testing.T) {
 	for _, language := range []string{"go", "typescript"} {
 		t.Run(language, func(t *testing.T) {

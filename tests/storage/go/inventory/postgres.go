@@ -109,7 +109,5 @@ func (p postgresTransaction) AppendAudit(ctx context.Context, audit Audit) error
 }
 
 func (p postgresTransaction) AppendEvent(ctx context.Context, event Event) error {
-	_, err := p.tx.ExecContext(ctx, `INSERT INTO groot_outbox(event_id,workspace,event_type,event_version,payload)
-		VALUES ($1,$2,$3,$4,$5::jsonb)`, event.ID, event.Workspace, event.Type, event.Schema, event.Payload)
-	return err
+	return storage.Enqueue(ctx, p.tx, storage.Event{ID: event.ID, Workspace: event.Workspace, Type: event.Type, Version: event.Schema, Payload: event.Payload})
 }

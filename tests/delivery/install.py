@@ -53,6 +53,9 @@ def exercise(cli, work, env, lang):
         run(moved, env, "npm", "run", "typecheck")
     else:
         run(moved, env, "go", "test", "./...")
+        # The service may not import every package in its runtime yet. Compile
+        # all pinned packages so missing embedded assets fail before release.
+        run(moved / runtime.relative_to(app), env, "go", "test", "./...")
     run(moved, env, cli, "wire")
     run(moved, env, cli, "check")
     run(moved, env, cli, "contracts", "export")

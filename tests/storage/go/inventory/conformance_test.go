@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/techsavvyash/groot/runtimes/go/storage"
 )
 
 type scenarios struct {
@@ -135,7 +137,7 @@ func testDatabase(t *testing.T, seed []Stock) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execSQL(t, db, string(migration))
+	execSQL(t, db, storage.PostgresSchema()+"\n"+string(migration))
 	for _, stock := range seed {
 		if _, err := db.ExecContext(t.Context(), `INSERT INTO inventory_stock(workspace,sku,available,version) VALUES ($1,$2,$3,$4)`, stock.Workspace, stock.SKU, stock.Available, stock.Version); err != nil {
 			t.Fatal(err)

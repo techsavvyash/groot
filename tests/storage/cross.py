@@ -202,6 +202,7 @@ def main():
             if args.language in ("typescript", "both"):
                 probes.append(["node", str(HERE / "typescript/probe.ts")])
         with Postgres(root, binary) as server:
+            server.sql((HERE.parents[1] / "runtimes/go/storage/postgres.sql").read_text())
             server.sql((HERE / "migrations/001_inventory.sql").read_text())
             if args.schema_only:
                 prepare(server)
