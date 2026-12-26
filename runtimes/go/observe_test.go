@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/techsavvyash/groot/runtimes/go"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
@@ -110,14 +111,24 @@ func TestOperationTelemetry(t *testing.T) {
 			t.Fatalf("invalid MCP response for %v: %+v %v", test.value, result, err)
 		}
 	}
+	_, err = session.CallTool(ctx, &mcp.CallToolParams{Name: private, Arguments: map[string]any{"value": private}})
+	var rpc *jsonrpc.Error
+	if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams || rpc.Message != "Tool call failed" {
+		t.Fatalf("unexpected unknown MCP tool outcome: %v", err)
+	}
+
 	mutex.Lock()
 	events := append([]telemetry.Observation(nil), seen...)
 	mutex.Unlock()
-	if len(events) != 10 {
-		t.Fatalf("want 10 observations, got %d: %+v", len(events), events)
+	if len(events) != 11 {
+		t.Fatalf("want 11 observations, got %d: %+v", len(events), events)
 	}
 	want := []telemetry.Outcome{telemetry.Succeeded, telemetry.Rejected, telemetry.Failed, telemetry.Failed, telemetry.Rejected}
-	for index, event := range events {
+	unknown := events[10]
+	if unknown.OperationID != "operation:shipping/unknown" || unknown.Code != "groot.invalid_request" || unknown.Outcome != telemetry.Rejected {
+		t.Fatalf("unbounded unknown MCP completion: %+v", unknown)
+	}
+	for index, event := range events[:10] {
 		transport := "http"
 		if index >= 5 {
 			transport = "mcp"
@@ -127,11 +138,11 @@ func TestOperationTelemetry(t *testing.T) {
 		}
 	}
 	spans := exporter.GetSpans()
-	if len(spans) != 10 {
+	if len(spans) != 11 {
 		t.Fatalf("want one span per operation, got %d", len(spans))
 	}
 	for index, span := range spans {
-		failed := want[index%5] == telemetry.Failed
+		failed := index < 10 && want[index%5] == telemetry.Failed
 		if failed != (span.Status.Code == codes.Error) || failed != (len(span.Events) == 1) || strings.Contains(fmt.Sprintf("%+v", span), private) {
 			t.Errorf("invalid bounded operation span %+v", span)
 		}
@@ -154,7 +165,7 @@ func TestOperationTelemetry(t *testing.T) {
 			}
 		}
 	}
-	if total != 10 {
+	if total != 11 {
 		t.Errorf("duration histogram recorded %d operations", total)
 	}
 }

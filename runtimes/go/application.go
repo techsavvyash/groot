@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/techsavvyash/groot/runtimes/go/access"
+	"github.com/techsavvyash/groot/runtimes/go/telemetry"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
@@ -16,6 +17,7 @@ type Application struct {
 	Access     *access.Policy
 	Limits     Limits
 	Readiness  []ReadyCheck
+	Telemetry  telemetry.Options
 }
 
 func Modules(modules ...Module) []Module { return append([]Module(nil), modules...) }
@@ -79,6 +81,7 @@ func RunApplication(app Application, build func(Config) (*Runtime, func(), error
 		cfg.Access = app.Access
 		cfg.Limits = app.Limits
 		cfg.Readiness = append([]ReadyCheck(nil), app.Readiness...)
+		cfg.Telemetry = app.Telemetry
 		runtime, cleanup, err := build(cfg)
 		if err != nil || runtime == nil {
 			return runtime, cleanup, err

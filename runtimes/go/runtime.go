@@ -189,15 +189,15 @@ func Run(build func(Config) (*Runtime, func(), error)) error {
 		for index := len(stopTransports) - 1; index >= 0; index-- {
 			stopTransport(stopTransports[index])
 		}
-		if cleanup != nil {
-			cleanup()
-		}
 		if rt != nil && rt.telemetry != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := rt.telemetry.Flush(ctx); err != nil {
 				fmt.Fprintln(os.Stderr, "Groot telemetry flush failed")
 			}
+		}
+		if cleanup != nil {
+			cleanup()
 		}
 	}()
 	if err != nil {

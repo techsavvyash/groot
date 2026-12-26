@@ -179,9 +179,9 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				}
 			}
 			ctx, finish := recorder.Start(ctx, "mcp", details.id)
-			if policy != nil && !knownTool {
-				finish(telemetry.Failed, "groot.access_unavailable")
-				return mcpx.AccessFailure("groot.access_unavailable", "Access verification unavailable"), nil
+			if !knownTool {
+				finish(telemetry.Rejected, "groot.invalid_request")
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "Tool call failed"}
 			}
 			if decision := authorizeOperations(ctx, details.id, details.uses); decision != access.Allow {
 				_, code, message := decision.Public()
@@ -191,6 +191,10 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				}
 				finish(outcome, code)
 				return mcpx.AccessFailure(code, message), nil
+			}
+			if details.input != nil && invalidToolArguments(details.input, call.Params.Arguments) {
+				finish(telemetry.Rejected, "groot.invalid_request")
+				return mcpx.InvalidInput(), nil
 			}
 			result, err := guarded(ctx, method, request)
 			if err != nil {
@@ -212,10 +216,7 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 					finish(outcome, entry.Code)
 					return result, nil
 				}
-				if code == "groot.tool_failed" && details.input != nil && call != nil && call.Params != nil && invalidToolArguments(details.input, call.Params.Arguments) {
-					finish(telemetry.Rejected, "groot.invalid_request")
-					return mcpx.InvalidInput(), nil
-				}
+
 				if code != "groot.tool_failed" {
 					code = "groot.internal"
 				}

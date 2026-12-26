@@ -369,3 +369,33 @@ test("symbolic startup names resolve in generated hosts and exported contracts",
     assert.ok(reply.result.tools.some((tool: {name:string}) => tool.name === "override_estimate"), output + errors)
   } finally { fs.rmSync(dir, {recursive:true,force:true}) }
 })
+
+test("generated application accepts an optional telemetry layer and flushes HTTP and MCP observations", { timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-otel-"))
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0); const project = path.join(dir, "demo")
+    for (const args of [["service", "shipping/quote"], ["http", "shipping/quote"], ["mcp", "shipping/quote"]]) { const result = run(project, "generate", ...args); assert.equal(result.status, 0, result.stderr) }
+    const installed = spawnSync("npm", ["install", "--ignore-scripts"], {cwd:project, encoding:"utf8"}); assert.equal(installed.status, 0, installed.stderr)
+    fs.rmSync(path.join(project, "node_modules/effect"), { recursive: true, force: true }); fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules/effect"), path.join(project, "node_modules/effect"), "dir")
+    for (const name of ["@effect/opentelemetry", "@opentelemetry/sdk-trace", "@opentelemetry/sdk-metrics"]) { const target = path.join(project, "node_modules", name); fs.mkdirSync(path.dirname(target), {recursive:true}); if (!fs.existsSync(target)) fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules", name), target, "dir") }
+    fs.writeFileSync(path.join(project, "src/bootstrap/telemetry.ts"), `import * as fs from "node:fs"; import * as NodeSdk from "@effect/opentelemetry/NodeSdk"; import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace"; import { InMemoryMetricExporter, PeriodicExportingMetricReader, AggregationTemporality } from "@opentelemetry/sdk-metrics";
+const spans = new InMemorySpanExporter(); const metrics = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+class Processor extends SimpleSpanProcessor { override async shutdown() { fs.writeFileSync("otel-spans.json", JSON.stringify(spans.getFinishedSpans().map(s => s.attributes))); await super.shutdown() } }
+class Reader extends PeriodicExportingMetricReader { override async onShutdown() { await this.forceFlush(); fs.writeFileSync("otel-metrics.json", JSON.stringify(metrics.getMetrics())); await super.onShutdown() } }
+export const telemetry = NodeSdk.layer(() => ({ resource:{serviceName:"generated-test"}, spanProcessor:new Processor({exporter:spans}), metricReader:new Reader({exporter:metrics,exportIntervalMillis:60000}) }))`)
+    const app = path.join(project, "src/bootstrap/application.ts"); fs.writeFileSync(app, `import { telemetry } from "./telemetry.js"\n` + fs.readFileSync(app, "utf8").replace("transports: Transports", "transports: Transports, telemetry: telemetry"))
+    let result = run(project, "wire"); if (result.status !== 0) { const diagnostics = spawnSync("npm", ["run", "typecheck"], {cwd:project,encoding:"utf8"}); assert.fail(result.stderr + diagnostics.stdout + diagnostics.stderr) }
+    result = spawnSync("npm", ["run", "build"], {cwd:project,encoding:"utf8"}); assert.equal(result.status, 0, result.stdout + result.stderr)
+    const socket = createServer(); await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve)); const port = (socket.address() as {port:number}).port; await new Promise<void>(resolve => socket.close(() => resolve()))
+    const base = `http://127.0.0.1:${port}`; const child = spawn(process.execPath,["dist/index.js"],{cwd:project,env:{...process.env,GROOT_ADDR:`127.0.0.1:${port}`},stdio:["ignore","pipe","pipe"]}); let logs=""; child.stderr.on("data",chunk=>logs+=chunk)
+    try {
+      let ready=false; for(let i=0;i<100&&!ready;i++){try{ready=(await fetch(base+"/healthz")).ok}catch{} if(!ready)await new Promise(resolve=>setTimeout(resolve,100))} assert.ok(ready,logs)
+      assert.equal((await fetch(base+"/v1/shipping/quote",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value:"x"})})).status,200)
+      const headers: Record<string,string> = {"content-type":"application/json",accept:"application/json, text/event-stream"}; const rpc = (body: object) => fetch(base+"/mcp",{method:"POST",headers,body:JSON.stringify(body)})
+      const init = await rpc({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}}); headers["mcp-session-id"] = init.headers.get("mcp-session-id")!; headers["mcp-protocol-version"]="2025-11-25"
+      await rpc({jsonrpc:"2.0",method:"notifications/initialized"}); const called=await (await rpc({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"shipping_quote",arguments:{value:"x"}}})).text(); assert.match(called,/"result":"x"/)
+    } finally { child.kill("SIGTERM"); await new Promise(resolve=>child.once("exit",resolve)) }
+    const spans = JSON.parse(fs.readFileSync(path.join(project,"otel-spans.json"),"utf8")); assert.ok(spans.some((span:Record<string,string>)=>span.transport === "http")); assert.ok(spans.some((span:Record<string,string>)=>span.transport === "mcp")); assert.match(fs.readFileSync(path.join(project,"otel-metrics.json"),"utf8"),/groot.operation.duration/)
+  } finally { fs.rmSync(dir,{recursive:true,force:true}) }
+})

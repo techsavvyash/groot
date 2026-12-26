@@ -1,0 +1,45 @@
+package bootstrap
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/techsavvyash/groot/runtimes/go/telemetry"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+)
+
+type testTracer struct {
+	*sdktrace.TracerProvider
+	exported *tracetest.InMemoryExporter
+	probe string
+}
+
+func (t testTracer) ForceFlush(ctx context.Context) error {
+	if err := t.TracerProvider.ForceFlush(ctx); err != nil {
+		return err
+	}
+	count := 0
+	for _, span := range t.exported.GetSpans() {
+		for _, field := range span.Attributes {
+			if field.Key == "operation.id" && field.Value.AsString() == "operation:shipping/quote" {
+				count++
+			}
+		}
+	}
+	return os.WriteFile(filepath.Join(t.probe, "spans"), []byte(fmt.Sprint(count)), 0600)
+}
+
+var testTelemetry = telemetryOptions()
+
+func telemetryOptions() telemetry.Options {
+	probe := os.Getenv("GROOT_TEST_OTEL_PROBE")
+	if probe == "" {
+		panic("telemetry initialized outside the running service")
+	}
+	exported := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exported))
+	return telemetry.Options{TracerProvider: testTracer{provider, exported, probe}}
+}

@@ -210,7 +210,7 @@ function listenAddress(raw: string): { host?: string; port: number } {
 
 /** Launch a single HTTP listener with native Effect HTTP API and MCP hosts. */
 export interface Startup { readonly operations: readonly Operation[]; readonly http: boolean; readonly mcp: boolean }
-export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly telemetry?: Layer.Layer<unknown, never, never>; readonly access?: Access.Policy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
+export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly telemetry?: Layer.Layer<any, never, never>; readonly access?: Access.Policy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
   const program = Effect.scoped(Effect.gen(function* () {
     const stdio = stdioEnabled()
     const address = listenAddress(stdio ? "127.0.0.1:0" : process.env.GROOT_ADDR || "127.0.0.1:8080")
