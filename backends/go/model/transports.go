@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -192,6 +191,7 @@ func (r *reader) register(pkg *packages.Package, module, transport string, owner
 	}
 	r.diagnoseDuplicate(section, key, entity, source)
 	r.transportTypes(pkg, module, transport, registered.callback, entity)
+	r.operationFaults(pkg, transport, registered, entity, op)
 	for _, port := range ports {
 		r.requirement(id, port, 1, source)
 	}
@@ -476,44 +476,3 @@ func expressionIncomplete(value row) bool {
 		return false
 	}
 }
-
-func (r *reader) discoverFaults(pkg *packages.Package) {
-	module, _ := featureOf(pkg.PkgPath)
-	if module == "" {
-		return
-	}
-	for _, file := range pkg.Syntax {
-		ast.Inspect(file, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok || len(call.Args) != 4 {
-				return true
-			}
-			callee := typeutil.StaticCallee(pkg.TypesInfo, call)
-			if callee == nil || callee.Pkg() == nil || callee.Pkg().Path() != goRuntime+"/fault" || callee.Name() != "Define" {
-				return true
-			}
-			code, category, message := literalString(pkg, call.Args[1]), literalString(pkg, call.Args[2]), literalString(pkg, call.Args[3])
-			source := r.source(pkg, call.Pos())
-			if !faultCode.MatchString(code) || category == "" || message == "" {
-				r.incomplete["errors"] = true
-				r.diagnostic("GRT404", "warning", "fault catalog entry is not a static code, category and public message", "", source)
-				return true
-			}
-			entity := row{"id": "error:" + code, "code": code, "category": category, "message": message, "evidence": "declared"}
-			setSource(entity, source)
-			switch category {
-			case "invalid":
-				entity["status"] = 422
-				entity["outcome"] = "rejected"
-			case "unavailable":
-				entity["status"] = 503
-				entity["outcome"] = "failed"
-				entity["retryable"] = true
-			}
-			r.rows["errors"] = append(r.rows["errors"], entity)
-			return true
-		})
-	}
-}
-
-var faultCode = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)

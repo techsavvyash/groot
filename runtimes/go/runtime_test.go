@@ -97,7 +97,7 @@ func TestMCP(t *testing.T) {
 	for _, tc := range []struct {
 		quantity any
 		code     string
-	}{{1, "orders.store"}, {2, "groot.tool_failed"}, {"private", "groot.tool_failed"}} {
+	}{{1, "orders.store"}, {2, "groot.tool_failed"}, {"private", "groot.invalid_request"}} {
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "order", Arguments: map[string]any{"quantity": tc.quantity}})
 		if err != nil {
 			t.Fatal(err)

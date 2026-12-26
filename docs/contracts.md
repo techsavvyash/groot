@@ -98,7 +98,22 @@ Check duplicate codes, duplicate sentinel bindings, missing catalog entries for 
 
 Emit one custom `groot.operation.duration` histogram observation in seconds at completion of each inbound operation. Use its count for operation rates. Attributes are transport, stable operation ID, outcome and, for unsuccessful operations, a bounded catalog code. Track rejected inputs separately from infrastructure failures. Add error.type for actual failures to the metric and corresponding operation span, set failure status and record an exception at most once when appropriate. Preserve standard protocol instrumentation semantics separately. A recovered retry leaves the final operation successful. Never label metrics with raw paths, messages, customer IDs or trace IDs. Correlate restricted logs via trace ID. OTel exporters remain optional.
 
-Reference: [OpenTelemetry guidance on recording errors](https://opentelemetry.io/docs/specs/semconv/general/recording-errors/).
+### Connect the Go runtime
+
+Set `groot.Config.Telemetry` before calling `groot.New`. Import `telemetry` from `github.com/techsavvyash/groot/runtimes/go/telemetry`. Supply native OpenTelemetry providers configured by the host. Leaving either out uses the corresponding process default.
+
+```go
+cfg.Telemetry = telemetry.Options{
+    MeterProvider:  meters,
+    TracerProvider: traces,
+}
+```
+
+A handler returns `httpx.Public(ctx, err, inbound.ErrInvalidLine)` or the corresponding `mcpx.Public` result to declare a public failure. Give the module catalog to the runtime so it can resolve that sentinel. Check `x-groot-errors` in OpenAPI and `groot.dev/errors` in MCP metadata. Wrapping a cause for internal debugging does not make its text public.
+
+Use `transport`, `operation.id` and `outcome` to group the duration histogram. A non-successful completion can carry `error.code`. Only failures get `error.type` and error span status. A custom `Sink` receives the same completion and must return promptly. The host flushes providers with a `ForceFlush` hook at shutdown. Keep ownership of provider shutdown in the code that initialized the providers.
+
+[TestOperationTelemetry](https://github.com/techsavvyash/groot/blob/main/runtimes/go/observe_test.go) sends ten HTTP and MCP calls through a real host and inspects in-memory spans and histogram counts. See the [OpenTelemetry guidance on recording errors](https://opentelemetry.io/docs/specs/semconv/general/recording-errors/) for related conventions.
 
 ## Storage providers
 

@@ -268,10 +268,10 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		fmt.Fprintf(&src, "func (c *%s) Register%s(%s) {\n", controller, action, hostParam)
 	}
 	if kind == "http" {
-		fmt.Fprintf(&src, "huma.Register(api,huma.Operation{OperationID:%q,Method:http.MethodPost,Path:%q},\n", tool, "/v1/"+feature+"/"+name)
+		fmt.Fprintf(&src, "huma.Register(api,huma.Operation{OperationID:%q,Method:http.MethodPost,Path:%q,Metadata:map[string]any{\"groot.dev/operationId\":%q}},\n", tool, "/v1/"+feature+"/"+name, "operation:"+feature+"/"+name)
 		fmt.Fprintf(&src, "func(ctx context.Context,input *%sInput)(*%sOutput,error){\n", action, action)
 	} else {
-		fmt.Fprintf(&src, "mcp.AddTool(server,&mcp.Tool{Name:%q,Description:%q},\n", tool, "Run "+feature+" "+name)
+		fmt.Fprintf(&src, "mcp.AddTool(server,&mcp.Tool{Name:%q,Description:%q,Meta:mcp.Meta{\"groot.dev/operationId\":%q}},\n", tool, "Run "+feature+" "+name, "operation:"+feature+"/"+name)
 		fmt.Fprintf(&src, "func(ctx context.Context,_ *mcp.CallToolRequest,input %sInput)(*mcp.CallToolResult,%sOutput,error){\n", action, action)
 	}
 	var names []string

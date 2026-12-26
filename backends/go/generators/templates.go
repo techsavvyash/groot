@@ -28,7 +28,7 @@ var httpFiles = []source{
  type ACTIONInput struct{Body struct{Value string ` + "\x60json:\"value\"\x60" + `}}
  type ACTIONOutput struct{Body struct{Result string ` + "\x60json:\"result\"\x60" + `}}
  func RegisterACTION(api huma.API,service inbound.ACTION){
- huma.Register(api,huma.Operation{OperationID:"TOOL_NAME",Method:http.MethodPost,Path:"/v1/FEATURE/SLUG"},
+ huma.Register(api,huma.Operation{OperationID:"TOOL_NAME",Method:http.MethodPost,Path:"/v1/FEATURE/SLUG",Metadata:map[string]any{"groot.dev/operationId":"operation:FEATURE/SLUG"}},
  func(ctx context.Context,input *ACTIONInput)(*ACTIONOutput,error){
  result,err:=service.Execute(ctx,input.Body.Value)
  if err!=nil{return nil,huma.Error500InternalServerError("Internal error")}
@@ -44,7 +44,7 @@ var mcpFiles = []source{
  type ACTIONInput struct{Value string ` + "\x60json:\"value\"\x60" + `}
  type ACTIONOutput struct{Result string ` + "\x60json:\"result\"\x60" + `}
  func RegisterACTION(server *mcp.Server,service inbound.ACTION){
- mcp.AddTool(server,&mcp.Tool{Name:"TOOL_NAME",Description:"Run FEATURE SLUG"},
+ mcp.AddTool(server,&mcp.Tool{Name:"TOOL_NAME",Description:"Run FEATURE SLUG",Meta:mcp.Meta{"groot.dev/operationId":"operation:FEATURE/SLUG"}},
  func(ctx context.Context,_ *mcp.CallToolRequest,input ACTIONInput)(*mcp.CallToolResult,ACTIONOutput,error){
  result,err:=service.Execute(ctx,input.Value)
  if err!=nil{return nil,ACTIONOutput{},err}

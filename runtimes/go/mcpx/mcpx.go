@@ -26,8 +26,15 @@ func Public(ctx context.Context, err error, allowed ...error) *mcp.CallToolResul
 // translates into error results containing the raw cause.
 func Guard(r *fault.Registry) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			result, err := next(r.WithContext(ctx), method, req)
+		return func(ctx context.Context, method string, req mcp.Request) (result mcp.Result, err error) {
+			if method == "tools/call" {
+				defer func() {
+					if recover() != nil {
+						result, err = failure("groot.internal", "Internal error"), nil
+					}
+				}()
+			}
+			result, err = next(r.WithContext(ctx), method, req)
 			if method != "tools/call" {
 				return result, err
 			}
@@ -56,3 +63,6 @@ func Guard(r *fault.Registry) mcp.Middleware {
 
 // Transport declares the native MCP host.
 func Transport() transport.Declaration { return transport.MCP() }
+
+// InvalidInput returns a safe validation failure without request values.
+func InvalidInput() *mcp.CallToolResult { return failure("groot.invalid_request", "Invalid request") }

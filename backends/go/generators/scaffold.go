@@ -3,6 +3,7 @@ package scaffold
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/format"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
+	gomodel "github.com/techsavvyash/groot/backends/go/model"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -341,6 +343,21 @@ func Injector(dir string, update bool) error {
 		return err
 	}
 
+	annotations := ""
+	if catalogs != "" {
+		contracts, err := gomodel.ErrorContracts(dir)
+		if err != nil {
+			return err
+		}
+		if len(contracts) > 0 {
+			data, err := json.Marshal(contracts)
+			if err != nil {
+				return err
+			}
+			annotations = fmt.Sprintf("if err:=groot.AnnotateErrors(rt,%q);err!=nil{return nil,err}", data)
+		}
+	}
+
 	src := fmt.Sprintf(header+`//go:build wireinject
 
  package main
@@ -349,7 +366,7 @@ func Injector(dir string, update bool) error {
  %s
  %s
  %s
- `, runtimeModule, imports.String(), set, build, assembleProfiles(profiles, catalogs, configured))
+ `, runtimeModule, imports.String(), set, build, assembleProfiles(profiles, catalogs, annotations, configured))
 
 	data, err := format.Source([]byte(src))
 	if err != nil {

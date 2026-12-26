@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"encoding/json"
 	check "github.com/techsavvyash/groot/backends/go/analysis"
+	"github.com/techsavvyash/groot/backends/go/contracts"
+	gomodel "github.com/techsavvyash/groot/backends/go/model"
 )
 
 func TestGeneratedErrorCatalog(t *testing.T) {
@@ -26,6 +29,7 @@ func TestGeneratedErrorCatalog(t *testing.T) {
 		{"error", "payments/invalid-line", "--kind", "invalid"},
 		{"error", "payments/store_unavailable", "--kind", "unavailable"},
 		{"http", "payments/quote"},
+		{"mcp", "payments/quote"},
 	} {
 		must(t, GenerateAt(".", step[0], step[1], step[2:]...))
 	}
@@ -68,6 +72,31 @@ func TestGeneratedErrorCatalog(t *testing.T) {
 	edited = strings.Replace(edited, `Path: "/v1/payments/quote"`, `Path: "/v1/payments/quote", Errors: []int{503}`, 1)
 	must(t, os.WriteFile(path, []byte(edited), 0644))
 	report("")
+	mcpPath := "internal/payments/adapters/inbound/mcp/quote.go"
+	tool, err := os.ReadFile(mcpPath)
+	must(t, err)
+	declaredTool := strings.Replace(string(tool), "\"context\"", "\"context\"\n\"github.com/techsavvyash/groot/runtimes/go/mcpx\"", 1)
+	declaredTool = strings.Replace(declaredTool, "return nil, QuoteOutput{}, err", "return mcpx.Public(ctx, err, inbound.ErrStoreUnavailable), QuoteOutput{}, nil", 1)
+	must(t, os.WriteFile(mcpPath, []byte(declaredTool), 0644))
+	native, err := gomodel.Inspect(".")
+	must(t, err)
+	for _, section := range []string{"routes", "tools", "operations"} {
+		data, err := json.Marshal(native[section])
+		must(t, err)
+		if !strings.Contains(string(data), "error:payments/store_unavailable") {
+			t.Errorf("%s dropped the explicitly allowed failure: %s", section, data)
+		}
+	}
+	api, tools, err := contracts.Export(".")
+	must(t, err)
+	if !strings.Contains(string(api), "x-groot-errors") || !strings.Contains(string(api), "payments.store_unavailable") ||
+		!strings.Contains(string(tools), "groot.dev/errors") || !strings.Contains(string(tools), "payments.store_unavailable") {
+		t.Fatalf("native contract omitted catalog metadata: %s %s", api, tools)
+	}
+	must(t, Injector(".", true))
+	run("tool", "wire", "gen", "-generate_command=go tool wire", "./cmd/service")
+	run("test", "./...")
+
 	catalog := "internal/payments/errors.go"
 	defined, err := os.ReadFile(catalog)
 	must(t, err)

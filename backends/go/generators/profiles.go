@@ -69,7 +69,7 @@ func writeInjector(out *strings.Builder, name string, profile *injectorProfile, 
 	fmt.Fprintf(out, "func %s%s{\nwire.Build(%s%s)\nreturn nil,nil,nil\n}\n", name, signature, providers, profile.assembler)
 }
 
-func assembleProfiles(profiles []*injectorProfile, catalogs string, configured bool) string {
+func assembleProfiles(profiles []*injectorProfile, catalogs, annotations string, configured bool) string {
 	var result strings.Builder
 	for _, profile := range profiles {
 		params := profile.params.String()
@@ -80,9 +80,10 @@ func assembleProfiles(profiles []*injectorProfile, catalogs string, configured b
  rt,err:=groot.New(cfg%s)
  if err!=nil{return nil,err}
  %s
+ %s
  return rt,nil
  }
- `, profile.assembler, params, catalogs, profile.register.String())
+ `, profile.assembler, params, catalogs, profile.register.String(), annotations)
 	}
 	return result.String()
 }

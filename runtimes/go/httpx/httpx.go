@@ -37,6 +37,7 @@ func Install() {
 
 func Public(ctx context.Context, err error, allowed ...error) *PublicError {
 	d := fault.Resolve(ctx, err, allowed...)
+	fault.ObserveCode(ctx, d.Code)
 	status := http.StatusInternalServerError
 	switch d.Kind {
 	case fault.Invalid:

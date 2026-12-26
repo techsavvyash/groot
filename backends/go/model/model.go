@@ -15,6 +15,7 @@ import (
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	"github.com/techsavvyash/groot/backends/go/source"
 	frameworkConfig "github.com/techsavvyash/groot/runtimes/go/config"
+	"github.com/techsavvyash/groot/runtimes/go/fault"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -27,24 +28,43 @@ var sections = []string{
 }
 
 type reader struct {
-	root         string
-	packages     map[string]*packages.Package
-	rows         map[string][]row
-	incomplete   map[string]bool
-	modules      map[string]row
-	ports        map[string]row
-	targets      map[string]string
-	operations   map[string]row
-	types        map[string]row
-	definitions  map[string]frameworkConfig.Definition
-	initializers map[types.Object]ast.Expr
-	reachable    map[*ast.CallExpr]bool
-	app          declarations.Application
+	root           string
+	packages       map[string]*packages.Package
+	rows           map[string][]row
+	incomplete     map[string]bool
+	modules        map[string]row
+	ports          map[string]row
+	targets        map[string]string
+	operations     map[string]row
+	types          map[string]row
+	definitions    map[string]frameworkConfig.Definition
+	initializers   map[types.Object]ast.Expr
+	reachable      map[*ast.CallExpr]bool
+	app            declarations.Application
+	faults         map[types.Object]faultFact
+	errorContracts []fault.OperationContract
 }
 
 // Inspect extracts validated native declarations and annotates unsupported
 // evidence. Configuration and application metadata are supplied by the caller.
 func Inspect(root string) (map[string]any, error) {
+	reader, err := inspect(root)
+	if err != nil {
+		return nil, err
+	}
+	return reader.result(), nil
+}
+
+// ErrorContracts returns public declarations for native HTTP and MCP responses.
+func ErrorContracts(root string) ([]fault.OperationContract, error) {
+	reader, err := inspect(root)
+	if err != nil {
+		return nil, err
+	}
+	return reader.errorContracts, nil
+}
+
+func inspect(root string) (*reader, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -70,7 +90,7 @@ func Inspect(root string) (map[string]any, error) {
 		root: root, packages: make(map[string]*packages.Package), rows: make(map[string][]row),
 		incomplete: make(map[string]bool), modules: make(map[string]row), ports: make(map[string]row),
 		targets: make(map[string]string), operations: make(map[string]row), types: make(map[string]row),
-		definitions: make(map[string]frameworkConfig.Definition), initializers: make(map[types.Object]ast.Expr), app: app,
+		definitions: make(map[string]frameworkConfig.Definition), initializers: make(map[types.Object]ast.Expr), app: app, faults: make(map[types.Object]faultFact),
 	}
 	for _, section := range sections {
 		r.rows[section] = []row{}
@@ -113,14 +133,16 @@ func Inspect(root string) (map[string]any, error) {
 	}
 	r.hosts()
 	for _, pkg := range pkgs {
-		r.discoverTransports(pkg)
 		r.discoverFaults(pkg)
+	}
+	for _, pkg := range pkgs {
+		r.discoverTransports(pkg)
 	}
 	for _, entity := range r.types {
 		r.rows["types"] = append(r.rows["types"], entity)
 	}
 	r.checkCycles()
-	return r.result(), nil
+	return &r, nil
 }
 
 func (r *reader) result() map[string]any {

@@ -7,7 +7,7 @@ import (
 	"github.com/techsavvyash/groot/internal/project"
 )
 
-func program(manifest project.Manifest, plan []entry) string {
+func program(manifest project.Manifest, plan []entry, annotations string) string {
 	var imports, calls strings.Builder
 	aliases := make(map[string]string)
 	for _, item := range plan {
@@ -34,6 +34,9 @@ func program(manifest project.Manifest, plan []entry) string {
 		}
 		fmt.Fprintf(&calls, "%s(%s)\n", function, strings.Join(args, ","))
 	}
+	if annotations != "" {
+		fmt.Fprintf(&calls, "if err:=groot.AnnotateErrors(rt,%q);err!=nil{os.Exit(1)}\n", annotations)
+	}
 	return fmt.Sprintf(`package main
 import (
  "context"
@@ -52,7 +55,7 @@ func main(){
  if err!=nil{os.Exit(1)}
  %s
  spec:=rt.HTTP.OpenAPI()
- if spec.Paths==nil{spec.Paths=map[string]*huma.PathItem{}}
+ if spec.Paths==nil||%t{spec.Paths=map[string]*huma.PathItem{}}
  tools:=make([]*mcp.Tool,0)
  if %t {
   ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
@@ -72,5 +75,5 @@ func main(){
  }
  if err:=json.NewEncoder(os.Stdout).Encode(map[string]any{"openapi":spec,"tools":map[string]any{"tools":tools}});err!=nil{os.Exit(1)}
 }
-`, imports.String(), manifest.Name, !manifest.Transports.HTTP.Enabled, !manifest.Transports.MCP.Enabled, calls.String(), manifest.Transports.MCP.Enabled)
+`, imports.String(), manifest.Name, !manifest.Transports.HTTP.Enabled, !manifest.Transports.MCP.Enabled, calls.String(), !manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled)
 }

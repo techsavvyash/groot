@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	gomodel "github.com/techsavvyash/groot/backends/go/model"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
@@ -36,6 +37,17 @@ func Export(root string) (openapiJSON, toolsJSON []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	failures, err := gomodel.ErrorContracts(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	var annotations []byte
+	if len(failures) > 0 {
+		annotations, err = json.Marshal(failures)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	temp, err := os.MkdirTemp("", "groot-contracts-")
 	if err != nil {
 		return nil, nil, err
@@ -43,7 +55,7 @@ func Export(root string) (openapiJSON, toolsJSON []byte, err error) {
 	defer os.RemoveAll(temp)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	binary, err := compile(ctx, root, temp, manifest, plan)
+	binary, err := compile(ctx, root, temp, manifest, plan, string(annotations))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -66,9 +78,9 @@ func Export(root string) (openapiJSON, toolsJSON []byte, err error) {
 	return result.OpenAPI, result.Tools, nil
 }
 
-func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan []entry) (string, error) {
+func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan []entry, annotations string) (string, error) {
 	actual := filepath.Join(temp, "export.go")
-	if err := os.WriteFile(actual, []byte(program(manifest, plan)), 0600); err != nil {
+	if err := os.WriteFile(actual, []byte(program(manifest, plan, annotations)), 0600); err != nil {
 		return "", err
 	}
 	virtual := filepath.Join(root, "groot_contract_"+rand.Text()+".go")

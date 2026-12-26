@@ -20,7 +20,7 @@ import (
 	"github.com/techsavvyash/groot/runtimes/go/config"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
 	"github.com/techsavvyash/groot/runtimes/go/httpx"
-	"github.com/techsavvyash/groot/runtimes/go/mcpx"
+	"github.com/techsavvyash/groot/runtimes/go/telemetry"
 )
 
 type Config struct {
@@ -34,19 +34,22 @@ type Config struct {
 	// DisableHTTP and DisableMCP hide the corresponding public transport.
 	DisableHTTP bool
 	DisableMCP  bool
+	Telemetry   telemetry.Options
 
 	startup          context.Context
 	settings         *config.Store
 	configDirectory  string
 	nameFromManifest string
+	liveSink         func(telemetry.Observation)
 }
 
 type Runtime struct {
-	HTTP     huma.API
-	MCP      *mcp.Server
-	mux      *http.ServeMux
-	faults   *fault.Registry
-	settings *config.Store
+	HTTP      huma.API
+	MCP       *mcp.Server
+	mux       *http.ServeMux
+	faults    *fault.Registry
+	settings  *config.Store
+	telemetry *telemetry.Recorder
 }
 
 func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
@@ -56,6 +59,20 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 	}
 	if config.Name == "" {
 		config.Name = "Groot"
+	}
+	options := config.Telemetry
+	if config.liveSink != nil {
+		sink := options.Sink
+		options.Sink = func(event telemetry.Observation) {
+			config.liveSink(event)
+			if sink != nil {
+				sink(event)
+			}
+		}
+	}
+	recorder, err := telemetry.New(options)
+	if err != nil {
+		return nil, err
 	}
 	httpx.Install()
 	mux := http.NewServeMux()
@@ -74,6 +91,7 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 		httpMux = http.NewServeMux()
 	}
 	api := humago.New(httpMux, cfg)
+	observeHTTP(api, config.Name, registry, recorder)
 	server := mcp.NewServer(&mcp.Implementation{Name: config.Name, Version: cfg.Info.Version}, nil)
 	if config.settings != nil {
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -82,7 +100,7 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 			}
 		})
 	}
-	server.AddReceivingMiddleware(mcpx.Guard(registry))
+	server.AddReceivingMiddleware(observeMCP(server, config.Name, registry, recorder))
 	if !config.DisableMCP {
 		mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return server },
@@ -93,7 +111,7 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	return &Runtime{HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings}, nil
+	return &Runtime{HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings, telemetry: recorder}, nil
 }
 
 func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -113,13 +131,25 @@ func Run(build func(Config) (*Runtime, func(), error)) error {
 	if err != nil {
 		return err
 	}
+	live, closeLive := telemetry.OpenLiveSink(os.Getenv("GROOT_LIVE_FD"))
+	defer closeLive()
+	cfg.liveSink = live
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:8080"
 	}
 	rt, cleanup, err := build(cfg)
-	if cleanup != nil {
-		defer cleanup()
-	}
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+		if rt != nil && rt.telemetry != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := rt.telemetry.Flush(ctx); err != nil {
+				fmt.Fprintln(os.Stderr, "Groot telemetry flush failed")
+			}
+		}
+	}()
 	if err != nil {
 		return err
 	}
