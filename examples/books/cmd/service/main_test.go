@@ -24,6 +24,9 @@ func TestBooks(t *testing.T) {
 	request := func(method, path, body string, want int, out any) {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		// Match the local listener. httptest's default peer is off-loopback.
+		r.RemoteAddr = "127.0.0.1:4321"
+		r.Host = "127.0.0.1"
 		if body != "" {
 			r.Header.Set("Content-Type", "application/json")
 		}
