@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groot-docs.vercel.app/spec/ir/v1/application.schema.json",
+  "title": "Groot IR 1.0 — application provider exports",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["irVersion", "language", "modules"],
+  "properties": {
+    "irVersion": { "const": "1.0" },
+    "language": { "enum": ["go", "typescript"] },
+    "modules": { "type": "array", "items": { "$ref": "#/$defs/module" } }
+  },
+  "$defs": {
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "providers"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^module:[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$" },
+        "providers": { "type": "array", "items": { "$ref": "#/$defs/provider" } }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "constructor", "scope", "ports", "source"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^provider:[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*/[A-Z][A-Za-z0-9_]*$" },
+        "constructor": { "type": "string", "pattern": "^[^\\s]+$" },
+        "scope": { "const": "application" },
+        "ports": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^port:[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*/(inbound|outbound)/[A-Z][A-Za-z0-9_]*$" }
+        },
+        "source": { "$ref": "#/$defs/location" }
+      }
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line"],
+      "properties": {
+        "file": { "type": "string", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/:\\\\\\x00-\\x1f]+(?:/[^/:\\\\\\x00-\\x1f]+)*$" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

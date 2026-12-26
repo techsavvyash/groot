@@ -1,0 +1,28 @@
+package groot
+
+import "reflect"
+
+// Module is the static entry point for one feature. The compiler reads it
+// from source. Evaluating the declaration never invokes a constructor.
+type Module struct {
+	Name     string
+	Services []Provider
+}
+
+// Provider describes one constructor, even when it exposes several ports.
+// Wire is responsible for construction and cleanup.
+type Provider struct {
+	constructor any
+	ports       []PortRef
+}
+
+// PortRef records the declared interface without allocating an implementation.
+type PortRef struct{ contract reflect.Type }
+
+func Port[T any]() PortRef             { return PortRef{contract: reflect.TypeFor[T]()} }
+func Provide(constructor any) Provider { return Provider{constructor: constructor} }
+func (p Provider) As(ports ...PortRef) Provider {
+	p.ports = append([]PortRef(nil), ports...)
+	return p
+}
+func Services(providers ...Provider) []Provider { return append([]Provider(nil), providers...) }
