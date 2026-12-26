@@ -43,7 +43,7 @@ function httpRoutes(operations: readonly Operation[]) {
   const api = HttpApi.make("Groot")
     .annotate(OpenApi.Title, "Groot")
     .annotate(OpenApi.Version, "1.0.0")
-  const options = { openapiPath: "/openapi.json" } as const
+  const options = process.env.GROOT_ENV === "production" ? {} : { openapiPath: "/openapi.json" as const }
   const [first, ...rest] = exposed
   if (!first) return HttpApiBuilder.layer(api, options)
 

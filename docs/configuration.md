@@ -42,7 +42,7 @@ Run `groot generate service payments/charge` and add one file for the target lan
 Create `internal/payments/config.go`.
 
 ```go
-package payments
+package feature
 
 import c "github.com/techsavvyash/groot/runtimes/go/config"
 
