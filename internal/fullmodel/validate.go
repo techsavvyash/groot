@@ -101,7 +101,7 @@ func validate(model row) error {
 	}
 	aliases := map[string][]string{}
 	for _, definition := range rows(model, "types") {
-		if text(definition, "kind") == "alias" {
+		if slices.Contains([]string{"alias", "reference"}, text(definition, "kind")) {
 			aliases[text(definition, "id")] = []string{text(definition, "baseTypeId")}
 		}
 	}
@@ -111,7 +111,7 @@ func validate(model row) error {
 		}
 	}
 	if err := detectCycle(aliases); err != nil {
-		return fmt.Errorf("type aliases: %w", err)
+		return fmt.Errorf("type aliases or references: %w", err)
 	}
 	for _, family := range rows(model, "families") {
 		if err := validateFamily(family, keys, ids); err != nil {

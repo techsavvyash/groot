@@ -83,3 +83,22 @@ func TestInvalidSchemaDiagnosticDoesNotEchoRawValue(t *testing.T) {
 		t.Fatalf("unsafe or absent validation diagnostic: %v", err)
 	}
 }
+
+func TestAliasCyclesAndRecordReferences(t *testing.T) {
+	model := row{
+		"modules": []any{row{"id": "module:shop", "imports": []any{}, "exports": []any{}}},
+		"types": []any{
+			row{"id": "type:shop/A", "moduleId": "module:shop", "space": "domain", "kind": "alias", "baseTypeId": "type:shop/B"},
+			row{"id": "type:shop/B", "moduleId": "module:shop", "space": "domain", "kind": "reference", "baseTypeId": "type:shop/A"},
+		},
+	}
+	if _, err := Build(t.TempDir(), "shop", "go", model, nil); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("alias/reference cycle was accepted: %v", err)
+	}
+	model["types"].([]any)[0] = row{"id": "type:shop/A", "moduleId": "module:shop", "space": "domain", "kind": "record", "fields": []any{
+		row{"name": "child", "typeId": "type:shop/B", "optional": true, "nullable": true},
+	}}
+	if _, err := Build(t.TempDir(), "shop", "go", model, nil); err != nil {
+		t.Fatalf("record recursion should remain valid: %v", err)
+	}
+}

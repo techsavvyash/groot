@@ -94,3 +94,43 @@ func TestWorkspaceLinksAndStorageChecks(t *testing.T) {
 		t.Fatal("accepted a changed migration checksum")
 	}
 }
+
+func TestNestedTypeCompatibilityAndExactBounds(t *testing.T) {
+	build := func(bound string, swap, widen bool) Record {
+		first, second := "type:shop/Bound", "type:shop/Text"
+		if swap {
+			first, second = second, first
+		}
+		variants := []any{"type:shop/Text"}
+		if widen {
+			variants = append(variants, "type:shop/Bound")
+		}
+		return Record{"operations": []any{
+			Record{"id": "operation:shop/request", "inputTypeId": "type:shop/Result"},
+			Record{"id": "operation:shop/response", "outputTypeId": "type:shop/Variants"},
+		}, "types": []any{
+			Record{"id": "type:shop/Result", "kind": "result", "successTypeId": "type:shop/Instance", "errorTypeId": "type:shop/Text"},
+			Record{"id": "type:shop/Instance", "kind": "instance", "argumentTypeIds": []any{"type:shop/Tuple"}},
+			Record{"id": "type:shop/Tuple", "kind": "tuple", "memberTypeIds": []any{first, second}},
+			Record{"id": "type:shop/Bound", "kind": "scalar", "representation": "integer", "constraints": Record{"minimum": bound}},
+			Record{"id": "type:shop/Text", "kind": "scalar", "representation": "string"},
+			Record{"id": "type:shop/Variants", "kind": "discriminatedUnion", "discriminator": "kind", "memberTypeIds": variants},
+		}}
+	}
+	before := build("9007199254740992", false, false)
+	for _, test := range []struct {
+		name, want string
+		after      Record
+	}{
+		{"decimal", "input.successTypeId[0][0] changed constraints", build("9007199254740993", false, false)},
+		{"tuple", "input.successTypeId[0] reordered tuple members", build("9007199254740992", true, false)},
+		{"response union", "output added discriminatedUnion member", build("9007199254740992", false, true)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			diff := Compare(before, test.after)
+			if !slices.ContainsFunc(diff.Changes, func(change Difference) bool { return change.Breaking && change.Change == test.want }) {
+				t.Fatalf("missing %q in %+v", test.want, diff)
+			}
+		})
+	}
+}

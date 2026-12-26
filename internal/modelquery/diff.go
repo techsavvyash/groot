@@ -1,7 +1,10 @@
 package modelquery
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,7 +62,7 @@ func Compare(base, current Record) Diff {
 			required := next["required"] == true && next["default"] == nil && (old["required"] != true || old["default"] != nil)
 			for _, key := range []string{"type", "required", "sensitive", "lifecycle", "default", "min", "max", "when", "values", "aliases"} {
 				if !reflect.DeepEqual(old[key], next[key]) {
-					add("configuration", node.ID, "changed "+key, required || key == "type")
+					add("configuration", node.ID, "changed "+key, required || breakingConfigChange(key, old, next))
 				}
 			}
 		case "storage":
@@ -120,19 +123,23 @@ func (context wireComparison) compare(oldID, nextID, path string) {
 		}
 		return
 	}
-	for _, key := range []string{"kind", "representation", "format"} {
+	for _, key := range []string{"kind", "representation", "format", "discriminator"} {
 		if !reflect.DeepEqual(old[key], next[key]) {
 			context.report(path+" changed "+key, true)
 		}
 	}
 	context.constraints(old, next, path)
-	context.union(old, next, path)
+	context.members(old, next, path)
+	context.sequence(old, next, path, "argumentTypeIds")
 	if old["nullable"] != next["nullable"] {
 		breaking := context.request && old["nullable"] == true || !context.request && next["nullable"] == true
 		context.report(path+" changed nullability", breaking)
 	}
 	oldValues, _ := old["values"].([]any)
 	newValues, _ := next["values"].([]any)
+	if Text(old, "kind") == "literal" && Text(next, "kind") == "literal" && !reflect.DeepEqual(oldValues, newValues) {
+		context.report(path+" changed literal value", true)
+	}
 	for _, value := range oldValues {
 		if !containsValue(newValues, value) {
 			context.report(path+" removed enum value", context.request)
@@ -150,7 +157,7 @@ func (context wireComparison) compare(oldID, nextID, path string) {
 		}
 		context.report(path+" added enum value", !context.request && breaking)
 	}
-	for _, key := range []string{"baseTypeId", "keyTypeId", "elementTypeId"} {
+	for _, key := range []string{"baseTypeId", "keyTypeId", "elementTypeId", "successTypeId", "errorTypeId"} {
 		context.compare(Text(old, key), Text(next, key), path+"."+key)
 	}
 	beforeFields, afterFields := keyed(Rows(old, "fields"), "name"), keyed(Rows(next, "fields"), "name")
@@ -179,23 +186,94 @@ func (context wireComparison) compare(oldID, nextID, path string) {
 	}
 }
 
-func (context wireComparison) union(old, next Record, path string) {
-	if Text(old, "kind") != "union" || Text(next, "kind") != "union" {
+func (context wireComparison) members(old, next Record, path string) {
+	kind := Text(old, "kind")
+	if kind != Text(next, "kind") {
+		return
+	}
+	if kind == "tuple" {
+		context.sequence(old, next, path, "memberTypeIds")
+		return
+	}
+	if kind != "union" && kind != "discriminatedUnion" && kind != "intersection" {
 		return
 	}
 	before, after := stringList(old, "memberTypeIds"), stringList(next, "memberTypeIds")
+	intersection := kind == "intersection"
 	for _, member := range before {
 		if !slices.Contains(after, member) {
-			context.report(path+" removed union member", context.request)
+			context.report(path+" removed "+kind+" member", context.request != intersection)
 		} else {
 			context.compare(member, member, path+"."+member)
 		}
 	}
 	for _, member := range after {
 		if !slices.Contains(before, member) {
-			context.report(path+" added union member", !context.request)
+			context.report(path+" added "+kind+" member", context.request == intersection)
 		}
 	}
+}
+
+func (context wireComparison) sequence(old, next Record, path, key string) {
+	before, after := stringList(old, key), stringList(next, key)
+	kind := "generic arguments"
+	if key == "memberTypeIds" {
+		kind = "tuple members"
+	}
+	if len(before) != len(after) {
+		context.report(path+" changed number of "+kind, true)
+	}
+	if !slices.Equal(before, after) && len(before) == len(after) {
+		left, right := slices.Clone(before), slices.Clone(after)
+		slices.Sort(left)
+		slices.Sort(right)
+		if slices.Equal(left, right) {
+			context.report(path+" reordered "+kind, true)
+		}
+	}
+	for i := range min(len(before), len(after)) {
+		context.compare(before[i], after[i], fmt.Sprintf("%s[%d]", path, i))
+	}
+}
+
+func exactNumber(value any) (*big.Rat, bool) {
+	switch number := value.(type) {
+	case int:
+		return new(big.Rat).SetInt64(int64(number)), true
+	case int64:
+		return new(big.Rat).SetInt64(number), true
+	case json.Number:
+		return new(big.Rat).SetString(string(number))
+	case string:
+		return new(big.Rat).SetString(number)
+	case float64:
+		rat := new(big.Rat).SetFloat64(number)
+		return rat, rat != nil
+	default:
+		return nil, false
+	}
+}
+
+func breakingConfigChange(key string, old, next Record) bool {
+	switch key {
+	case "type":
+		return true
+	case "aliases", "values":
+		before, after := stringList(old, key), stringList(next, key)
+		return slices.ContainsFunc(before, func(value string) bool { return !slices.Contains(after, value) })
+	case "min", "max":
+		a, aok := exactNumber(old[key])
+		b, bok := exactNumber(next[key])
+		if !bok {
+			return false
+		}
+		if !aok {
+			return true
+		}
+		comparison := b.Cmp(a)
+		return key == "min" && comparison > 0 || key == "max" && comparison < 0
+	}
+	return false
 }
 
 func (context wireComparison) constraints(old, next Record, path string) {
@@ -224,20 +302,21 @@ func (context wireComparison) constraints(old, next Record, path string) {
 		case b == nil:
 			tighter = false
 		case strings.HasPrefix(key, "min") || strings.HasPrefix(key, "max"):
-			number := func(value any) float64 {
-				switch n := value.(type) {
-				case int64:
-					return float64(n)
-				case float64:
-					return n
-				default:
-					return 0
-				}
+			prior, priorOK := exactNumber(a)
+			following, followingOK := exactNumber(b)
+			if !priorOK || !followingOK {
+				breaking = true
+				continue
 			}
-			tighter = number(b) > number(a)
+			comparison := following.Cmp(prior)
+			if comparison == 0 {
+				continue
+			}
+			tighter = comparison > 0
 			if strings.HasPrefix(key, "max") {
-				tighter = number(b) < number(a)
+				tighter = comparison < 0
 			}
+
 		default:
 			breaking = true
 			continue
