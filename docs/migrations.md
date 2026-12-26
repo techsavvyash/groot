@@ -1,0 +1,79 @@
+---
+title: "19 · PostgreSQL and recovery"
+---
+
+# Give a service durable storage
+
+First define the guarantee the service needs. A saved quote might need to survive a restart. A stock reservation might also need an atomic availability check, a receipt and an event. The two examples below have different contracts.
+
+## Start with a swappable store in Go
+
+Run these commands in a new [Go service](quickstart.md). `--driver postgres` asks for the pgx implementation explicitly. A provider's name alone has no effect on its driver.
+
+```sh
+groot generate service payments/quote
+groot generate port outbound payments/payment-store
+groot generate port outbound payments/refund-store
+groot generate adapter outbound payments/memory --family repository \
+  --implements PaymentStore,RefundStore --default
+groot generate adapter outbound payments/postgres --family repository --driver postgres
+groot generate http payments/quote
+groot config sync
+```
+
+Edit `internal/payments/app/quote.go` to receive the ports the service uses. For example, `NewQuote(writer outbound.PaymentStore, reader outbound.RefundStore)` can save through the first and load through the second. Pass a test double to the updated constructor in `quote_test.go`. Then run `groot wire`, `groot check`, `groot test` and `groot build`. The [executable walkthrough](https://github.com/techsavvyash/groot/blob/main/tests/storage/generated.py) includes the complete service and test. The shared memory instance makes a write through one port visible to the other. Both ports refer to the selected implementation in the running graph.
+
+The generated ports provide `Load` and `Save` for a string key and value. The PostgreSQL adapter uses a primary key and an upsert. Custom methods need their own SQL and tests. Use `--implements PaymentStore --bind --driver postgres` for one direct binding without a provider family.
+
+With the default memory selection, run the service without a database. To activate persistent storage, apply its migration and provide the following settings at startup through the deployment environment.
+
+| Key | Use |
+| --- | --- |
+| `GROOT_PAYMENTS__REPOSITORY__PROVIDER` | Set to `postgres` to select the generated adapter |
+| `GROOT_PAYMENTS__POSTGRES__DSN` | Supply the service's connection secret when this adapter is selected |
+| `GROOT_MIGRATION_DSN` | Supply a separate connection to the migration command using a role allowed to change the schema |
+
+The application's selected schema must match the migration target. An unreachable database or a missing table stops acquisition. Switching providers on restart leaves the previous data in place. Plan any data transfer separately.
+
+## Review and apply migrations
+
+The CLI discovers project SQL in `migrations/` and adapter SQL under `internal/<module>/adapters/outbound/<adapter>/` or `src/modules/<module>/adapters/outbound/<adapter>/`. Number each directory independently. Append new files such as `002_add_reference.sql` after those already applied in that directory. The plan orders the files and reports SHA-256 checksums. Keep the application name stable because it identifies the project's migration history.
+
+```sh
+groot migrate plan --schema public --json
+groot migrate status --schema public
+groot migrate apply --schema public --expect "$PLAN_ID"
+groot migrate verify --schema public
+```
+
+Set `PLAN_ID` to the reviewed plan's `id`. Planning is offline. Status and verification read the database without creating history. The schema must already exist. Apply takes a PostgreSQL transaction lock for that database and schema, then commits pending statements and `groot_schema_migrations` together. Concurrent runners recheck the history after acquiring the lock. Verification fails on pending or altered migrations. Restore any edited historical file from version control and append a corrective migration.
+
+Review the SQL itself. The CLI flags changes outside its supported additive forms. For flagged work, supply `--allow-destructive`, `--schema` and `--expect` after explicit review and a recovery drill. Transaction control and commands such as `CREATE INDEX CONCURRENTLY` cannot run inside this transaction. The app never applies a migration on startup.
+
+## Keep a rollback window
+
+1. Take a backup and restore it to an isolated database. Verify row contents, indexes, constraints and sequence positions. Record the restored database time and the elapsed recovery time.
+2. Add compatible tables or columns first. Start the old binary against the expanded schema. Confirm it still reads and writes correctly.
+3. Deploy the new binary. Backfill and verify data before switching readers. Keep the old representation valid for the agreed rollback period.
+4. To roll back the release during that window, restore the tested application artifact and configuration. Keep the compatible additions. If a write has an uncertain outcome, look up its receipt after authorizing the caller again.
+5. Retire the old format only after dependent clients and rollback requirements have been reviewed. A database restore is a separate operator decision because it may discard later writes.
+
+## When one write has several effects
+
+The [inventory fixture](https://github.com/techsavvyash/groot/tree/main/tests/storage) keeps application code independent of its transaction adapter. `storage.NewSQL` binds narrow ports to one SQL transaction. `storage.NewMemory` and `storage.BindMemory` provide a draft copy and matching ports in tests. The application authorizes, checks a version and commits the updated aggregate, retry receipt, audit entry and outbox event together. A duplicate key with a different intent fails.
+
+Use the [shared DDL](https://github.com/techsavvyash/groot/blob/main/runtimes/go/storage/postgres.sql) as a reviewed migration for the Go delivery helpers. It is also available from `storage.PostgresSchema()`. An application supplies the publisher, its retry policy and a worker to call `Relay.RunOnce`. Publish outside the claim transaction and acknowledge only after durable confirmation. Expiring leases can cause redelivery. Preserve the event ID. A consumer can use `storage.Consume` to commit its inbox record and local change together.
+
+| Operator evidence | Action |
+| --- | --- |
+| Temporary outage | Use bounded retry with backoff before quarantine |
+| Corrected, replayable quarantined event | Use `Outbox.Replay` with an authorized operator and a reason |
+| External effect may have occurred | Record `ErrUncertainEffect`, quarantine and check the downstream provider before deciding |
+| Provider confirms the effect happened | `Reconcile` with `ConfirmedApplied` completes it and prevents replay |
+| Provider confirms it never happened | `Reconcile` with `ConfirmedNotApplied` audits the decision and allows the same event ID to run again |
+
+This provides local atomicity. A remote provider must supply its own idempotency or reconciliation evidence. The service owns operator authentication and authorization.
+
+For projections, scope each read by workspace, caller visibility, query, filters and projection version. The Go `CursorCodec` signs an expiring position. Put only non-sensitive sort keys in a cursor because its contents remain visible. `ReadThrough` uses the same scope for caching. Choose a finite TTL and bypass the cache for sensitive or immediately consistent reads. The backing read remains available during a cache failure.
+
+[Architecture guarantees](architecture.md) · [Provider selection](providers.md) · [Verification](implementation.md)

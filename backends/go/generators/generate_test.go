@@ -27,7 +27,9 @@ func TestGenerateFamilyAndPortBinding(t *testing.T) {
 		{"port", "payments/payment-store", "outbound"},
 		{"port", "payments/refund-store", "outbound"},
 		{"adapter", "payments/memory", "outbound", "--family", "repository", "--implements", "PaymentStore,RefundStore", "--default"},
-		{"adapter", "payments/postgres", "outbound", "--family", "repository"},
+		{"adapter", "payments/postgres", "outbound", "--family", "repository", "--driver", "postgres"},
+		{"port", "payments/cache-store", "outbound"},
+		{"adapter", "payments/cache", "outbound", "--implements", "CacheStore", "--bind", "--driver", "postgres"},
 		{"http", "payments/compare", "--uses", "Quote,Preview"},
 	} {
 		if err := GenerateAt(".", step[0], step[1], step[2:]...); err != nil {
@@ -36,7 +38,7 @@ func TestGenerateFamilyAndPortBinding(t *testing.T) {
 	}
 	modules, err := declarations.Read(".")
 	must(t, err)
-	if len(modules) != 1 || len(modules[0].Providers) != 1 || len(modules[0].Providers[0].Ports) != 2 {
+	if len(modules) != 1 || len(modules[0].Providers) != 2 || len(modules[0].Providers[0].Ports) != 2 {
 		t.Fatalf("port binding duplicated the service: %+v", modules)
 	}
 	families := modules[0].Families
@@ -45,17 +47,27 @@ func TestGenerateFamilyAndPortBinding(t *testing.T) {
 	}
 	definitions, err := declarations.ReadConfig(".")
 	must(t, err)
-	if len(definitions) != 1 || definitions[0].Key != "payments.repository.provider" ||
-		definitions[0].Default != "memory" || strings.Join(definitions[0].Values, ",") != "memory,postgres" {
-		t.Fatalf("incorrect generated selector: %+v", definitions)
+	if len(definitions) != 3 || definitions[0].Key != "payments.cache.dsn" || !definitions[0].Sensitive ||
+		definitions[1].Key != "payments.postgres.dsn" || definitions[1].When == nil || definitions[1].When.Equals != "postgres" ||
+		definitions[2].Key != "payments.repository.provider" || definitions[2].Default != "memory" ||
+		strings.Join(definitions[2].Values, ",") != "memory,postgres" {
+		t.Fatalf("incorrect generated selector or deployment keys: %+v", definitions)
 	}
-	for name, want := range map[string]string{"memory": "map[string]string", "postgres": "is not implemented"} {
+	for name, want := range map[string]string{"memory": "map[string]string", "postgres": "github.com/jackc/pgx/v5/stdlib", "cache": "github.com/jackc/pgx/v5/stdlib"} {
 		data, err := os.ReadFile(filepath.Join("internal/payments/adapters/outbound", name, name+".go"))
 		must(t, err)
 		if !strings.Contains(string(data), want) {
 			t.Errorf("%s implementation should contain %q", name, want)
 		}
 	}
+	for _, name := range []string{"postgres", "cache"} {
+		data, err := os.ReadFile(filepath.Join("internal/payments/adapters/outbound", name, "001_payments_"+name+"_entries.sql"))
+		must(t, err)
+		if !strings.Contains(string(data), "CREATE TABLE payments_"+name+"_entries") {
+			t.Fatal("missing service-owned PostgreSQL migration")
+		}
+	}
+
 	must(t, Injector(".", true))
 	must(t, Injector(".", false))
 	for _, args := range [][]string{{"tool", "wire", "gen", "-generate_command=go tool wire", "./cmd/service"}, {"test", "./..."}} {

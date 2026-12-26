@@ -39,6 +39,7 @@ const usage = `Usage:
   groot diff --base FILE_OR_GITREF [--json] [--fail-on breaking]
   groot workspace inspect|graph|check
   groot storage check
+  groot migrate plan|status|apply|verify [--schema NAME] [--json]
   groot routes [--env ENV] [--json]
   groot openapi [--json]
   groot mcp tools [--json]
@@ -80,7 +81,14 @@ func Run(args []string) error {
 		return runPlanCommand(args[0], args[1:])
 	case "routes", "openapi", "tools", "mcp", "contracts":
 		return runContract(args[0], args[1:])
-	case "graph", "impact", "context", "workspace", "storage":
+	case "migrate":
+		return runMigration(args[1:])
+	case "storage":
+		if len(args) > 1 && args[1] == "migrate" {
+			return runMigration(args[2:])
+		}
+		return runQuery(args[0], args[1:])
+	case "graph", "impact", "context", "workspace":
 		return runQuery(args[0], args[1:])
 	case "explain":
 		return explainRule(args[1:])

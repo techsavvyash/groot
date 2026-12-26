@@ -150,9 +150,12 @@ func (g generation) createFiles(base string, sources []source) ([]filetree.Chang
 		if old.Exists() {
 			return nil, fmt.Errorf("cannot create %s without overwriting existing files", path)
 		}
-		data, err := format.Source([]byte(source.body))
-		if err != nil {
-			return nil, fmt.Errorf("format %s: %w", path, err)
+		data := []byte(source.body)
+		if filepath.Ext(source.path) == ".go" {
+			data, err = format.Source(data)
+			if err != nil {
+				return nil, fmt.Errorf("format %s: %w", path, err)
+			}
 		}
 		result = append(result, filetree.Change{Path: path, Old: old, New: filetree.ExistingFile(data, 0644)})
 	}

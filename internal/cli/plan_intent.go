@@ -116,6 +116,19 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 				return fmt.Errorf("native adapter implements %v, requested %v", actual, ports)
 			}
 		}
+		if runner.language == "go" {
+			sourcePath := filepath.Join(dir, "internal", feature, "adapters", "outbound", name, name+".go")
+			tree, err := parser.ParseFile(token.NewFileSet(), sourcePath, nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			postgres := slices.ContainsFunc(tree.Imports, func(item *ast.ImportSpec) bool {
+				return strings.Trim(item.Path.Value, `"`) == "github.com/jackc/pgx/v5/stdlib"
+			})
+			if postgres != (optionValue(step.Args, "--driver") == "postgres") {
+				return fmt.Errorf("native adapter driver differs from requested driver")
+			}
+		}
 		if family != "" {
 			familyRow := index.Items["family:"+feature+"/"+family]
 			if familyRow == nil {

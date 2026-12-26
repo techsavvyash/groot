@@ -15,7 +15,7 @@ import (
 
 type adapterOptions struct {
 	ports               []string
-	family              string
+	family, driver      string
 	bind, defaultChoice bool
 }
 
@@ -57,6 +57,11 @@ func parseAdapterArgs(args []string) (adapterOptions, error) {
 				}
 				opts.ports = append(opts.ports, name)
 			}
+		case "--driver":
+			if opts.driver != "" || value != "postgres" {
+				return opts, errors.New("--driver requires postgres")
+			}
+			opts.driver = value
 		case "--family":
 			if opts.family != "" || !namePattern.MatchString(value) {
 				return opts, errors.New("--family requires one lower-case kebab-case name")
@@ -124,7 +129,7 @@ func (g generation) planAdapterFamily(feature, name string, opts adapterOptions,
 	familySymbol := "groot" + title(opts.family) + "Family"
 	selector := familySymbol + "Choice"
 	if family != nil {
-		change, err := g.extendFamily(file, name, constructorPath, opts.defaultChoice)
+		change, err := g.extendFamily(file, name, constructorPath, opts.defaultChoice, opts.driver == "postgres")
 		return []filetree.Change{change}, err
 	}
 	pkg, err := g.packageName(base, "feature")
@@ -134,6 +139,10 @@ func (g generation) planAdapterFamily(feature, name string, opts adapterOptions,
 	var ports strings.Builder
 	for _, port := range opts.ports {
 		fmt.Fprintf(&ports, "groot.Port[outbound.%s](),\n", port)
+	}
+	candidateConfig := ""
+	if opts.driver == "postgres" {
+		candidateConfig = ".Config(candidate.Config)"
 	}
 	defaultOption := ""
 	if opts.defaultChoice {
@@ -150,10 +159,10 @@ var %s = c.Provider[any](%q,c.Values(%q)%s)
 var %s = groot.Family(%q).As(
 %s
 ).Providers(
- groot.Provide(candidate.New%s).Named(%q),
+ groot.Provide(candidate.New%s).Named(%q)%s,
 ).Select(%s)
 `, pkg, runtimeModule, runtimeModule+"/config", g.featurePath(feature)+"ports/outbound", constructorPath,
-		selector, opts.family+".provider", name, defaultOption, familySymbol, opts.family, ports.String(), title(name), name, selector)
+		selector, opts.family+".provider", name, defaultOption, familySymbol, opts.family, ports.String(), title(name), name, candidateConfig, selector)
 	changes, err := g.createFiles(base, []source{{filepath.Base(file), data}})
 	if err != nil {
 		return nil, err
@@ -281,7 +290,7 @@ func (g generation) familyConfig(feature, pkg, selector string) (filetree.Change
 	return filetree.Change{}, fmt.Errorf("%s: add the provider selector to the handwritten Config group", path)
 }
 
-func (g generation) extendFamily(path, name, constructorPath string, makeDefault bool) (filetree.Change, error) {
+func (g generation) extendFamily(path, name, constructorPath string, makeDefault, configured bool) (filetree.Change, error) {
 	origin, err := filetree.Read(g.root, path)
 	if err != nil {
 		return filetree.Change{}, err
@@ -303,6 +312,9 @@ func (g generation) extendFamily(path, name, constructorPath string, makeDefault
 		return filetree.Change{}, fmt.Errorf("%s: provider family and selector must use static declarations", path)
 	}
 	entry := fmt.Sprintf("%s.Provide(%s.New%s).Named(%q)", groot, aliases[constructorPath], title(name), name)
+	if configured {
+		entry += fmt.Sprintf(".Config(%s.Config)", aliases[constructorPath])
+	}
 	data = appendCallArg(data, set, providers, entry)
 	set, file, err = parseSource(data)
 	if err != nil {

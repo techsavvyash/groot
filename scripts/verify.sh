@@ -39,6 +39,7 @@ python3 tests/model/contract.py
 python3 tests/model/authoring.py
 python3 tests/model/shapes.py
 python3 tests/model/native.py
+python3 tests/model/modules.py go
 python3 tests/model/query_regressions.py
 python3 tests/architecture/check.py
 python3 tests/config/check.py
@@ -55,6 +56,8 @@ python3 tests/delivery/upgrade.py
 (cd tests/storage/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -v initdb >/dev/null; then
   python3 tests/storage/recovery.py
+  python3 tests/storage/postgres.py -- go test -race -count=1 ./internal/migration
+  python3 tests/storage/generated.py
   (cd tests/storage/go && GOWORK=off python3 ../postgres.py -- go test -race -count=1 ./...)
   python3 tests/storage/cross.py --language go
 else

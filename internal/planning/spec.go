@@ -115,6 +115,11 @@ func validAdapterFlags(args []string) bool {
 				}
 			}
 			args = args[1:]
+		case "--driver":
+			if len(args) < 2 || args[1] != "postgres" {
+				return false
+			}
+			args = args[1:]
 		case "--bind", "--default":
 		default:
 			return false

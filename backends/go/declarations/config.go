@@ -320,6 +320,14 @@ func (r *configReader) group(expr ast.Expr, prefix, feature string) error {
 	}
 	prefix = configJoin(prefix, local)
 	for _, child := range call.Args[1:] {
+		if external, ok := r.externalKey(child); ok {
+			fields, err := r.readExternalKey(external, prefix)
+			if err != nil {
+				return err
+			}
+			r.locals = append(r.locals, fields...)
+			continue
+		}
 		call, constructor, err := r.staticCall(child)
 		if err != nil {
 			return err
@@ -335,6 +343,53 @@ func (r *configReader) group(expr ast.Expr, prefix, feature string) error {
 		}
 	}
 	return nil
+}
+
+func (r configReader) externalKey(expr ast.Expr) (types.Object, bool) {
+	ref, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok {
+		return nil, false
+	}
+	decl, ok := r.TypesInfo.Uses[ref.Sel].(*types.Var)
+	if !ok || decl.Pkg() == nil || decl.Pkg() == r.Types || decl.Parent() != decl.Pkg().Scope() {
+		return nil, false
+	}
+	return decl, true
+}
+
+func (r configReader) readExternalKey(ref types.Object, prefix string) ([]config.Definition, error) {
+	pkgs, err := source.Load(r.root, ref.Pkg().Path())
+	if err != nil {
+		return nil, err
+	}
+	pkg := pkgs[0]
+	if len(pkg.Errors) != 0 {
+		return nil, fmt.Errorf("%s: imported configuration declaration does not type-check", ref.Pkg().Path())
+	}
+	if err := source.Ready(pkg); err != nil {
+		return nil, err
+	}
+	foreign := packageConfigReader(pkg, r.root)
+	symbol := pkg.Types.Scope().Lookup(ref.Name())
+	expr := foreign.values[symbol]
+	if expr == nil {
+		return nil, fmt.Errorf("%s.%s must have a static configuration initializer", ref.Pkg().Path(), ref.Name())
+	}
+	foreign.tracked[symbol] = true
+	call, name, err := foreign.staticCall(expr)
+	if err != nil {
+		return nil, err
+	}
+	if err := foreign.key(call, name, prefix); err != nil {
+		return nil, err
+	}
+	if len(foreign.conditions) != 0 {
+		return nil, foreign.fail(call, "imported configuration keys must use fully qualified condition keys")
+	}
+	if err := foreign.checkAssignments(); err != nil {
+		return nil, err
+	}
+	return foreign.locals, nil
 }
 
 func configJoin(prefix, key string) string {

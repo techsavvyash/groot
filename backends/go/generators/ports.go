@@ -218,17 +218,34 @@ func (g generation) planAdapter(feature, name string, opts adapterOptions) ([]fi
 		}
 		return s
 	}
-	adapter, test := memoryAdapter, memoryAdapterTest
-	if !isMemoryContract(contract.contract) || (name != "memory" && !strings.HasPrefix(name, "memory-")) {
-		adapter = scaffoldAdapter(pkgName, symbol, contract)
-		test = adapterTest
+	var files []source
+	if opts.driver == "postgres" {
+		files, err = postgresFiles(pkgName, symbol, feature, name, contract, opts.family != "")
+		if err != nil {
+			return nil, err
+		}
 	} else {
-		adapter = strings.Replace(replace(adapter), "CONTRACT_ASSERTIONS", adapterAssertions(symbol, contract.names), 1)
+		adapter, test := memoryAdapter, memoryAdapterTest
+		if !isMemoryContract(contract.contract) || (name != "memory" && !strings.HasPrefix(name, "memory-")) {
+			adapter = scaffoldAdapter(pkgName, symbol, contract)
+			test = adapterTest
+		} else {
+			adapter = strings.Replace(replace(adapter), "CONTRACT_ASSERTIONS", adapterAssertions(symbol, contract.names), 1)
+		}
+		files = []source{{name + ".go", adapter}, {name + "_test.go", replace(test)}}
 	}
-	changes, err := g.createFiles(dir, []source{{name + ".go", adapter}, {name + "_test.go", replace(test)}})
+	changes, err := g.createFiles(dir, files)
 	if err != nil {
 		return nil, err
 	}
+	if opts.driver == "postgres" {
+		dependencies, err := g.postgresDependencies()
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, dependencies...)
+	}
+
 	constructorPath := g.featurePath(feature) + "adapters/outbound/" + name
 	if opts.family != "" {
 		familyChanges, err := g.planAdapterFamily(feature, name, opts, family, constructorPath)
@@ -236,6 +253,13 @@ func (g generation) planAdapter(feature, name string, opts adapterOptions) ([]fi
 	}
 	if !opts.bind {
 		return changes, nil
+	}
+	if opts.driver == "postgres" {
+		config, err := g.bindPostgresConfig(feature, name, constructorPath)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, config)
 	}
 	if len(contract.names) > 1 {
 		return nil, errors.New("bind multiple outbound ports through a provider family")
