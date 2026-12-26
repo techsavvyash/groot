@@ -59,7 +59,7 @@ test("wire composes module settings and startup validates before acquisition", a
     const moduleFile = path.join(moduleDir, "module.ts")
     fs.writeFileSync(
       moduleFile,
-      `import { Groot, Config } from "@groot/typescript-runtime"; import * as Context from "effect/Context"; import * as Effect from "effect/Effect"; import { Settings } from "../../settings.js"; import { CreateService } from "./app/create.js"; import { Create } from "./ports/inbound/create.js";
+      `import { Groot, Config } from "@groot/typescript-runtime"; import * as Context from "effect/Context"; import * as Effect from "effect/Effect"; import { PaymentsSettings as Settings } from "../../settings.js"; import { CreateService } from "./app/create.js"; import { Create } from "./ports/inbound/create.js";
 class Store extends Context.Service<Store, { read(): string }>()("Store") {}
 const selector = Config.selector(Settings, "backend", "payments.backend") as Effect.Effect<"memory", Config.ConfigError, Settings>;
 const Repository = Groot.family("repository").as(Store).providers(Groot.provide(Effect.succeed({ read: () => "memory" })).named("memory")).select(selector);
@@ -75,6 +75,9 @@ export const Module = Groot.module({ name: "payments", services: Groot.services(
       path.join(moduleDir, "config.ts"),
       `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("payments", { limit: Config.integer("limit", { min: 1, required: true }), backend: Config.provider("backend", { values: ["memory", "ghost"], default: "ghost" }) })\n`,
     )
+    assert.equal(run(project, "generate", "module", "shipping-profiles").status, 0)
+    assert.equal(run(project, "generate", "config", "shipping-profiles").status, 0)
+    fs.writeFileSync(path.join(project, "src/modules/shipping-profiles/config.ts"), `import { Config } from "@groot/typescript-runtime"; export const Settings = Config.group("shipping_profiles", { limit: Config.integer("limit", { default: 5 }) });`)
     assert.equal(run(project, "wire").status, 0)
     assert.match(fs.readFileSync(moduleFile, "utf8"), /retained edit/)
     let result = spawnSync("npm", ["install", "--ignore-scripts"], {

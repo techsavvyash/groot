@@ -122,4 +122,30 @@ GROOT_PAYMENTS__STORAGE__PROVIDER=postgres groot run
 
 Validate every candidate structurally. Reject duplicate names, missing port implementations, an unsupported default or a cyclic selector. At startup acquire only the selected branch. The Go generator creates a Wire injector for each combination of candidates. Only the selected injector runs, and Wire shares upstream dependencies within it. The generator rejects more than 64 combinations in one application. In Effect, select a lazy layer and publish all tags from one acquired object. Never eagerly open unused pools.
 
+## Generate and test a family
+
+Start in a new Go or TypeScript service. This example uses the family name `repository`. Groot derives the setting `payments.repository.provider` from the module and family names.
+
+```sh
+groot generate module payments --layout split
+groot generate service payments/quote
+groot generate port inbound payments/preview --implementation Quote
+groot generate port outbound payments/payment-store
+groot generate port outbound payments/refund-store
+groot generate adapter outbound payments/memory --family repository --implements PaymentStore,RefundStore --default
+groot generate adapter outbound payments/postgres --family repository
+groot generate http payments/compare --uses Quote,Preview
+groot generate mcp payments/quote
+groot wire
+groot config sync
+groot check
+GROOT_PAYMENTS__REPOSITORY__PROVIDER=postgres groot inspect providers --env test --json
+groot test --provider payments/repository=memory
+groot test --all-providers
+```
+
+`Quote` and `Preview` refer to one service provider. Both store ports belong to one family. Its first candidate establishes the set of ports, and subsequent candidates inherit it. The HTTP comparison uses both inbound ports. The MCP tool uses just Quote. Bind the storage dependencies to the service that needs them. A candidate named `postgres` creates an adapter skeleton. Supply the database implementation before relying on it for persistence.
+
+The [generation test](https://github.com/techsavvyash/groot/blob/main/tests/generation/families.py) checks the static graph, both deployment selections, invalid overrides and the test matrix in a fresh project for each target. It also verifies that a deployment override leaves the static IR unchanged.
+
 Named injection, collections, request-time routing and live switching remain outside the current scope. [Configuration and selection →](configuration.md)

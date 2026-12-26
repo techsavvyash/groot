@@ -20,14 +20,14 @@ test("exports generated contracts without executing project code and rejects sta
     const config = path.join(root, "src/modules/shipping/config.ts")
     fs.writeFileSync(
       config,
-      `throw new Error("project code executed"); export const Settings = {};`,
+      `import { Config } from "@groot/typescript-runtime"; throw new Error("project code executed"); export const Settings = Config.group("shipping", {});`,
     )
-    assert.equal(run(root, "wire").status, 0)
     const install = spawnSync("npm", ["install", "--ignore-scripts"], {
       cwd: root,
       encoding: "utf8",
     })
     assert.equal(install.status, 0, install.stderr)
+    assert.equal(run(root, "wire").status, 0)
     const result = await contracts(root)
     assert.ok(result.openapi.paths["/v1/shipping/quote"])
     assert.deepEqual(

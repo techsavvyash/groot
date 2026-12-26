@@ -15,12 +15,15 @@ export function inspectConfig(root: string): Definition[] {
   const modules = path.join(path.resolve(root), "src/modules")
   if (!fs.existsSync(modules)) return []
   const out: Definition[] = []
-  for (const entry of fs
-    .readdirSync(modules, { withFileTypes: true })
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+  const configFiles: string[] = []
+  for (const entry of fs.readdirSync(modules, { withFileTypes: true }).sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
     if (!entry.isDirectory()) continue
     const file = path.join(modules, entry.name, "config.ts")
-    if (!fs.existsSync(file)) continue
+    if (fs.existsSync(file)) configFiles.push(file)
+    const familyDir = path.join(modules, entry.name, "families")
+    if (fs.existsSync(familyDir)) for (const name of fs.readdirSync(familyDir).sort()) if (name.endsWith("-config.ts")) configFiles.push(path.join(familyDir, name))
+  }
+  for (const file of configFiles) {
     const source = ts.createSourceFile(
       file,
       fs.readFileSync(file, "utf8"),

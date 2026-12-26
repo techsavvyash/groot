@@ -49,7 +49,7 @@ export function model(root: string) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       if (e.isDirectory() && !["node_modules", "dist", ".git"].includes(e.name))
         walk(path.join(dir, e.name))
-      else if (e.isFile() && e.name === "module.ts")
+      else if (e.isFile() && (e.name === "module.ts" || e.name === "services.ts" && fs.existsSync(path.join(dir, "module.ts")) && /["']\.\/services(?:\.js|\.ts)?["']/.test(fs.readFileSync(path.join(dir, "module.ts"), "utf8"))))
         files.push(path.join(dir, e.name))
     }
   }

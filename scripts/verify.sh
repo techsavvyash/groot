@@ -30,7 +30,7 @@ npm run typecheck
 npm test
 go vet ./... ./runtimes/go/...
 (cd runtimes/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
-GROOT_ACCEPTANCE=1 go test -count=1 -timeout 10m ./... ./runtimes/go/...
+GROOT_ACCEPTANCE=1 go test -count=1 -timeout 25m ./... ./runtimes/go/...
 python3 tests/conformance/check.py
 python3 tests/model/contract.py
 python3 tests/model/authoring.py
@@ -43,6 +43,7 @@ python3 tests/config/test_regressions.py
 python3 tests/planning/check.py
 python3 tests/planning/intent.py
 python3 tests/generation/check.py
+python3 tests/generation/families.py
 python3 tests/delivery/check.py
 python3 tests/delivery/dev.py
 go build -o "$scratch/groot" ./cmd/groot

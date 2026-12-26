@@ -583,3 +583,16 @@ export function selector<I, F extends Fields, K extends keyof F>(tag: Context.Ke
   return result
 
 }
+
+type Namespaced<P extends string, F extends Fields> = { readonly [K in keyof F as K extends string ? `${P}.${K}` : never]: F[K] }
+/** Namespace field names while retaining their canonical configuration keys. */
+export function namespace<const P extends string, F extends Fields>(prefix: P, group: Group<F>): Group<Namespaced<P, F>> {
+  const fields = Object.fromEntries(Object.entries(group.fields).map(([name, key]) => [`${prefix}.${name}`, key]))
+  return Object.freeze({ prefix: group.prefix, fields, definitions: group.definitions }) as unknown as Group<Namespaced<P, F>>
+}
+/** Project a shared immutable snapshot into one module's typed settings service. */
+export function scope<F extends Fields>(service: ConfigService<Fields>, group: Group<F>, namespace?: string): ConfigService<F> {
+  const fieldKeys = Object.freeze(Object.fromEntries(Object.keys(group.fields).map((name, i) => [name, group.definitions[i]!.key])) as Record<keyof F, string>)
+  const snapshot = Effect.map(service.snapshot, value => Object.freeze(Object.fromEntries(Object.keys(group.fields).map(name => [name, value[namespace ? `${namespace}.${name}` : name]]))) as Values<F>)
+  return Object.freeze({ snapshot, definitions: group.definitions, fieldKeys })
+}

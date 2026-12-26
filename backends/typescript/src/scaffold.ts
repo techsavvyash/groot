@@ -5,6 +5,13 @@ import { fileURLToPath } from "node:url"
 import ts from "typescript"
 import { model } from "./model-cli.ts"
 
+type Family = {
+  feature: string
+  name: string
+  ports: { symbol: string; file: string }[]
+  candidates: string[]
+  default: string
+}
 type Item = {
   feature: string
   name: string
@@ -49,6 +56,10 @@ function generatedWrite(root: string, file: string, content: string) {
 }
 function render(root: string, items: Item[], wiringOnly = false) {
   const moduleDir = path.join(root, "src/modules")
+  const familyManifest = path.join(root, ".groot-families.json")
+  const families = fs.existsSync(familyManifest)
+    ? (JSON.parse(fs.readFileSync(familyManifest, "utf8")) as Family[])
+    : []
   const configs = fs.existsSync(moduleDir)
     ? fs
         .readdirSync(moduleDir, { withFileTypes: true })
@@ -60,6 +71,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
         .map((d) => d.name)
         .sort()
     : []
+  const names = new Set<string>(); let scoped = false
   for (const feature of configs) {
     const file = path.join(moduleDir, feature, "config.ts")
     const parsed = ts.createSourceFile(
@@ -78,20 +90,39 @@ function render(root: string, items: Item[], wiringOnly = false) {
       .filter((d) => ts.isIdentifier(d.name) && d.name.text === "Settings")
     if (declarations.length !== 1)
       throw new Error(`${file}: expected exported Settings`)
+    const init = declarations[0]!.initializer
+    if (!init || !ts.isCallExpression(init) || !init.arguments[1] || !ts.isObjectLiteralExpression(init.arguments[1])) throw new Error(`${file}: expected static settings fields`)
+    for (const property of init.arguments[1].properties) {
+      if (!ts.isPropertyAssignment(property) || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) throw new Error(`${file}: expected explicit settings field`)
+      if (names.has(property.name.text)) scoped = true
+      names.add(property.name.text)
+    }
   }
+  for (const family of families) { const name = `${family.name.replaceAll("-", "_")}Provider`; if (names.has(name)) scoped = true; names.add(name) }
   const configImports = configs
     .map(
       (feature, i) =>
         `import { Settings as Group${i} } from "./modules/${feature}/config.js"`,
     )
     .join("\n")
-  const schema = configs.length
-    ? `Config.combine(${configs.map((_, i) => `Group${i}`).join(", ")})`
+  const familyConfigImports = families
+    .map(
+      (family, i) =>
+        `import { Settings as FamilyGroup${i} } from "./modules/${family.feature}/families/${family.name}-config.js"`,
+    )
+    .join("\n")
+  const groupNames = [
+    ...configs.map((feature, i) => scoped ? `Config.namespace("${feature}", Group${i})` : `Group${i}`),
+    ...families.map((family, i) => scoped ? `Config.namespace("${family.feature}", FamilyGroup${i})` : `FamilyGroup${i}`),
+  ]
+  const schema = groupNames.length
+    ? `Config.combine(${groupNames.join(", ")})`
     : `Config.group("app", {})`
+  const scopedExports = configs.map((feature, i) => `export { Group${i} as ModuleSchema${i} }\nexport class ${pascal(feature)}Settings extends Context.Service<${pascal(feature)}Settings, Config.ConfigService<typeof Group${i}.fields>>()(${JSON.stringify(feature + "Settings")}) {}`).join("\n")
   generatedWrite(
     root,
     path.join(root, "src/settings.ts"),
-    `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\nexport const Schema = ${schema}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
+    `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\n${familyConfigImports}\nexport const Schema = ${schema}\n${scopedExports}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
   )
 
   const adapterFile = path.join(root, ".groot-adapters.json")
@@ -103,10 +134,14 @@ function render(root: string, items: Item[], wiringOnly = false) {
         portFile: string
       }[])
     : []
+  const bindingFile = path.join(root, ".groot-port-bindings.json")
+  const portBindings = fs.existsSync(bindingFile) ? JSON.parse(fs.readFileSync(bindingFile, "utf8")) as {feature:string; port:string; portFile:string; implementation:string; implementationFile:string}[] : []
   const features = [
     ...new Set([
       ...items.map((x) => x.feature),
       ...adapters.map((a) => a.feature),
+      ...families.map((f) => f.feature),
+      ...portBindings.map(b => b.feature),
     ]),
   ].sort()
   if (!wiringOnly)
@@ -132,6 +167,8 @@ function render(root: string, items: Item[], wiringOnly = false) {
         )
       }
       const featureAdapters = adapters.filter((a) => a.feature === feature)
+      const featureFamilies = families.filter((f) => f.feature === feature)
+      const bindings = portBindings.filter(b => b.feature === feature)
       const imports =
         services
           .map(
@@ -144,15 +181,28 @@ function render(root: string, items: Item[], wiringOnly = false) {
             (a) =>
               `\nimport { ${pascal(a.name)} } from "./adapters/outbound/${a.name}.js"\nimport { ${a.port} } from "./ports/outbound/${a.portFile}.js"`,
           )
-          .join("")
+          .join("") +
+        featureFamilies
+          .map(
+            (f) =>
+              `\nimport { Config } from "@groot/typescript-runtime"\nimport { Settings } from "../../settings.js"\n${f.ports.map((p) => `import { ${p.symbol} } from "./ports/outbound/${p.file}.js"`).join("\n")}\n${f.candidates.map((c) => `import { ${pascal(c)} } from "./adapters/outbound/${c}.js"`).join("\n")}`,
+          )
+          .join("") + bindings.map(b => `\nimport { ${b.port} } from "./ports/inbound/${b.portFile}.js"${services.some(s => `${pascal(s.name)}Service` === b.implementation) ? "" : `\nimport { ${b.implementation} } from "./app/${b.implementationFile}.js"`}`).join("")
       const declarations = services
         .map(
           (x) =>
-            `    Groot.provide(${pascal(x.name)}Service).as(${pascal(x.name)})`,
+            `    Groot.provide(${pascal(x.name)}Service).as(${[pascal(x.name), ...bindings.filter(b => b.implementation === `${pascal(x.name)}Service`).map(b => b.port)].join(", ")})`,
         )
         .concat(
           featureAdapters.map(
             (a) => `    Groot.provide(${pascal(a.name)}).as(${a.port})`,
+          ),
+        )
+        .concat(bindings.filter(b => !services.some(s => `${pascal(s.name)}Service` === b.implementation)).map(b => `    Groot.provide(${b.implementation}).as(${b.port})`))
+        .concat(
+          featureFamilies.map(
+            (f) =>
+              `    Groot.family("${f.name}").as(${f.ports.map((p) => p.symbol).join(", ")}).providers(${f.candidates.map((c) => `Groot.provide(${pascal(c)}).named("${c}")`).join(", ")}).select(Config.selector(Settings, "${scoped ? f.feature + "." : ""}${f.name.replaceAll("-", "_")}Provider", "${f.feature.replaceAll("-", "_")}.${f.name.replaceAll("-", "_")}.provider"))`,
           ),
         )
         .join(",\n")
@@ -283,57 +333,114 @@ function render(root: string, items: Item[], wiringOnly = false) {
     )
     .join("\n")
   const layers = features.map((_, i) => `Module${i}`).join(", ")
-  let dependencyImports = "", dependencies = "", canPrune = false
-  if (items.length) try {
-    const project = ts.readConfigFile(path.join(root, "tsconfig.json"), ts.sys.readFile)
-    if (!project.error) {
-      const config = ts.parseJsonConfigFileContent(project.config, ts.sys, root)
-      const program = ts.createProgram(config.fileNames, { ...config.options, noEmit: true })
-      if (!config.errors.length && !ts.getPreEmitDiagnostics(program).length) {
-        const projection = model(root), imports = new Map<string, string>()
-        function alias(portId: string): string {
-          const existing = imports.get(portId); if (existing) return existing
-          const [feature, direction, symbol] = portId.slice(5).split("/") as [string, string, string]
-          const folder = path.join(root, "src/modules", feature, "ports", direction)
-          const file = fs.readdirSync(folder).find(name => name.endsWith(".ts") && fs.readFileSync(path.join(folder, name), "utf8").includes(`class ${symbol} `))
-          if (!file) throw new Error(`cannot locate dependency port ${portId}`)
-          const name = `Dependency${imports.size}`
-          imports.set(portId, name)
-          dependencyImports += `import { ${symbol} as ${name} } from "./modules/${feature}/ports/${direction}/${file.slice(0,-3)}.js"\n`
-          return name
+  const scopedImports = configs.map((feature, i) => `${pascal(feature)}Settings, ModuleSchema${i}`).join(", ")
+  const scopedLayers = configs.map((feature, i) => `Layer.succeed(${pascal(feature)}Settings, Config.scope(store.service, ModuleSchema${i}${scoped ? `, "${feature}"` : ""}))`).join(", ")
+
+  let dependencyImports = "",
+    dependencies = "",
+    canPrune = false
+  if (items.length)
+    try {
+      const project = ts.readConfigFile(
+        path.join(root, "tsconfig.json"),
+        ts.sys.readFile,
+      )
+      if (!project.error) {
+        const config = ts.parseJsonConfigFileContent(
+          project.config,
+          ts.sys,
+          root,
+        )
+        const program = ts.createProgram(config.fileNames, {
+          ...config.options,
+          noEmit: true,
+        })
+        if (
+          !config.errors.length &&
+          !ts.getPreEmitDiagnostics(program).length
+        ) {
+          const projection = model(root),
+            imports = new Map<string, string>()
+          function alias(portId: string): string {
+            const existing = imports.get(portId)
+            if (existing) return existing
+            const [feature, direction, symbol] = portId.slice(5).split("/") as [
+              string,
+              string,
+              string,
+            ]
+            const folder = path.join(
+              root,
+              "src/modules",
+              feature,
+              "ports",
+              direction,
+            )
+            const file = fs
+              .readdirSync(folder)
+              .find(
+                (name) =>
+                  name.endsWith(".ts") &&
+                  fs
+                    .readFileSync(path.join(folder, name), "utf8")
+                    .includes(`class ${symbol} `),
+              )
+            if (!file)
+              throw new Error(`cannot locate dependency port ${portId}`)
+            const name = `Dependency${imports.size}`
+            imports.set(portId, name)
+            dependencyImports += `import { ${symbol} as ${name} } from "./modules/${feature}/ports/${direction}/${file.slice(0, -3)}.js"\n`
+            return name
+          }
+          const rules: string[] = []
+          for (const provider of projection.providers) {
+            const requirements = projection.requirements.filter(
+              (r) => r.consumerId === provider.id,
+            )
+            if (!requirements.length) continue
+            const ports = provider.portIds as string[]
+            if (!ports.length) throw new Error("provider has no ports")
+            rules.push(
+              `{ provider: ${alias(ports[0]!)}, requires: [${requirements.map((r) => alias(String(r.portId))).join(", ")}] }`,
+            )
+          }
+          dependencies = rules.join(", ")
+          canPrune = true
         }
-        const rules: string[] = []
-        for (const provider of projection.providers) {
-          const requirements = projection.requirements.filter(r => r.consumerId === provider.id)
-          if (!requirements.length) continue
-          const ports = provider.portIds as string[]
-          if (!ports.length) throw new Error("provider has no ports")
-          rules.push(`{ provider: ${alias(ports[0]!)}, requires: [${requirements.map(r => alias(String(r.portId))).join(", ")}] }`)
-        }
-        dependencies = rules.join(", ")
-        canPrune = true
       }
+    } catch {
+      canPrune = false
+      dependencyImports = ""
+      dependencies = ""
     }
-  } catch { canPrune = false; dependencyImports = ""; dependencies = "" }
-  const rootPorts = items.flatMap((x, i) => {
-    const tags = (x.uses ?? [pascal(x.name)]).map((_, j) => `Port${i}_${j}`).join(", ")
-    return [`...(${x.http} && options.http || ${x.mcp} && options.mcp ? [${tags}] : [])`]
-  }).join(", ")
-  const graphExpression = canPrune ? `Groot.reachable([${layers}], [${rootPorts}], [${dependencies}])` : `Groot.layer(${layers})`
+  const rootPorts = items
+    .flatMap((x, i) => {
+      const tags = (x.uses ?? [pascal(x.name)])
+        .map((_, j) => `Port${i}_${j}`)
+        .join(", ")
+      return [
+        `...(${x.http} && options.http || ${x.mcp} && options.mcp ? [${tags}] : [])`,
+      ]
+    })
+    .join(", ")
+  const graphExpression = canPrune
+    ? `Groot.reachable([${layers}], [${rootPorts}], [${dependencies}])`
+    : `Groot.layer(${layers})`
 
-
+  const pinned = `{ ...store.service, snapshot: Effect.succeed(snapshot) }`
+  const pinnedContext = configs.reduce((context, feature, i) => `Context.add(${context}, ${pascal(feature)}Settings, Config.scope(${pinned}, ModuleSchema${i}${scoped ? `, "${feature}"` : ""}))`, `Context.add(context, Settings, ${pinned})`)
   const entries = items
     .map((x, i) => {
       const effect = x.uses
         ? `Effect.gen(function* () { ${x.uses.map((_, j) => `const service${j} = yield* Port${i}_${j};`).join(" ")} return yield* Handler${i}(${x.uses.map((_, j) => `service${j}`).join(", ")}, value) })`
         : `Effect.flatMap(Port${i}_0, service => service.execute(value))`
-      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${x.uses ? `faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: Declared${i}, ` : ""}execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(${effect}, Context.add(context, Settings, { ...store.service, snapshot: Effect.succeed(snapshot) }))) }`
+      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${x.uses ? `faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: Declared${i}, ` : ""}execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(${effect}, ${pinnedContext})) }`
     })
     .join(",\n")
   generatedWrite(
     root,
     path.join(root, "src/index.ts"),
-    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n  ${items.length ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.succeed(Settings, store.service)))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
+    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n  ${items.length ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
   )
 }
 function special(): boolean {
@@ -392,18 +499,13 @@ function special(): boolean {
       items = JSON.parse(fs.readFileSync(itemsPath, "utf8")) as Item[]
     if (items.some((x) => x.feature === feature && x.name === name))
       throw new Error("operation already exists")
-    const portNames = requested.map((symbol) => {
-      const item = items.find(
-        (x) => x.feature === feature && !x.uses && pascal(x.name) === symbol,
-      )
-      if (
-        !item ||
-        !fs.existsSync(
-          path.join(modules, feature, "ports/inbound", `${item.name}.ts`),
-        )
-      )
-        throw new Error(`unknown inbound port ${symbol}`)
-      return item.name
+    const portNames = requested.map(symbol => {
+      const bindingsFile = path.join(root, ".groot-port-bindings.json")
+      const bindings = fs.existsSync(bindingsFile) ? JSON.parse(fs.readFileSync(bindingsFile, "utf8")) as {feature:string;port:string;portFile:string}[] : []
+      const item = items.find(x => x.feature === feature && !x.uses && pascal(x.name) === symbol)
+      const portName = item?.name ?? bindings.find(b => b.feature === feature && b.port === symbol)?.portFile
+      if (!portName || !fs.existsSync(path.join(modules, feature, "ports/inbound", `${portName}.ts`))) throw new Error(`unknown inbound port ${symbol}`)
+      return portName
     })
     const target = path.join(
         modules,
@@ -658,34 +760,56 @@ function special(): boolean {
     )
     write(manifest, JSON.stringify(entries, null, 2) + "\n")
   } else if (kind === "adapter") {
+    if (action !== "generate" || value !== "outbound" || !args[0])
+      throw new Error("expected generate adapter outbound FEATURE/NAME")
+    const parts = args[0].split("/")
+    if (parts.length !== 2 || !parts.every((p) => slug.test(p)))
+      throw new Error("invalid adapter name")
+    const [feature, name] = parts as [string, string]
+    let implemented: string[] = [],
+      familyName: string | undefined,
+      isDefault = false,
+      bind = false
+    for (let i = 1; i < args.length; i++) {
+      const flag = args[i]
+      if (flag === "--default") isDefault = true
+      else if (flag === "--bind") bind = true
+      else if (flag === "--implements" && args[i + 1])
+        implemented.push(...args[++i]!.split(","))
+      else if (flag === "--family" && args[i + 1] && !familyName)
+        familyName = args[++i]
+      else throw new Error("invalid adapter option")
+    }
     if (
-      action !== "generate" ||
-      value !== "outbound" ||
-      args.length !== 3 ||
-      args[1] !== "--implements"
+      (familyName && !slug.test(familyName)) ||
+      (isDefault && !familyName) ||
+      (!familyName && implemented.length !== 1) ||
+      new Set(implemented).size !== implemented.length ||
+      implemented.some((p) => !/^[A-Z][A-Za-z0-9_]*$/.test(p))
     )
-      throw new Error(
-        "expected generate adapter outbound FEATURE/NAME --implements PORT",
-      )
-    const parts = args[0]!.split("/")
-    const port = args[2]!
-    if (
-      parts.length !== 2 ||
-      !parts.every((p) => slug.test(p)) ||
-      !/^[A-Z][A-Za-z0-9_]*$/.test(port)
+      throw new Error("invalid adapter declaration")
+    const portsDir = path.join(modules, feature, "ports/outbound")
+    const available = fs.existsSync(portsDir)
+      ? fs.readdirSync(portsDir).filter((f) => f.endsWith(".ts"))
+      : []
+    const familyPath = path.join(root, ".groot-families.json")
+    const families = fs.existsSync(familyPath)
+      ? (JSON.parse(fs.readFileSync(familyPath, "utf8")) as Family[])
+      : []
+    let family = families.find(
+      (f) => f.feature === feature && f.name === familyName,
     )
-      throw new Error("invalid adapter name or port")
-    const [feature, name] = parts as [string, string],
-      portsDir = path.join(modules, feature, "ports/outbound")
-    const portFile = fs.existsSync(portsDir)
-      ? fs
-          .readdirSync(portsDir)
-          .find(
-            (file) =>
-              file.endsWith(".ts") && pascal(file.slice(0, -3)) === port,
-          )
-      : undefined
-    if (!portFile) throw new Error(`unknown outbound port ${port}`)
+    if (familyName && family && !implemented.length)
+      implemented = family.ports.map((p) => p.symbol)
+    if (!implemented.length)
+      throw new Error("family requires implemented ports")
+    const ports = implemented.map((symbol) => {
+      const file = available.find((f) => pascal(f.slice(0, -3)) === symbol)
+      if (!file) throw new Error(`unknown outbound port ${symbol}`)
+      return { symbol, file: file.slice(0, -3) }
+    })
+    if (family && JSON.stringify(family.ports) !== JSON.stringify(ports))
+      throw new Error("family port mismatch")
     const target = path.join(
       modules,
       feature,
@@ -703,8 +827,13 @@ function special(): boolean {
             portFile: string
           }[])
         : []
-    if (adapters.some((a) => a.feature === feature && a.port === port))
+    if (
+      !familyName &&
+      adapters.some((a) => a.feature === feature && a.port === ports[0]!.symbol)
+    )
       throw new Error("outbound port already bound")
+    if (family?.candidates.includes(name))
+      throw new Error("family candidate already exists")
     for (const [file, hash] of Object.entries(generated)) {
       const full = path.join(root, file)
       safe(full)
@@ -717,12 +846,49 @@ function special(): boolean {
     const items = JSON.parse(
       fs.readFileSync(path.join(root, ".groot.json"), "utf8"),
     ) as Item[]
-    adapters.push({ feature, name, port, portFile: portFile.slice(0, -3) })
+    if (familyName) {
+      if (!family) {
+        family = {
+          feature,
+          name: familyName,
+          ports,
+          candidates: [],
+          default: name,
+        }
+        families.push(family)
+      }
+      family.candidates.push(name)
+      if (isDefault) family.default = name
+      const config = path.join(
+        modules,
+        feature,
+        "families",
+        `${familyName}-config.ts`,
+      )
+      safe(config)
+      if (fs.existsSync(config) && !generated[path.relative(root, config)])
+        throw new Error("family configuration already exists")
+      const field = `${familyName.replaceAll("-", "_")}Provider`,
+        prefix = feature.replaceAll("-", "_"),
+        key = `${familyName.replaceAll("-", "_")}.provider`
+      generatedWrite(
+        root,
+        config,
+        `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("${prefix}", { ${field}: Config.provider("${key}", { values: [${family.candidates.map((x) => `"${x}"`).join(", ")}], default: "${family.default}" }) })\n`,
+      )
+      write(familyPath, JSON.stringify(families, null, 2) + "\n")
+    } else if (bind) {
+      adapters.push({ feature, name, port: ports[0]!.symbol, portFile: ports[0]!.file })
+      write(manifest, JSON.stringify(adapters, null, 2) + "\n")
+    }
+    const acquisition =
+      name === "memory"
+        ? "Effect.succeed({})"
+        : `Effect.fail(new Error("Configure the ${name} adapter before use"))`
     write(
       target,
-      `import * as Effect from "effect/Effect"\nexport const ${pascal(name)} = Effect.succeed({})\n`,
+      `import * as Effect from "effect/Effect"\nexport const ${pascal(name)} = ${acquisition}\n`,
     )
-    write(manifest, JSON.stringify(adapters, null, 2) + "\n")
     render(root, items)
   } else if (kind === "config") {
     if (action !== "generate" || !value || !slug.test(value) || args.length)
@@ -734,15 +900,15 @@ function special(): boolean {
     if (fs.existsSync(target)) throw new Error("configuration already exists")
     write(
       target,
-      `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("${value}", {})\n`,
+      `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("${value.replaceAll("-", "_")}", {})\n`,
     )
   } else {
     if (
       action !== "generate" ||
       (value !== "inbound" && value !== "outbound") ||
-      args.length !== 1
+      !(args.length === 1 || value === "inbound" && args.length === 3 && args[1] === "--implementation" && /^[A-Z][A-Za-z0-9_]*$/.test(args[2] ?? ""))
     )
-      throw new Error("expected generate port inbound|outbound FEATURE/NAME")
+      throw new Error("expected generate port inbound|outbound FEATURE/NAME [--implementation SYMBOL]")
     const parts = args[0]!.split("/")
     if (
       parts.length !== 2 ||
@@ -758,10 +924,28 @@ function special(): boolean {
       throw new Error(`unknown module: ${feature}`)
     if (fs.existsSync(target)) throw new Error("port already exists")
     const symbol = pascal(name)
-    write(
-      target,
-      `import * as Context from "effect/Context"\nexport class ${symbol} extends Context.Service<${symbol}, {}>()("${feature}/${symbol}") {}\n`,
-    )
+    let binding: {feature:string; port:string; portFile:string; implementation:string; implementationFile:string} | undefined
+    if (args.length === 3) {
+      const requested = args[2]!, appDir = path.join(modules, feature, "app")
+      const files = fs.existsSync(appDir) ? fs.readdirSync(appDir).filter(file => file.endsWith(".ts")) : []
+      let implementation = requested
+      let match = files.find(file => new RegExp(`\\b(?:const|function|class)\\s+${implementation}\\b`).test(fs.readFileSync(path.join(appDir, file), "utf8")))
+      if (!match) { implementation = `${requested}Service`; match = files.find(file => new RegExp(`\\b(?:const|function|class)\\s+${implementation}\\b`).test(fs.readFileSync(path.join(appDir, file), "utf8"))) }
+      if (!match) throw new Error(`unknown implementation ${requested}`)
+      binding = { feature, port: symbol, portFile: name, implementation, implementationFile: match.slice(0,-3) }
+      for (const [file, hash] of Object.entries(generated)) { const full = path.join(root, file); safe(full); if (!fs.existsSync(full) || digest(fs.readFileSync(full, "utf8")) !== hash) throw new Error(`generated file modified: ${file}`) }
+    }
+    const serviceItems = JSON.parse(fs.readFileSync(path.join(root, ".groot.json"), "utf8")) as Item[]
+    const boundService = binding && serviceItems.find(item => item.feature === feature && !item.uses && `${pascal(item.name)}Service` === binding!.implementation)
+    const shape = boundService ? `Context.Service.Shape<typeof ${pascal(boundService.name)}>` : "{}"
+    const typeImport = boundService ? `import type { ${pascal(boundService.name)} } from "./${boundService.name}.js"\n` : ""
+    write(target, `import * as Context from "effect/Context"\n${typeImport}export class ${symbol} extends Context.Service<${symbol}, ${shape}>()("${feature}/${symbol}") {}\n`)
+    if (binding) {
+      const bindingFile = path.join(root, ".groot-port-bindings.json")
+      const list = fs.existsSync(bindingFile) ? JSON.parse(fs.readFileSync(bindingFile, "utf8")) as typeof binding[] : []
+      list.push(binding); write(bindingFile, JSON.stringify(list, null, 2) + "\n")
+      render(root, JSON.parse(fs.readFileSync(path.join(root, ".groot.json"), "utf8")) as Item[])
+    }
   }
   write(metadata, JSON.stringify(generated, null, 2) + "\n")
   return true
