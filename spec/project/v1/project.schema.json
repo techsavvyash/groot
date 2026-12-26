@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groot-docs.vercel.app/spec/project/v1/project.schema.json",
+  "title": "Groot project 1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version","name","language"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$" },
+    "language": { "enum": ["go","typescript"] },
+    "transports": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "http": { "$ref": "#/$defs/transport" },
+        "mcp": { "$ref": "#/$defs/transport" }
+      }
+    },
+    "generators": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "module": {
+          "type": "object", "additionalProperties": false,
+          "properties": { "layout": { "enum": ["compact","split"] } }
+        }
+      }
+    },
+    "config": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "directory": { "type": "string", "minLength": 1 },
+        "format": { "const": "yaml" }
+      }
+    }
+  },
+  "$defs": {
+    "transport": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean", "default": true } }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+[
+  {"key":"payments.allow_refunds","type":"bool","default":false,"lifecycle":"reloadable"},
+  {"key":"payments.max_amount","type":"int64","min":1,"default":100000,"lifecycle":"reloadable"},
+  {"key":"payments.storage.provider","type":"provider","values":["memory","postgres"],"default":"memory","lifecycle":"startup"},
+  {"key":"postgres.dsn","type":"string","sensitive":true,"required":true,"when":{"key":"payments.storage.provider","equals":"postgres"},"lifecycle":"startup"},
+  {"key":"postgres.max_connections","type":"int","default":5,"min":1,"lifecycle":"startup"}
+]

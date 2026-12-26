@@ -22,8 +22,11 @@ cp ../site/custom.scss quartz/styles/
 node quartz/bootstrap-cli.mjs build -d ../docs -o public
 cp -R quartz/static/. public/static/
 cp LICENSE.txt public/static/quartz-license.txt
-mkdir -p public/spec/ir/v1
-cp ../spec/ir/v1/application.schema.json public/spec/ir/v1/
+for schema in ../spec/*/v*/*.schema.json; do
+  out="public/${schema#../}"
+  mkdir -p "$(dirname "$out")"
+  cp "$schema" "$out"
+done
 cp ../tests/conformance/{go,typescript}.json public/spec/ir/v1/
 if [[ "${1:-}" == "--serve" ]]; then
   node -e '

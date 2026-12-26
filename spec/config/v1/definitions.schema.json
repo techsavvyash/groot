@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groot-docs.vercel.app/spec/config/v1/definitions.schema.json",
+  "title": "Groot configuration declarations 1.0",
+  "description": "The declaration list contains no resolved values. Sort by fully qualified key.",
+  "type": "array",
+  "items": { "$ref": "#/$defs/definition" },
+  "$defs": {
+    "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$" },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "#/$defs/key" },
+        "equals": { "type": "string", "minLength": 1 }
+      },
+      "required": ["key", "equals"]
+    },
+    "definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type", "lifecycle"],
+      "properties": {
+        "key": { "$ref": "#/$defs/key" },
+        "type": { "enum": ["string", "int", "int64", "bool", "duration", "enum", "provider"] },
+        "description": { "type": "string" },
+        "default": { "type": ["integer", "string", "boolean"] },
+        "required": { "type": "boolean" },
+        "sensitive": { "type": "boolean" },
+        "lifecycle": { "enum": ["startup", "reloadable"] },
+        "min": { "type": "integer" },
+        "max": { "type": "integer" },
+        "aliases": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "anyOf": [ { "$ref": "#/$defs/key" }, { "type": "string", "pattern": "^GROOT_[A-Z0-9_]+$" } ]
+          }
+        },
+        "values": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "when": { "$ref": "#/$defs/condition" }
+      },
+      "allOf": [
+        { "if": { "required": ["sensitive"], "properties": { "sensitive": { "const": true } } }, "then": { "not": { "required": ["default"] } } },
+        { "if": { "properties": { "type": { "const": "provider" } } }, "then": { "properties": { "lifecycle": { "const": "startup" } } } },
+        { "if": { "properties": { "type": { "enum": ["enum", "provider"] } } }, "then": { "required": ["values"] }, "else": { "not": { "required": ["values"] } } },
+        { "if": { "properties": { "type": { "const": "bool" } } }, "then": { "properties": { "default": { "type": "boolean" } } } },
+        { "if": { "properties": { "type": { "enum": ["string", "duration", "provider", "enum"] } } }, "then": { "properties": { "default": { "type": "string" } } } },
+        { "if": { "properties": { "type": { "enum": ["int", "int64"] } } }, "then": { "properties": { "default": { "oneOf": [ { "type": "integer" }, { "type": "string", "pattern": "^-?[0-9]+$" } ] } } } }
+      ]
+    }
+  }
+}

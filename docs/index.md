@@ -10,6 +10,8 @@ title: "00 · Design overview"
 
 The Go CLI generates services with HTTP, OpenAPI and MCP over HTTP in both languages. Go uses Wire and supports MCP stdio. TypeScript uses Effect Layers. Both backends emit [IR 1.0](ir-v1.md).
 
+[Implementation checklist and verification](implementation.md) tracks which parts of this design have passed acceptance tests.
+
 ## Current design
 
 Read the [public IR 1.0 specification](ir-v1.md) for the shared Go and TypeScript contract. Start with [the compiler and public IR](compiler.md), [explicit modules and provider identity](providers.md) and [typed configuration](configuration.md). These chapters supersede earlier wiring sketches. Earlier chapters record the design process and native library experiments. Proposed commands may differ from the working CLI.
