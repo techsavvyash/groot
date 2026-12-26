@@ -103,3 +103,25 @@ func (rt *Runtime) ReloadConfig(ctx context.Context) error {
 	}
 	return rt.settings.Reload(ctx)
 }
+
+// TransportProfile identifies the registration roots for a native service.
+type TransportProfile uint8
+
+const (
+	ProfileNone TransportProfile = iota
+	ProfileHTTP
+	ProfileMCP
+	ProfileCombined
+)
+
+// ActiveTransports selects graph roots before any provider acquisition.
+func ActiveTransports(cfg Config) TransportProfile {
+	var profile TransportProfile
+	if !cfg.DisableHTTP && !cfg.MCPStdio {
+		profile |= ProfileHTTP
+	}
+	if !cfg.DisableMCP {
+		profile |= ProfileMCP
+	}
+	return profile
+}

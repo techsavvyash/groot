@@ -35,9 +35,16 @@ type Provider struct {
 	Constructor, Package, Concrete, File string
 	Line                                 int
 	Ports                                []Port
+	Dependencies                         []NativeDependency
 }
 
 type Port struct{ Name, Package string }
+
+// NativeDependency identifies a named constructor input in Wire's type graph.
+type NativeDependency struct {
+	Name, Package string
+	Pointer       bool
+}
 
 // Read checks explicit module.go entry points in feature order. Legacy features
 // with only Wire declarations must remain usable during migration.
@@ -309,6 +316,16 @@ func (r reader) constructor(provide *ast.CallExpr) (Provider, *types.Pointer, er
 	}
 	pos := r.pos(provide)
 	p = Provider{Constructor: ctor.Name(), Package: ctor.Pkg().Path(), Concrete: base.Obj().Name(), File: pos.Filename, Line: pos.Line}
+	for param := range ctor.Signature().Params().Variables() {
+		input := types.Unalias(param.Type())
+		pointer, isPointer := input.(*types.Pointer)
+		if isPointer {
+			input = types.Unalias(pointer.Elem())
+		}
+		if named, ok := input.(*types.Named); ok && named.Obj().Pkg() != nil {
+			p.Dependencies = append(p.Dependencies, NativeDependency{Name: named.Obj().Name(), Package: named.Obj().Pkg().Path(), Pointer: isPointer})
+		}
+	}
 	return p, ptr, nil
 }
 

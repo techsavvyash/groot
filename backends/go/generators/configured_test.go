@@ -122,6 +122,11 @@ func TestStartup(t *testing.T) {
 	t.Setenv("GROOT_POSTGRES__DSN","")
 	t.Setenv("GROOT_TEST_FAIL_POSTGRES","0")
 	t.Setenv("GROOT_SHIPPING__STORAGE__PROVIDER","memory")
+	t.Setenv("GROOT_SHIPPING__STORAGE__PROVIDER","postgres")
+	if _,cleanup,err:=buildApp(groot.Config{DisableHTTP:true,DisableMCP:true});err!=nil {
+		t.Fatalf("disabled roots required an inactive candidate's credential: %v",err)
+	}else if cleanup!=nil {cleanup()}
+	if len(storage.Events)!=0{t.Fatalf("disabled roots acquired resources: %v",storage.Events)}
 	for _, test := range []struct{
 		provider, secret, fail, events string
 	}{

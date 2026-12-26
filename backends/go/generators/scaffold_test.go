@@ -109,8 +109,10 @@ var LegacyProviders = wire.NewSet(app.NewLegacy, wire.Bind(new(inbound.Legacy), 
 	run("tool", "wire", "gen", "-generate_command=go tool wire", "./cmd/service")
 	data, err := os.ReadFile("cmd/service/wire_gen.go")
 	must(t, err)
-	if strings.Count(string(data), ".NewQuote()") != 1 ||
-		strings.Count(string(data), ".RegisterQuote(") != 2 ||
+	combined, _, _ := strings.Cut(string(data), "func buildProfile1")
+	if strings.Count(combined, ".NewQuote()") != 1 ||
+		!strings.Contains(string(data), "RegisterQuote(rt.HTTP, dep0_3)") ||
+		!strings.Contains(string(data), "RegisterQuote(rt.MCP, dep0_3)") ||
 		!strings.Contains(string(data), "RegisterAlternate(rt.HTTP, dep0_1)") ||
 		!strings.Contains(string(data), "assemble(cfg, quote, legacy, quote, status)") {
 		t.Fatalf("expected a shared service across ports and transports, alongside the legacy provider\n%s", data)

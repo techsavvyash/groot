@@ -36,7 +36,12 @@ func (f ProviderFamily) Select(selector config.Key[string]) ProviderFamily {
 
 // SelectedProvider reads a family selection after ConfigureFamilies succeeds.
 func SelectedProvider(cfg Config, family ProviderFamily) string {
-	return family.selector.Get(Settings(cfg))
+	return ProviderSelection(Settings(cfg), family)
+}
+
+// ProviderSelection reads a family's configured implementation name.
+func ProviderSelection(snapshot config.Snapshot, family ProviderFamily) string {
+	return family.selector.Get(snapshot)
 }
 
 // BuildFailure reports a failed configured constructor without exposing
@@ -59,6 +64,12 @@ func (p Provider) Config(schema *config.Schema) Provider {
 // branch injector runs. A required candidate key is only required in its
 // selected branch.
 func ConfigureFamilies(cfg Config, groups []*config.Schema, families ...ProviderFamily) (Config, error) {
+	return ConfigureSelectedFamilies(cfg, groups, nil, families...)
+}
+
+// ConfigureSelectedFamilies applies credential requirements only for families
+// reachable in the selected transport graph.
+func ConfigureSelectedFamilies(cfg Config, groups []*config.Schema, selected func(config.Snapshot) ([]ProviderFamily, error), families ...ProviderFamily) (Config, error) {
 	uniqueGroups := make(map[*config.Schema]bool)
 	var all []config.Declaration
 	add := func(group *config.Schema) {
@@ -117,7 +128,27 @@ func ConfigureFamilies(cfg Config, groups []*config.Schema, families ...Provider
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	store, err := config.Load(ctx, definitions, config.Options{Dir: cfg.configDirectory, Strict: true})
+	options := config.Options{Dir: cfg.configDirectory, Strict: true}
+	if selected != nil {
+		options.ProviderRequirements = func(snapshot config.Snapshot) (map[string]bool, error) {
+			required := make(map[string]bool, len(families))
+			for _, family := range families {
+				key, _ := family.selector.Name(definitions)
+				required[key] = false
+			}
+			active, err := selected(snapshot)
+			if err != nil {
+				return nil, err
+			}
+			for _, family := range active {
+				if key, declared := family.selector.Name(definitions); declared {
+					required[key] = true
+				}
+			}
+			return required, nil
+		}
+	}
+	store, err := config.Load(ctx, definitions, options)
 	if err != nil {
 		return Config{}, err
 	}

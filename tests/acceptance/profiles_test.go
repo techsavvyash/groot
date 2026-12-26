@@ -109,7 +109,7 @@ func TestCompiledTransportProfiles(t *testing.T) {
 
 const profileCanary = "GROOT_TEST_PROFILE_CANARY_E1F89"
 
-func startProfile(t *testing.T, root string, args, env []string) string {
+func startProfile(t *testing.T, root string, args, env []string, checks ...func(string)) string {
 	t.Helper()
 	s, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -141,6 +141,9 @@ func startProfile(t *testing.T, root string, args, env []string) string {
 		}
 		if strings.Contains(logs.String(), profileCanary) {
 			t.Fatal("host leaked secret")
+		}
+		for _, check := range checks {
+			check(logs.String())
 		}
 		if waitErr != nil {
 			t.Errorf("host exit: %v\n%s", waitErr, logs.String())

@@ -25,6 +25,10 @@ type Options struct {
 	LookupEnv func(string) (string, bool)
 	External  []ExternalProvider
 	Strict    bool
+	// ProviderRequirements identifies graph selectors that are active. An
+	// absent key keeps its normal requiredness. The callback only reads parsed
+	// selectors before dependent requirements are validated.
+	ProviderRequirements func(Snapshot) (map[string]bool, error)
 }
 
 // ExternalProvider returns values indexed by canonical keys or dotted aliases.
@@ -283,10 +287,10 @@ func resolve(ctx context.Context, defs definitions, options Options) (Snapshot, 
 	if err := overlayEnvironment(candidates, defs.env, options.LookupEnv); err != nil {
 		return Snapshot{}, err
 	}
-	return materialize(defs, candidates)
+	return materialize(defs, candidates, options.ProviderRequirements)
 }
 
-func materialize(defs definitions, candidates map[string]candidate) (Snapshot, error) {
+func materialize(defs definitions, candidates map[string]candidate, requirements func(Snapshot) (map[string]bool, error)) (Snapshot, error) {
 	snapshot := Snapshot{entries: make(map[string]entry, len(candidates)), definitions: defs}
 	for _, def := range defs.sorted {
 		supplied, present := candidates[def.Key]
@@ -298,8 +302,23 @@ func materialize(defs definitions, candidates map[string]candidate) (Snapshot, e
 			snapshot.entries[def.Key] = entry{value: value, source: supplied.source}
 		}
 	}
+	var activeProviders map[string]bool
+	if requirements != nil {
+		var err error
+		activeProviders, err = requirements(snapshot)
+		if err != nil {
+			return Snapshot{}, err
+		}
+	}
 	for _, def := range defs.sorted {
 		if !def.Required || (def.When != nil && snapshot.entries[def.When.Key].value != def.When.Equals) {
+			continue
+		}
+		selector := def.Key
+		if def.When != nil {
+			selector = def.When.Key
+		}
+		if active, supplied := activeProviders[selector]; supplied && !active {
 			continue
 		}
 		value, exists := snapshot.entries[def.Key]

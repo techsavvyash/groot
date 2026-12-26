@@ -178,3 +178,21 @@ type CompatibleCandidates<P extends Ports, C extends readonly Candidate[]> = {
 
 type SelectionError<S> = S extends Effect.Effect<unknown, infer E, unknown> ? E | Error : never
 type SelectionServices<S> = S extends Effect.Effect<unknown, unknown, infer R> ? R : never
+
+/** Build only providers reachable from enabled transport ports and their declared dependencies. */
+export function reachable<const M extends readonly [Declaration & Entry, ...(Declaration & Entry)[]]>(modules: M, roots: readonly Port[], dependencies: readonly { readonly provider: Port; readonly requires: readonly Port[] }[]): Composed<M> {
+  validate(modules)
+  const services = modules.flatMap(module => [...module.services])
+  const owner = new Map<string, Provider>()
+  for (const service of services) for (const port of service.ports) owner.set(port.key, service)
+  const selected = new Set<Provider>()
+  const visit = (port: Port) => {
+    const service = owner.get(port.key)
+    if (!service) throw new Error(`No provider for reachable port ${port.key}`)
+    if (selected.has(service)) return
+    selected.add(service)
+    for (const rule of dependencies) if (service.ports.some(p => p.key === rule.provider.key)) for (const requirement of rule.requires) visit(requirement)
+  }
+  for (const port of roots) visit(port)
+  return compose(services.filter(service => selected.has(service))) as Composed<M>
+}

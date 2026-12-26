@@ -170,9 +170,9 @@ func Injector(dir string, update bool) error {
 	if err != nil {
 		return err
 	}
-	var imports, providers, params, register strings.Builder
+	var imports strings.Builder
+	profiles := injectorProfiles()
 	aliases := map[string]string{}
-	explicit := false
 	features, err := os.ReadDir(filepath.Join(dir, "internal"))
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -213,6 +213,10 @@ func Injector(dir string, update bool) error {
 			}
 		}
 		dependencies := make(map[string]string)
+		profileDeps := make([]map[string]bool, len(profiles))
+		for index := range profileDeps {
+			profileDeps[index] = make(map[string]bool)
+		}
 		used := make(map[string]bool)
 		for _, registration := range registrations {
 			host := registration.host
@@ -243,21 +247,37 @@ func Injector(dir string, update bool) error {
 				}
 				if dependencies[port] == "" {
 					dependencies[port] = fmt.Sprintf("dep%d_%d", i, len(dependencies)+1)
-					fmt.Fprintf(&params, ", %s ports%d.%s", dependencies[port], i, port)
+				}
+				for index, profile := range profiles {
+					if index == 1 && host.field != "HTTP" || index == 2 && host.field != "MCP" || index == 3 {
+						continue
+					}
+					if profileDeps[index][port] {
+						continue
+					}
+					profileDeps[index][port] = true
+					fmt.Fprintf(&profile.params, ", %s ports%d.%s", dependencies[port], i, port)
+					profile.roots = append(profile.roots, declarations.Port{Package: pkg + "/ports/inbound", Name: port})
 					if legacy[port] {
 						if !used["feature"] {
 							fmt.Fprintf(&imports, "feature%d %q\n", i, pkg)
 							aliases[pkg] = fmt.Sprintf("feature%d", i)
 							used["feature"] = true
 						}
-						fmt.Fprintf(&providers, "feature%d.%sProviders,", i, port)
+						fmt.Fprintf(&profile.providers, "feature%d.%sProviders,", i, port)
+						profile.legacy = true
 					} else {
-						explicit = true
+						profile.explicit = true
 					}
 				}
 				args.WriteString("," + dependencies[port])
 			}
-			fmt.Fprintf(&register, "%s%d.%s(rt.%s%s)\n", host.dir, i, registration.function, host.field, args.String())
+			for index, profile := range profiles {
+				if index == 1 && host.field != "HTTP" || index == 2 && host.field != "MCP" || index == 3 {
+					continue
+				}
+				fmt.Fprintf(&profile.register, "%s%d.%s(rt.%s%s)\n", host.dir, i, registration.function, host.field, args.String())
+			}
 		}
 		i++
 	}
@@ -265,30 +285,35 @@ func Injector(dir string, update bool) error {
 	if err != nil {
 		return err
 	}
+	profiles = compactProfiles(profiles)
 	set := ""
 	var build string
-	assembleParams := params.String()
-	if len(configFeatures) > 0 {
+	configured := len(configFeatures) > 0
+	if configured {
 		if _, err := declarations.ReadConfig(dir); err != nil {
 			return err
 		}
-		build, err = configuredProviders(path, configFeatures, modules, aliases, &imports, providers.String())
+		build, err = configuredProviders(path, configFeatures, modules, aliases, &imports, profiles)
 		if err != nil {
 			return err
 		}
-		assembleParams = ", settings grootConfig.Snapshot" + assembleParams
 	} else {
 		if needsSettings {
 			return errors.New("transport configuration requires a typed Config declaration; run groot generate config FEATURE")
 		}
-		if explicit {
-			set = providerSet(modules, aliases, &imports)
-			providers.WriteString("declaredProviders,")
+		regular := false
+		for _, module := range modules {
+			regular = regular || len(module.Providers) > 0
 		}
-		build = fmt.Sprintf(`func buildApp(cfg groot.Config)(*groot.Runtime,func(),error){
- wire.Build(%sassemble)
- return nil,nil,nil
- }`, providers.String())
+		declared := false
+		for _, profile := range profiles {
+			if regular && (profile.explicit || profile.legacy) {
+				declared = true
+				set = providerSet(modules, aliases, &imports)
+				break
+			}
+		}
+		build = unconfiguredBuild(profiles, declared)
 	}
 	catalogs, err := gen.catalogs(catalogFeatures, aliases, &imports)
 	if err != nil {
@@ -302,13 +327,8 @@ func Injector(dir string, update bool) error {
  %s)
  %s
  %s
- func assemble(cfg groot.Config%s)(*groot.Runtime,error){
- rt,err:=groot.New(cfg%s)
- if err!=nil{return nil,err}
  %s
- return rt,nil
- }
- `, runtimeModule, imports.String(), set, build, assembleParams, catalogs, register.String())
+ `, runtimeModule, imports.String(), set, build, assembleProfiles(profiles, catalogs, configured))
 
 	data, err := format.Source([]byte(src))
 	if err != nil {

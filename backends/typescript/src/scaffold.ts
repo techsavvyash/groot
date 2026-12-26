@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
+import { model } from "./model-cli.ts"
 
 type Item = {
   feature: string
@@ -282,6 +283,44 @@ function render(root: string, items: Item[], wiringOnly = false) {
     )
     .join("\n")
   const layers = features.map((_, i) => `Module${i}`).join(", ")
+  let dependencyImports = "", dependencies = "", canPrune = false
+  if (items.length) try {
+    const project = ts.readConfigFile(path.join(root, "tsconfig.json"), ts.sys.readFile)
+    if (!project.error) {
+      const config = ts.parseJsonConfigFileContent(project.config, ts.sys, root)
+      const program = ts.createProgram(config.fileNames, { ...config.options, noEmit: true })
+      if (!config.errors.length && !ts.getPreEmitDiagnostics(program).length) {
+        const projection = model(root), imports = new Map<string, string>()
+        function alias(portId: string): string {
+          const existing = imports.get(portId); if (existing) return existing
+          const [feature, direction, symbol] = portId.slice(5).split("/") as [string, string, string]
+          const folder = path.join(root, "src/modules", feature, "ports", direction)
+          const file = fs.readdirSync(folder).find(name => name.endsWith(".ts") && fs.readFileSync(path.join(folder, name), "utf8").includes(`class ${symbol} `))
+          if (!file) throw new Error(`cannot locate dependency port ${portId}`)
+          const name = `Dependency${imports.size}`
+          imports.set(portId, name)
+          dependencyImports += `import { ${symbol} as ${name} } from "./modules/${feature}/ports/${direction}/${file.slice(0,-3)}.js"\n`
+          return name
+        }
+        const rules: string[] = []
+        for (const provider of projection.providers) {
+          const requirements = projection.requirements.filter(r => r.consumerId === provider.id)
+          if (!requirements.length) continue
+          const ports = provider.portIds as string[]
+          if (!ports.length) throw new Error("provider has no ports")
+          rules.push(`{ provider: ${alias(ports[0]!)}, requires: [${requirements.map(r => alias(String(r.portId))).join(", ")}] }`)
+        }
+        dependencies = rules.join(", ")
+        canPrune = true
+      }
+    }
+  } catch { canPrune = false; dependencyImports = ""; dependencies = "" }
+  const rootPorts = items.flatMap((x, i) => {
+    const tags = (x.uses ?? [pascal(x.name)]).map((_, j) => `Port${i}_${j}`).join(", ")
+    return [`...(${x.http} && options.http || ${x.mcp} && options.mcp ? [${tags}] : [])`]
+  }).join(", ")
+  const graphExpression = canPrune ? `Groot.reachable([${layers}], [${rootPorts}], [${dependencies}])` : `Groot.layer(${layers})`
+
 
   const entries = items
     .map((x, i) => {
@@ -294,7 +333,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
   generatedWrite(
     root,
     path.join(root, "src/index.ts"),
-    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n  ${items.length ? `const graph = Groot.layer(${layers})\n  const context = yield* Layer.build(Layer.provide(graph, Layer.succeed(Settings, store.service)))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
+    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n  ${items.length ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.succeed(Settings, store.service)))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
   )
 }
 function special(): boolean {
