@@ -81,10 +81,13 @@ function listenAddress(raw: string): { host?: string; port: number } {
 }
 
 /** Launch a single HTTP listener with native Effect HTTP API and MCP hosts. */
-export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[], unknown, Scope.Scope>): void {
+export interface Startup { readonly operations: readonly Operation[]; readonly http: boolean; readonly mcp: boolean }
+export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>): void {
   NodeRuntime.runMain(Effect.scoped(Effect.gen(function* () {
     const address = listenAddress(process.env.GROOT_ADDR || "127.0.0.1:8080")
-    const entries = Effect.isEffect(operations) ? yield* operations : operations
+    const started = Effect.isEffect(operations) ? yield* operations : operations
+    const profile: Startup = Array.isArray(started) ? { operations: started, http: true, mcp: true } : started as Startup
+    const entries = profile.operations
     const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.jsonUnsafe({ status: "ok" }))
     const tools = entries.filter((operation) => operation.mcp).map(mcpTool)
     const mcp = McpServer.layerHttp({
@@ -95,7 +98,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       registrations: Layer.mergeAll(Layer.empty, ...tools)
     })
     yield* Layer.launch(HttpRouter.serve(
-      Layer.mergeAll(health, httpRoutes(entries), mcp),
+      Layer.mergeAll(health, profile.http ? httpRoutes(entries) : Layer.empty, profile.mcp ? mcp : Layer.empty),
       { disableLogger: true }
     ).pipe(Layer.provide(NodeHttpServer.layer(createServer, address))))
   })), {

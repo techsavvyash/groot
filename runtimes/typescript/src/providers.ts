@@ -11,18 +11,26 @@ type Compatible<A, P extends Ports> = {
 /** Declare one lazy acquisition and expose the acquired object through every port. */
 export function provide<A, E, R>(acquire: Effect.Effect<A, E, R>) {
   return {
+    named<const N extends string>(name: N) {
+      return Object.freeze({
+        name,
+        acquire,
+        config: <C>(settings: C) => Object.freeze({ name, acquire, settings }),
+      })
+    },
     as<const P extends Ports>(...ports: P & Compatible<A, P>) {
       type Output = Context.Service.Identifier<P[number]>
       const layer = Layer.effectContext(
         Effect.map(acquire, (instance): Context.Context<Output> => {
           const [first, ...rest] = ports
           let context = Context.make(first, instance)
-          for (const port of rest) context = Context.add(context, port, instance)
+          for (const port of rest)
+            context = Context.add(context, port, instance)
           return context
-        })
+        }),
       )
       return Object.freeze({ acquire, ports: Object.freeze(ports), layer })
-    }
+    },
   }
 }
 
@@ -40,11 +48,13 @@ export function services<const S extends Services>(...providers: S) {
 
 // Mirror Layer.provideMerge. A later provider cannot satisfy an earlier
 // provider's requirements. For widened arrays retain every requirement.
-type Inputs<T extends readonly Entry[], Available = never> =
-  T extends readonly [infer Head extends Entry, ...infer Tail extends Entry[]]
-    ? Exclude<Layer.Services<Head["layer"]>, Available> |
-      Inputs<Tail, Available | Layer.Success<Head["layer"]>>
-    : Layer.Services<T[number]["layer"]>
+type Inputs<
+  T extends readonly Entry[],
+  Available = never,
+> = T extends readonly [infer Head extends Entry, ...infer Tail extends Entry[]]
+  ? | Exclude<Layer.Services<Head["layer"]>, Available>
+    | Inputs<Tail, Available | Layer.Success<Head["layer"]>>
+  : Layer.Services<T[number]["layer"]>
 
 type Composed<T extends readonly Entry[]> = Layer.Layer<
   Layer.Success<T[number]["layer"]>,
@@ -52,9 +62,12 @@ type Composed<T extends readonly Entry[]> = Layer.Layer<
   Inputs<T>
 >
 
-function compose<T extends readonly [Entry, ...Entry[]]>(entries: T): Composed<T> {
+function compose<T extends readonly [Entry, ...Entry[]]>(
+  entries: T,
+): Composed<T> {
   let result = entries[0].layer
-  for (const next of entries.slice(1)) result = Layer.provideMerge(next.layer, result)
+  for (const next of entries.slice(1))
+    result = Layer.provideMerge(next.layer, result)
   // Iteration erases tuple positions. Inputs above tracks that same left-to-right fold.
   return result as Composed<T>
 }
@@ -68,11 +81,13 @@ function validate(modules: readonly Declaration[]) {
     if (!name.trim()) throw new Error("A Groot module requires a name")
     for (const { acquire, ports } of services) {
       const previous = constructors.get(acquire)
-      if (previous) throw new Error(`Provider declared twice in ${previous} and ${name}`)
+      if (previous)
+        throw new Error(`Provider declared twice in ${previous} and ${name}`)
       constructors.set(acquire, name)
       for (const { key } of ports) {
         const owner = bindings.get(key)
-        if (owner) throw new Error(`Ambiguous port ${key} in ${owner} and ${name}`)
+        if (owner)
+          throw new Error(`Ambiguous port ${key} in ${owner} and ${name}`)
         bindings.set(key, name)
       }
     }
@@ -81,13 +96,77 @@ function validate(modules: readonly Declaration[]) {
 
 function defineModule<const D extends Declaration>(declaration: D) {
   validate([declaration])
-  return Object.freeze({ ...declaration, layer: compose<D["services"]>(declaration.services) })
+  return Object.freeze({
+    ...declaration,
+    layer: compose<D["services"]>(declaration.services),
+  })
 }
 
 export { defineModule as module }
 
 /** Compose modules once, then provide the resulting native layer to the application. */
-export function layer<const M extends readonly [Declaration & Entry, ...(Declaration & Entry)[]]>(...modules: M) {
+export function layer<
+  const M extends readonly [Declaration & Entry, ...(Declaration & Entry)[]],
+>(...modules: M) {
   validate(modules)
   return compose(modules)
+}
+
+/** Select one startup-only implementation and publish the same instance to each port. */
+export function family(name: string) {
+  if (!name.trim()) throw new Error("A Groot family requires a name")
+  return {
+    as<const P extends Ports>(...ports: P) {
+      return {
+        providers<const C extends readonly [Candidate, ...Candidate[]]>(
+          ...candidates: C & CompatibleCandidates<P, C>
+        ) {
+          const names = new Set<string>()
+          for (const candidate of candidates) {
+            if (!candidate.name.trim() || names.has(candidate.name))
+              throw new Error(`Duplicate or empty provider in family ${name}`)
+            names.add(candidate.name)
+          }
+          return {
+            select(selection: C[number]["name"]) {
+              const selected = candidates.find(
+                (candidate) => candidate.name === selection,
+              )
+              if (!selected)
+                throw new Error(`Unknown provider for family ${name}`)
+              const acquire = selected.acquire as Effect.Effect<
+                Effect.Success<C[number]["acquire"]>,
+                Effect.Error<C[number]["acquire"]>,
+                Effect.Services<C[number]["acquire"]>
+              >
+              type Output = Context.Service.Identifier<P[number]>
+              const layer = Layer.effectContext(
+                Effect.map(acquire, (instance) => {
+                  const [first, ...rest] = ports
+                  let context = Context.make(first, instance)
+                  for (const port of rest)
+                    context = Context.add(context, port, instance)
+                  return context as Context.Context<Output>
+                }),
+              )
+              return Object.freeze({
+                acquire,
+                ports: Object.freeze(ports),
+                layer,
+              })
+            },
+          }
+        },
+      }
+    },
+  }
+}
+type Candidate = {
+  readonly name: string
+  readonly acquire: Effect.Effect<unknown, unknown, unknown>
+}
+type CompatibleCandidates<P extends Ports, C extends readonly Candidate[]> = {
+  [I in keyof C]: P extends Compatible<Effect.Success<C[I]["acquire"]>, P>
+    ? C[I]
+    : never
 }

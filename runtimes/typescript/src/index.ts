@@ -8,3 +8,5 @@ export * as Groot from "./providers.ts"
 export { run, type Operation } from "./host.ts"
 
 export * as Config from "./config.ts"
+
+export { startupOptions, type StartupOptions } from "./project.ts"

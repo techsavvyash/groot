@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -8,21 +8,105 @@ import { test } from "node:test"
 const scaffold = path.resolve(import.meta.dirname, "../src/scaffold.ts")
 test("generates multiple services and protects existing edits", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-scaffold-"))
-  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  const run = (cwd: string, ...args: string[]) =>
+    spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
   try {
     assert.equal(run(dir, "new", "demo").status, 0)
     const project = path.join(dir, "demo")
-    assert.equal(run(project, "generate", "service", "payments/create").status, 0)
+    assert.equal(
+      run(project, "generate", "service", "payments/create").status,
+      0,
+    )
     const service = path.join(project, "src/modules/payments/app/create.ts")
     fs.writeFileSync(service, "// user implementation\n")
     assert.equal(run(project, "generate", "http", "payments/create").status, 0)
-    assert.equal(run(project, "generate", "service", "payments/refund").status, 0)
+    assert.equal(
+      run(project, "generate", "service", "payments/refund").status,
+      0,
+    )
     assert.equal(fs.readFileSync(service, "utf8"), "// user implementation\n")
     const module = path.join(project, "src/modules/payments/module.ts")
     assert.match(fs.readFileSync(module, "utf8"), /RefundService/)
     fs.appendFileSync(module, "// user edit\n")
-    assert.notEqual(run(project, "generate", "mcp", "payments/create").status, 0)
+    assert.notEqual(
+      run(project, "generate", "mcp", "payments/create").status,
+      0,
+    )
     assert.match(fs.readFileSync(module, "utf8"), /user edit/)
-    assert.equal(fs.readFileSync(path.join(project, ".npmrc"), "utf8"), "install-links=true\n")
-  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+    assert.equal(
+      fs.readFileSync(path.join(project, ".npmrc"), "utf8"),
+      "install-links=true\n",
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("wire composes module settings and startup validates before acquisition", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-scaffold-config-"))
+  const run = (cwd: string, ...args: string[]) =>
+    spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    assert.equal(
+      run(project, "generate", "service", "payments/create").status,
+      0,
+    )
+    const moduleDir = path.join(project, "src/modules/payments")
+    const moduleFile = path.join(moduleDir, "module.ts")
+    fs.appendFileSync(moduleFile, "// retained edit\n")
+    fs.writeFileSync(
+      path.join(moduleDir, "app/create.ts"),
+      `import * as fs from "node:fs"; import * as Effect from "effect/Effect"; export const CreateService = Effect.sync(() => { fs.writeFileSync("acquired", "yes"); return { execute: (value: string) => Effect.succeed(value) } })`,
+    )
+
+    fs.writeFileSync(
+      path.join(moduleDir, "config.ts"),
+      `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("payments", { limit: Config.integer("limit", { min: 1, required: true }) })\n`,
+    )
+    assert.equal(run(project, "wire").status, 0)
+    assert.match(fs.readFileSync(moduleFile, "utf8"), /retained edit/)
+    let result = spawnSync("npm", ["install", "--ignore-scripts"], {
+      cwd: project,
+      encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    result = spawnSync("npm", ["run", "build"], {
+      cwd: project,
+      encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    result = spawnSync(process.execPath, ["dist/index.js"], {
+      cwd: project,
+      encoding: "utf8",
+      env: { ...process.env, GROOT_PAYMENTS__LIMIT: "0" },
+      timeout: 5000,
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr + result.stdout, /payments.limit/)
+    assert.equal(fs.existsSync(path.join(project, "acquired")), false)
+    const child = spawn(process.execPath, ["dist/index.js"], {
+      cwd: project,
+      env: {
+        ...process.env,
+        GROOT_PAYMENTS__LIMIT: "10",
+        GROOT_ADDR: "127.0.0.1:0",
+      },
+      stdio: "ignore",
+    })
+    try {
+      for (
+        let i = 0;
+        i < 50 && !fs.existsSync(path.join(project, "acquired"));
+        i++
+      )
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      assert.equal(fs.existsSync(path.join(project, "acquired")), true)
+    } finally {
+      child.kill("SIGTERM")
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

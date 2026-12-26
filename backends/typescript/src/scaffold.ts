@@ -2,6 +2,7 @@ import * as fs from "node:fs"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
+import ts from "typescript"
 
 type Item = { feature: string; name: string; http: boolean; mcp: boolean }
 const runtime = path.resolve(
@@ -26,42 +27,94 @@ function generatedWrite(root: string, file: string, content: string) {
   write(file, content)
   generated[path.relative(root, file)] = digest(content)
 }
-function render(root: string, items: Item[]) {
-  const features = [...new Set(items.map((x) => x.feature))].sort()
-  for (const feature of features) {
-    const services = items.filter((x) => x.feature === feature)
-    const dir = path.join(root, "src/modules", feature)
-    for (const item of services) {
-      const symbol = pascal(item.name)
-      write(
-        path.join(dir, "app", `${item.name}.ts`),
-        `import * as Effect from "effect/Effect"\nexport const ${symbol}Service = Effect.succeed({ execute: (value: string) => Effect.succeed(value) })\n`,
-        false,
+function render(root: string, items: Item[], wiringOnly = false) {
+  const moduleDir = path.join(root, "src/modules")
+  const configs = fs.existsSync(moduleDir)
+    ? fs
+        .readdirSync(moduleDir, { withFileTypes: true })
+        .filter(
+          (d) =>
+            d.isDirectory() &&
+            fs.existsSync(path.join(moduleDir, d.name, "config.ts")),
+        )
+        .map((d) => d.name)
+        .sort()
+    : []
+  for (const feature of configs) {
+    const file = path.join(moduleDir, feature, "config.ts")
+    const parsed = ts.createSourceFile(
+      file,
+      fs.readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    )
+    const declarations = parsed.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((s) =>
+        s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+          ? [...s.declarationList.declarations]
+          : [],
       )
-      write(
-        path.join(dir, "ports", "inbound", `${item.name}.ts`),
-        `import * as Context from "effect/Context"\nimport type * as Effect from "effect/Effect"\nexport class ${symbol} extends Context.Service<${symbol}, { execute(value: string): Effect.Effect<string, unknown> }>()("${feature}/${symbol}") {}\n`,
-        false,
+      .filter((d) => ts.isIdentifier(d.name) && d.name.text === "Settings")
+    if (declarations.length !== 1)
+      throw new Error(`${file}: expected exported Settings`)
+  }
+  const configImports = configs
+    .map(
+      (feature, i) =>
+        `import { Settings as Group${i} } from "./modules/${feature}/config.js"`,
+    )
+    .join("\n")
+  const schema = configs.length
+    ? `Config.combine(${configs.map((_, i) => `Group${i}`).join(", ")})`
+    : `Config.group("app", {})`
+  generatedWrite(
+    root,
+    path.join(root, "src/settings.ts"),
+    `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\nexport const Schema = ${schema}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
+  )
+
+  const features = [...new Set(items.map((x) => x.feature))].sort()
+  if (!wiringOnly)
+    for (const feature of features) {
+      const services = items.filter((x) => x.feature === feature)
+      const dir = path.join(root, "src/modules", feature)
+      for (const item of services) {
+        const symbol = pascal(item.name)
+        write(
+          path.join(dir, "app", `${item.name}.ts`),
+          `import * as Effect from "effect/Effect"\nexport const ${symbol}Service = Effect.succeed({ execute: (value: string) => Effect.succeed(value) })\n`,
+          false,
+        )
+        write(
+          path.join(root, "test", `${feature}-${item.name}.test.mjs`),
+          `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { ${symbol}Service } from "../dist/modules/${feature}/app/${item.name}.js"\ntest("${feature}/${item.name} operation", async () => {\n  const result = await Effect.runPromise(Effect.flatMap(${symbol}Service, service => service.execute("example")))\n  assert.equal(result, "example")\n})\n`,
+          false,
+        )
+        write(
+          path.join(dir, "ports", "inbound", `${item.name}.ts`),
+          `import * as Context from "effect/Context"\nimport type * as Effect from "effect/Effect"\nexport class ${symbol} extends Context.Service<${symbol}, { execute(value: string): Effect.Effect<string, unknown> }>()("${feature}/${symbol}") {}\n`,
+          false,
+        )
+      }
+      const imports = services
+        .map(
+          (x) =>
+            `import { ${pascal(x.name)}Service } from "./app/${x.name}.js"\nimport { ${pascal(x.name)} } from "./ports/inbound/${x.name}.js"`,
+        )
+        .join("\n")
+      const declarations = services
+        .map(
+          (x) =>
+            `    Groot.provide(${pascal(x.name)}Service).as(${pascal(x.name)})`,
+        )
+        .join(",\n")
+      generatedWrite(
+        root,
+        path.join(dir, "module.ts"),
+        `import { Groot } from "@groot/typescript-runtime"\n${imports}\nexport const Module = Groot.module({ name: "${feature}", services: Groot.services(\n${declarations}\n  ) })\n`,
       )
     }
-    const imports = services
-      .map(
-        (x) =>
-          `import { ${pascal(x.name)}Service } from "./app/${x.name}.js"\nimport { ${pascal(x.name)} } from "./ports/inbound/${x.name}.js"`,
-      )
-      .join("\n")
-    const declarations = services
-      .map(
-        (x) =>
-          `    Groot.provide(${pascal(x.name)}Service).as(${pascal(x.name)})`,
-      )
-      .join(",\n")
-    generatedWrite(
-      root,
-      path.join(dir, "module.ts"),
-      `import { Groot } from "@groot/typescript-runtime"\n${imports}\nexport const Module = Groot.module({ name: "${feature}", services: Groot.services(\n${declarations}\n  ) })\n`,
-    )
-  }
   const imports = items
     .map(
       (x, i) =>
@@ -79,13 +132,13 @@ function render(root: string, items: Item[]) {
   const entries = items
     .map(
       (x, i) =>
-        `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http}, mcp: ${x.mcp}, execute: (value: string) => Effect.provide(Effect.flatMap(Port${i}, service => service.execute(value)), context) }`,
+        `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(Effect.flatMap(Port${i}, service => service.execute(value)), Context.add(context, Settings, { snapshot: Effect.succeed(snapshot) }))) }`,
     )
     .join(",\n")
   generatedWrite(
     root,
     path.join(root, "src/index.ts"),
-    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport { Groot, run } from "@groot/typescript-runtime"\n${imports}\n${moduleImports}\n${items.length ? `const graph = Groot.layer(${layers})\nrun(Effect.map(Layer.build(graph), context => [\n${entries}\n]))` : "run([])"}\n`,
+    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings } from "./settings.js"\n${imports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  ${items.length ? `const graph = Groot.layer(${layers})\n  const context = yield* Layer.build(Layer.provide(graph, Layer.succeed(Settings, store.service)))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
   )
 }
 function main() {
@@ -110,7 +163,7 @@ function main() {
             typecheck: "tsc --noEmit",
             build: "tsc",
             start: "node dist/index.js",
-            test: "node --test",
+            test: "npm run build && node --test",
           },
           dependencies: {
             "@groot/typescript-runtime": `file:${relative.startsWith(".") ? relative : "./" + relative}`,
@@ -149,18 +202,20 @@ function main() {
       path.join(root, ".groot-generated.json"),
       JSON.stringify(generated, null, 2) + "\n",
     )
-  } else if (action === "generate") {
-    if (!kind || !["service", "http", "mcp"].includes(kind) || !value)
-      throw new Error("usage: generate service|http|mcp FEATURE/NAME")
-    const [feature, name, extra] = value.split("/")
-    if (
-      !feature ||
-      !name ||
-      extra !== undefined ||
-      !slug.test(feature) ||
-      !slug.test(name)
-    )
-      throw new Error("expected FEATURE/NAME using lowercase slugs")
+  } else if (action === "generate" || action === "wire") {
+    if (action === "generate") {
+      if (!kind || !["service", "http", "mcp"].includes(kind) || !value)
+        throw new Error("usage: generate service|http|mcp FEATURE/NAME")
+      const [feature, name, extra] = value.split("/")
+      if (
+        !feature ||
+        !name ||
+        extra !== undefined ||
+        !slug.test(feature) ||
+        !slug.test(name)
+      )
+        throw new Error("expected FEATURE/NAME using lowercase slugs")
+    }
     const root = process.cwd(),
       metadata = path.join(root, ".groot.json")
     const items = JSON.parse(fs.readFileSync(metadata, "utf8")) as Item[]
@@ -184,6 +239,12 @@ function main() {
       string
     >
     for (const [file, hash] of Object.entries(generated)) {
+      if (
+        action === "wire" &&
+        file !== "src/index.ts" &&
+        file !== "src/settings.ts"
+      )
+        continue
       const target = path.resolve(root, file)
       if (
         !target.startsWith(root + path.sep) ||
@@ -192,44 +253,49 @@ function main() {
       )
         throw new Error(`generated file modified: ${file}`)
     }
-    const normalized = (x: Item) =>
-      `${x.feature}_${x.name}`.replaceAll("-", "_")
-    if (
-      items.some(
-        (x) =>
-          normalized(x) ===
-            normalized({ feature, name, http: false, mcp: false }) &&
-          (x.feature !== feature || x.name !== name),
+    if (action === "generate") {
+      const [feature, name] = value!.split("/") as [string, string]
+      const normalized = (x: Item) =>
+        `${x.feature}_${x.name}`.replaceAll("-", "_")
+      if (
+        items.some(
+          (x) =>
+            normalized(x) ===
+              normalized({ feature, name, http: false, mcp: false }) &&
+            (x.feature !== feature || x.name !== name),
+        )
       )
-    )
-      throw new Error("operation name collision")
-    const symbols = items
-      .filter((x) => x.feature === feature && x.name !== name)
-      .flatMap((x) => [pascal(x.name), `${pascal(x.name)}Service`])
-    if (
-      ["Groot", "Module", ...symbols].some(
-        (x) => x === pascal(name) || x === `${pascal(name)}Service`,
+        throw new Error("operation name collision")
+      const symbols = items
+        .filter((x) => x.feature === feature && x.name !== name)
+        .flatMap((x) => [pascal(x.name), `${pascal(x.name)}Service`])
+      if (
+        ["Groot", "Module", ...symbols].some(
+          (x) => x === pascal(name) || x === `${pascal(name)}Service`,
+        )
       )
-    )
-      throw new Error("service symbol collision")
-    let item = items.find((x) => x.feature === feature && x.name === name)
-    if (!item) {
-      item = { feature, name, http: false, mcp: false }
-      items.push(item)
-    } else if (kind === "service" || item[kind as "http" | "mcp"])
-      throw new Error(`already exists: ${kind} ${value}`)
-    if (kind === "http" || kind === "mcp") item[kind] = true
+        throw new Error("service symbol collision")
+      let item = items.find((x) => x.feature === feature && x.name === name)
+      if (!item) {
+        item = { feature, name, http: false, mcp: false }
+        items.push(item)
+      } else if (kind === "service" || item[kind as "http" | "mcp"])
+        throw new Error(`already exists: ${kind} ${value}`)
+      if (kind === "http" || kind === "mcp") item[kind] = true
+    }
     items.sort((a, b) =>
       `${a.feature}/${a.name}`.localeCompare(`${b.feature}/${b.name}`),
     )
     const targets = [
       path.join(root, "src/index.ts"),
+      path.join(root, "src/settings.ts"),
       ...new Set(
         items.map((x) =>
           path.join(root, "src/modules", x.feature, "module.ts"),
         ),
       ),
       ...items.flatMap((x) => [
+        path.join(root, "test", `${x.feature}-${x.name}.test.mjs`),
         path.join(root, "src/modules", x.feature, "app", `${x.name}.ts`),
         path.join(
           root,
@@ -249,13 +315,15 @@ function main() {
       }
       const rel = path.relative(root, target)
       if (
-        (rel === "src/index.ts" || rel.endsWith("/module.ts")) &&
+        (rel === "src/index.ts" ||
+          rel === "src/settings.ts" ||
+          (action !== "wire" && rel.endsWith("/module.ts"))) &&
         fs.existsSync(target) &&
         !generated[rel]
       )
         throw new Error(`untracked generated target: ${rel}`)
     }
-    render(root, items)
+    render(root, items, action === "wire")
     write(metadata, JSON.stringify(items, null, 2) + "\n")
     write(manifest, JSON.stringify(generated, null, 2) + "\n")
   } else
