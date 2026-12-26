@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 type PublicError struct {
@@ -45,3 +46,6 @@ func Public(ctx context.Context, err error, allowed ...error) *PublicError {
 	}
 	return &PublicError{status, d.Code, d.Message}
 }
+
+// Transport declares the native Huma host.
+func Transport() transport.Declaration { return transport.HTTP() }

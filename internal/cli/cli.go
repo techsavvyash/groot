@@ -167,6 +167,9 @@ func Run(args []string) error {
 				return err
 			}
 		}
+		if args[0] == "dev" {
+			return runDev(manifest)
+		}
 		if manifest.Language == "typescript" {
 			if args[0] == "build" {
 				if err := checkTypeScript(false); err != nil {
@@ -176,14 +179,14 @@ func Run(args []string) error {
 			}
 			return runTypeScript(args[0], asJSON, manifest)
 		}
-		update := args[0] == "dev" || args[0] == "wire"
+		update := args[0] == "wire"
 		if err := verify(update, asJSON); err != nil {
 			return err
 		}
 		switch args[0] {
 		case "build":
 			return packageProject(manifest)
-		case "run", "dev":
+		case "run":
 			return backend.Serve(runtimeEnvironment(manifest)...)
 		default:
 			return nil

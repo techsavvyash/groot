@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/backends/go/declarations"
 	gosource "github.com/techsavvyash/groot/backends/go/source"
 	"github.com/techsavvyash/groot/internal/project"
 	"golang.org/x/tools/go/packages"
@@ -40,6 +41,22 @@ type analyzer struct {
 }
 
 func inspect(root string, profile project.Transports) ([]entry, error) {
+	app, err := declarations.ReadApplication(root)
+	if err != nil {
+		return nil, err
+	}
+	selected := map[string]bool{}
+	if app.Explicit {
+		modules, err := declarations.Read(root)
+		if err != nil {
+			return nil, err
+		}
+		for _, module := range modules {
+			for _, reg := range module.Registrations {
+				selected[reg.Package+"."+reg.Function] = true
+			}
+		}
+	}
 	pkgs, err := gosource.Load(root, "./...")
 	if err != nil {
 		return nil, err
@@ -67,7 +84,9 @@ func inspect(root string, profile project.Transports) ([]entry, error) {
 				}
 				fn := function{pkg: pkg, declaration: native, object: object}
 				r.functions[object] = fn
-				if object.Exported() && strings.Contains(pkg.PkgPath, "/adapters/inbound") && strings.HasPrefix(object.Name(), "Register") {
+				registered := selected[pkg.PkgPath+"."+object.Name()] && object.Signature().Recv() == nil
+				legacy := !app.Explicit && object.Exported() && strings.Contains(pkg.PkgPath, "/adapters/inbound") && strings.HasPrefix(object.Name(), "Register")
+				if registered || legacy {
 					candidates = append(candidates, fn)
 				}
 			}
@@ -105,7 +124,7 @@ func inspect(root string, profile project.Transports) ([]entry, error) {
 	checked := make(map[string]bool)
 	for _, fn := range candidates {
 		entry, ok := entries[fn.object]
-		if !ok || nested[fn.object] {
+		if !ok || (!app.Explicit && nested[fn.object]) {
 			continue
 		}
 		if err := r.safePackage(fn.pkg, checked); err != nil {

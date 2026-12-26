@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	backend "github.com/techsavvyash/groot/backends/go"
 	check "github.com/techsavvyash/groot/backends/go/analysis"
@@ -98,7 +100,13 @@ func wireDiagnostics(update bool) []check.Diagnostic {
 
 type diagnosticsError []check.Diagnostic
 
-func (diagnosticsError) Error() string { return "native wiring checks failed" }
+func (diagnostics diagnosticsError) Error() string {
+	var messages []string
+	for _, diagnostic := range diagnostics {
+		messages = append(messages, fmt.Sprintf("%s %s", diagnostic.Rule, diagnostic.Remediation))
+	}
+	return strings.Join(messages, "\n")
+}
 
 func managedWire(dir string, update bool) error {
 	root, err := os.OpenRoot(dir)
@@ -125,31 +133,13 @@ func managedWire(dir string, update bool) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if diagnostics := backend.VerifyAt(stage, true); len(diagnostics) > 0 {
-		return diagnosticsError(diagnostics)
-	}
-	staged, err := os.OpenRoot(stage)
+	next, err := regenerateOwnedWire(context.Background(), root.Name(), stage, files, ledger)
 	if err != nil {
 		return err
 	}
-	defer staged.Close()
-	next := map[string]filetree.File{}
 	var changes []filetree.Change
 	for _, path := range ownedWire {
-		local := filepath.FromSlash(path)
-		file, err := filetree.Read(staged, local)
-		if err != nil {
-			return err
-		}
-		if !file.Exists() {
-			return fmt.Errorf("native Wire did not produce %s", path)
-		}
-		old := files[path]
-		if !ledger.Exists() && old.Exists() && !old.Equal(file) && !committedWire(root.Name(), local, old) {
-			return fmt.Errorf("cannot adopt changed legacy Wire file %s; restore the committed generated file first", path)
-		}
-		next[path] = file
-		changes = append(changes, filetree.Change{Path: local, Old: old, New: file})
+		changes = append(changes, filetree.Change{Path: filepath.FromSlash(path), Old: files[path], New: next[path]})
 	}
 	current, err := planning.Inventory(root, manifest.Config.Directory)
 	if err != nil {
@@ -165,6 +155,34 @@ func managedWire(dir string, update bool) error {
 	}
 	changes = append(changes, filetree.Change{Path: wireLedger, Old: ledger, New: wireImage(next)})
 	return filetree.Apply(root, changes)
+}
+
+func regenerateOwnedWire(ctx context.Context, original, stage string, files map[string]filetree.File, ledger filetree.File) (map[string]filetree.File, error) {
+	if diagnostics := backend.VerifyAtContext(ctx, stage, true); len(diagnostics) > 0 {
+		return nil, diagnosticsError(diagnostics)
+	}
+	staged, err := os.OpenRoot(stage)
+	if err != nil {
+		return nil, err
+	}
+	defer staged.Close()
+	next := map[string]filetree.File{}
+	for _, path := range ownedWire {
+		local := filepath.FromSlash(path)
+		file, err := filetree.Read(staged, local)
+		if err != nil {
+			return nil, err
+		}
+		if !file.Exists() {
+			return nil, fmt.Errorf("native Wire did not produce %s", path)
+		}
+		old := files[path]
+		if !ledger.Exists() && old.Exists() && !old.Equal(file) && !committedWire(original, local, old) {
+			return nil, fmt.Errorf("cannot adopt changed legacy Wire file %s; restore the committed generated file first", path)
+		}
+		next[path] = file
+	}
+	return next, nil
 }
 
 func committedWire(dir, path string, file filetree.File) bool {

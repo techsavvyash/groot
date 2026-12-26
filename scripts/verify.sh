@@ -44,6 +44,7 @@ python3 tests/planning/check.py
 python3 tests/planning/intent.py
 python3 tests/generation/check.py
 python3 tests/delivery/check.py
+python3 tests/delivery/dev.py
 go build -o "$scratch/groot" ./cmd/groot
 
 for language in go typescript; do

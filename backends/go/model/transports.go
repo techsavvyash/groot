@@ -30,6 +30,9 @@ func (r *reader) hosts() {
 		name    string
 		enabled bool
 	}{{"http", profile.Transports.HTTP.Enabled}, {"mcp", profile.Transports.MCP.Enabled}} {
+		if r.app.Explicit && !slices.Contains(r.app.Hosts, transport.name) {
+			continue
+		}
 		entity := row{"id": "host:" + transport.name, "transport": transport.name, "enabled": transport.enabled, "evidence": "declared"}
 		if transport.name == "http" {
 			entity["health"] = []string{"/healthz"}
@@ -50,7 +53,7 @@ func (r *reader) discoverTransports(pkg *packages.Package) {
 			named, _ = top.(*ast.FuncDecl)
 			ast.Inspect(top, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
-				if !ok {
+				if !ok || (r.app.Explicit && !r.reachable[call]) {
 					return true
 				}
 				callee := typeutil.StaticCallee(pkg.TypesInfo, call)

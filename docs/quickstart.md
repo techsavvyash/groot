@@ -38,7 +38,7 @@ groot inspect --json
 groot dev
 ```
 
-Inspection reads the module's declarations and prints [IR 1.0](ir-v1.md). Use `groot inspect --full --json` for [IR 2.0](ir-v2.md). To preview the same feature before writing files, use [generation plans](planning.md). The development command starts the application on `127.0.0.1:8080`. Set `GROOT_ADDR` to choose a different address. Restart after edits.
+Inspection reads the module's declarations and prints [IR 1.0](ir-v1.md). Use `groot inspect --full --json` for [IR 2.0](ir-v2.md). To preview the same feature before writing files, use [generation plans](planning.md). The development command starts the application on `127.0.0.1:8080`. Set `GROOT_ADDR` to choose another loopback address. Leave `groot dev` running while editing the service. It switches to the new revision after a successful build and health check.
 
 In a second terminal, check health, the contract and a request.
 
@@ -60,6 +60,14 @@ The last command returns `{"result":"parcel"}`. Connect a Streamable HTTP MCP cl
 | Run compiled output | `./service` | `node dist/index.js` with installed dependencies |
 
 See [Generate a feature and ship it](generation.md) for split declarations, grouped controllers, standalone handlers and a portable build under `dist/app`.
+
+## Change a rule while serving traffic
+
+In the service implementation, replace the echo with a string prefix. For Go, return `"quoted-" + value, ctx.Err()`. For TypeScript, return `Effect.succeed("quoted-" + value)` inside the operation. Repeat the request and look for `quoted-parcel`. Update the service tests when changing the rule.
+
+The development server prepares a candidate separately and keeps the current address stable. A compile error or startup failure leaves the last healthy service running. Correct the source and save again. The [developer reload test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/dev.py) exercises both failures, recovery and shutdown on Unix. Go MCP stdio runs as a single process without HTTP proxying.
+
+Run `groot wire` before committing changed declarations. The development server uses a temporary build, so a working dev server alone does not mean the tracked generated files are current. Keep `.groot-wire.json` together with the generated Go injector files. The CLI verifies their hashes before writing and stops if someone has edited them.
 
 ## Configuration and tests
 

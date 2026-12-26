@@ -23,12 +23,13 @@ import (
 const runtimePath = "github.com/techsavvyash/groot/runtimes/go"
 
 type Module struct {
-	Name, Path string
-	Providers  []Provider
-	Families   []Family
-	Imports    []string
-	Exports    []Port
-	Source     token.Position
+	Name, Path    string
+	Providers     []Provider
+	Families      []Family
+	Registrations []Registration
+	Imports       []string
+	Exports       []Port
+	Source        token.Position
 }
 
 type Provider struct {
@@ -50,6 +51,10 @@ type NativeDependency struct {
 // with only Wire declarations must remain usable during migration.
 func Read(dir string) ([]Module, error) {
 	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	app, err := ReadApplication(root)
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +91,9 @@ func Read(dir string) ([]Module, error) {
 		}
 	}
 	if len(patterns) == 0 {
+		if app.Explicit && len(app.ModulePaths) > 0 {
+			return nil, fmt.Errorf("application declares modules without module.go entry points")
+		}
 		return nil, nil
 	}
 	pkgs, err := source.Load(root, patterns...)
@@ -120,7 +128,20 @@ func Read(dir string) ([]Module, error) {
 		if err != nil {
 			return nil, err
 		}
+		if app.Explicit {
+			if !slices.Contains(app.ModulePaths, m.Path) {
+				return nil, fmt.Errorf("%s: module %s is missing from bootstrap.Application.Modules", m.Source, m.Name)
+			}
+			for _, registration := range m.Registrations {
+				if !slices.Contains(app.Hosts, registration.Host) {
+					return nil, fmt.Errorf("%s: %s registration requires a declared application transport", m.Source, registration.Host)
+				}
+			}
+		}
 		modules = append(modules, m)
+	}
+	if app.Explicit && len(modules) != len(app.ModulePaths) {
+		return nil, fmt.Errorf("application references a module without a static module.go entry point")
 	}
 	if _, err := Graph(modules); err != nil {
 		return nil, err
@@ -184,7 +205,7 @@ func (r reader) module(obj types.Object) (Module, error) {
 		return m, fmt.Errorf("internal/%s/module.go: expected a static groot.Module literal", path.Base(m.Path))
 	}
 	m.Source = r.pos(lit)
-	var services, families, imports, exports ast.Expr
+	var services, families, imports, exports, httpRegistrations, mcpRegistrations ast.Expr
 	for _, elem := range lit.Elts {
 		kv, ok := elem.(*ast.KeyValueExpr)
 		if !ok {
@@ -204,6 +225,10 @@ func (r reader) module(obj types.Object) (Module, error) {
 			imports = kv.Value
 		case "Exports":
 			exports = kv.Value
+		case "HTTP":
+			httpRegistrations = kv.Value
+		case "MCP":
+			mcpRegistrations = kv.Value
 		}
 	}
 	if m.Name != path.Base(m.Path) {
@@ -228,6 +253,19 @@ func (r reader) module(obj types.Object) (Module, error) {
 		if err != nil {
 			return m, err
 		}
+	}
+	for _, host := range []struct {
+		name string
+		expr ast.Expr
+	}{{"http", httpRegistrations}, {"mcp", mcpRegistrations}} {
+		if host.expr == nil {
+			continue
+		}
+		registrations, err := r.transportRegistrations(m, host.name, host.expr)
+		if err != nil {
+			return m, err
+		}
+		m.Registrations = append(m.Registrations, registrations...)
 	}
 	if err := r.boundaries(&m, imports, exports); err != nil {
 		return m, err

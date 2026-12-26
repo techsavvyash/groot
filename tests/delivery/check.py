@@ -87,7 +87,7 @@ def verify(cli, work, language):
     for kind in ("service", "http", "mcp"):
         run("generate", kind, "shipping/quote")
     (app / "groot.yaml").write_text(
-        f"version: 1\nname: shipping\nlanguage: {language}\ntransports:\n  mcp: {{ enabled: false }}\n"
+        f"version: 1\nname: {app.name}\nlanguage: {language}\ntransports:\n  mcp: {{ enabled: false }}\n"
     )
     run("wire")
     (app / ".env").write_text("GROOT_DEMO__TOKEN=" + SECRET + "\n")
@@ -103,7 +103,7 @@ def verify(cli, work, language):
     manifest = json.loads(original)
     assert manifest["language"] == language and manifest["irVersion"] == "2.0"
     assert manifest["cliVersion"] == version["cliVersion"]
-    assert manifest["project"] == "shipping"
+    assert manifest["project"] == app.name
     assert manifest["entrypoint"] in manifest["files"]
     assert {"dist/groot/ir.json", "dist/groot/errors.json", "dist/contracts/manifest.json"} <= set(manifest["files"])
     assert (app / "dist/groot/ir.json").is_file()

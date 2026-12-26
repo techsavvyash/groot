@@ -1,0 +1,196 @@
+package declarations
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/techsavvyash/groot/backends/go/source"
+	"github.com/techsavvyash/groot/internal/project"
+	"golang.org/x/tools/go/types/typeutil"
+)
+
+// Application is the static application root. Legacy projects have no explicit root.
+type Application struct {
+	Explicit    bool
+	Name        string
+	ModulePaths []string
+	Hosts       []string
+}
+
+func ReadApplication(dir string) (Application, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return Application{}, err
+	}
+	base := filepath.Join(root, "internal", "bootstrap")
+	appErr := exists(filepath.Join(base, "application.go"))
+	hostErr := exists(filepath.Join(base, "transports.go"))
+	if errors.Is(appErr, os.ErrNotExist) && errors.Is(hostErr, os.ErrNotExist) && !usesApplicationRoot(root) {
+		return Application{}, nil
+	}
+	if appErr != nil || hostErr != nil {
+		return Application{}, errors.New("explicit Go application requires internal/bootstrap/application.go and transports.go")
+	}
+	pkgs, err := source.Load(root, "./internal/bootstrap")
+	if err != nil {
+		return Application{}, err
+	}
+	pkg := pkgs[0]
+	if len(pkg.Errors) > 0 {
+		return Application{}, fmt.Errorf("%s: Go application declaration does not type-check", pkg.Errors[0].Pos)
+	}
+	if err := source.Ready(pkg); err != nil {
+		return Application{}, err
+	}
+	baseReader := packageConfigReader(pkg, root)
+	result, err := baseReader.applicationRoot()
+	if err != nil {
+		return Application{}, err
+	}
+	manifest, err := project.Load(root)
+	if err != nil {
+		return Application{}, err
+	}
+	if manifest.Language != "go" || (!manifest.Legacy && manifest.Name != result.Name) {
+		return Application{}, errors.New("native Go application name or language disagrees with groot.yaml")
+	}
+	if !manifest.Legacy {
+		for _, host := range []struct {
+			name    string
+			enabled bool
+		}{{"http", manifest.Transports.HTTP.Enabled}, {"mcp", manifest.Transports.MCP.Enabled}} {
+			if host.enabled && !slices.Contains(result.Hosts, host.name) {
+				return Application{}, fmt.Errorf("groot.yaml enables %s but the application does not declare that host", host.name)
+			}
+		}
+	}
+	return result, nil
+}
+
+func exists(path string) error {
+	_, err := os.Lstat(path)
+	return err
+}
+
+func usesApplicationRoot(root string) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, "cmd", "service", "main.go"), nil, parser.SkipObjectResolution)
+	if err != nil {
+		return false
+	}
+	found := false
+	ast.Inspect(file, func(node ast.Node) bool {
+		if selected, ok := node.(*ast.SelectorExpr); ok && selected.Sel.Name == "RunApplication" {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+func (r configReader) applicationRoot() (Application, error) {
+	result := Application{Explicit: true, ModulePaths: []string{}, Hosts: []string{}}
+	obj := r.Types.Scope().Lookup("Application")
+	if obj == nil || filepath.Base(r.Fset.PositionFor(obj.Pos(), false).Filename) != "application.go" {
+		return result, errors.New("internal/bootstrap/application.go must declare var Application")
+	}
+	literal, ok := r.resolve(r.values[obj]).(*ast.CompositeLit)
+	if !ok {
+		return result, errors.New("internal/bootstrap/application.go must declare a static groot.Application literal")
+	}
+	named, ok := r.TypesInfo.TypeOf(literal).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != runtimePath || named.Obj().Name() != "Application" {
+		return result, r.fail(literal, "expected a groot.Application declaration")
+	}
+	r.tracked[obj] = true
+	var modules, transports ast.Expr
+	for _, item := range literal.Elts {
+		field, ok := item.(*ast.KeyValueExpr)
+		if !ok {
+			return result, r.fail(item, "use named application fields")
+		}
+		name := field.Key.(*ast.Ident).Name
+		switch name {
+		case "Name":
+			value, err := r.string(field.Value)
+			if err != nil {
+				return result, err
+			}
+			result.Name = value
+		case "Modules":
+			modules = field.Value
+		case "Transports":
+			transports = field.Value
+		}
+	}
+	if !familyName.MatchString(result.Name) || modules == nil || transports == nil {
+		return result, r.fail(literal, "declare a project name, groot.Modules and Groot transports")
+	}
+	moduleCall, err := r.reader.call(modules, "Modules")
+	if err != nil {
+		return result, err
+	}
+	for _, expr := range moduleCall.Args {
+		reference, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+		if !ok {
+			return result, r.fail(expr, "reference a module's exported Module declaration")
+		}
+		obj, ok := r.TypesInfo.Uses[reference.Sel].(*types.Var)
+		if !ok || obj.Pkg() == nil || obj.Name() != "Module" {
+			return result, r.fail(expr, "reference a module's exported Module declaration")
+		}
+		prefix := strings.TrimSuffix(r.PkgPath, "/internal/bootstrap") + "/internal/"
+		feature, local := strings.CutPrefix(obj.Pkg().Path(), prefix)
+		if !local || !familyName.MatchString(feature) || slices.Contains(result.ModulePaths, obj.Pkg().Path()) {
+			return result, r.fail(expr, "application modules must be unique declarations under internal/<feature>")
+		}
+		result.ModulePaths = append(result.ModulePaths, obj.Pkg().Path())
+	}
+	transportRef, ok := ast.Unparen(transports).(*ast.Ident)
+	if !ok {
+		return result, r.fail(transports, "reference Transports from internal/bootstrap/transports.go")
+	}
+	transportObj := r.TypesInfo.Uses[transportRef]
+	if transportObj == nil || transportObj.Name() != "Transports" || filepath.Base(r.Fset.PositionFor(transportObj.Pos(), false).Filename) != "transports.go" {
+		return result, r.fail(transports, "reference Transports from internal/bootstrap/transports.go")
+	}
+	r.tracked[transportObj] = true
+	transportCall, err := r.reader.call(transports, "Transports")
+	if err != nil {
+		return result, err
+	}
+	for _, expr := range transportCall.Args {
+		call, ok := r.resolve(expr).(*ast.CallExpr)
+		if !ok {
+			return result, r.fail(expr, "expected a static native transport declaration")
+		}
+		fn := typeutil.StaticCallee(r.TypesInfo, call)
+		if fn == nil || fn.Pkg() == nil || fn.Name() != "Transport" {
+			return result, r.fail(expr, "expected httpx.Transport() or mcpx.Transport()")
+		}
+		var host string
+		switch fn.Pkg().Path() {
+		case runtimePath + "/httpx":
+			host = "http"
+		case runtimePath + "/mcpx":
+			host = "mcp"
+		default:
+			return result, r.fail(expr, "unsupported native transport")
+		}
+		if slices.Contains(result.Hosts, host) {
+			return result, r.fail(expr, "duplicate %s transport", host)
+		}
+		result.Hosts = append(result.Hosts, host)
+	}
+	if err := r.checkAssignments(); err != nil {
+		return result, err
+	}
+	return result, nil
+}

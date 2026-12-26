@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 const CodeKey = "groot.dev/code"
@@ -52,3 +53,6 @@ func Guard(r *fault.Registry) mcp.Middleware {
 		}
 	}
 }
+
+// Transport declares the native MCP host.
+func Transport() transport.Declaration { return transport.MCP() }

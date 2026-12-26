@@ -38,12 +38,18 @@ type reader struct {
 	types        map[string]row
 	definitions  map[string]frameworkConfig.Definition
 	initializers map[types.Object]ast.Expr
+	reachable    map[*ast.CallExpr]bool
+	app          declarations.Application
 }
 
 // Inspect extracts validated native declarations and annotates unsupported
 // evidence. Configuration and application metadata are supplied by the caller.
 func Inspect(root string) (map[string]any, error) {
 	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	app, err := declarations.ReadApplication(root)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +70,7 @@ func Inspect(root string) (map[string]any, error) {
 		root: root, packages: make(map[string]*packages.Package), rows: make(map[string][]row),
 		incomplete: make(map[string]bool), modules: make(map[string]row), ports: make(map[string]row),
 		targets: make(map[string]string), operations: make(map[string]row), types: make(map[string]row),
-		definitions: make(map[string]frameworkConfig.Definition), initializers: make(map[types.Object]ast.Expr),
+		definitions: make(map[string]frameworkConfig.Definition), initializers: make(map[types.Object]ast.Expr), app: app,
 	}
 	for _, section := range sections {
 		r.rows[section] = []row{}
@@ -101,6 +107,9 @@ func Inspect(root string) (map[string]any, error) {
 	}
 	for _, module := range modules {
 		r.readRequirements(module)
+	}
+	if app.Explicit {
+		r.reachable = declarations.ReachableCalls(pkgs, modules)
 	}
 	r.hosts()
 	for _, pkg := range pkgs {

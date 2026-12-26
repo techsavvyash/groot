@@ -23,7 +23,7 @@ const configPackage = runtimePath + "/config"
 
 // ConfigFeatures identifies features with a reserved Config declaration.
 func ConfigFeatures(dir string) ([]string, error) {
-	patterns, err := configPatterns(dir)
+	patterns, err := applicationConfigPatterns(dir)
 	for index, pattern := range patterns {
 		patterns[index] = strings.TrimPrefix(pattern, "./internal/")
 	}
@@ -38,7 +38,7 @@ func ReadConfig(dir string) ([]config.Definition, error) {
 	if err != nil {
 		return nil, err
 	}
-	patterns, err := configPatterns(root)
+	patterns, err := applicationConfigPatterns(root)
 	if err != nil || len(patterns) == 0 {
 		return []config.Definition{}, err
 	}
@@ -203,6 +203,28 @@ func loadCandidateConfig(root string, ref configGroupRef) ([]config.Definition, 
 	}
 	r := packageConfigReader(pkg, root)
 	return r.readGroup(obj, "")
+}
+
+func applicationConfigPatterns(root string) ([]string, error) {
+	patterns, err := configPatterns(root)
+	if err != nil || len(patterns) == 0 {
+		return patterns, err
+	}
+	app, err := ReadApplication(root)
+	if err != nil || !app.Explicit {
+		return patterns, err
+	}
+	selected := make(map[string]bool, len(app.ModulePaths))
+	for _, path := range app.ModulePaths {
+		selected[filepath.Base(path)] = true
+	}
+	filtered := patterns[:0]
+	for _, pattern := range patterns {
+		if selected[strings.TrimPrefix(pattern, "./internal/")] {
+			filtered = append(filtered, pattern)
+		}
+	}
+	return filtered, nil
 }
 
 func configPatterns(root string) ([]string, error) {

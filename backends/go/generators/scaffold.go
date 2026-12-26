@@ -112,19 +112,24 @@ func New(name, path, local string) error {
 	if err = write(filepath.Join(name, "go.mod"), string(data)); err != nil {
 		return err
 	}
-	if err = write(filepath.Join(name, "cmd/service/main.go"), `package main
- import ("log"; groot "`+runtimeModule+`")
- func main(){if err:=groot.Run(buildApp);err!=nil{log.Fatal(err)}}
- `); err != nil {
+	if err = newBootstrap(name); err != nil {
+		return err
+	}
+	if err = write(filepath.Join(name, "cmd/service/main.go"), fmt.Sprintf(`package main
+ import ("log"; groot %q; bootstrap %q)
+ func main(){if err:=groot.RunApplication(bootstrap.Application,buildApp);err!=nil{log.Fatal(err)}}
+ `, runtimeModule, path+"/internal/bootstrap")); err != nil {
 		return err
 	}
 	if err = write(filepath.Join(name, "README.md"), "# "+name+"\n\nRun groot dev and visit /healthz. Add a service and both transports with\n\n    groot generate service "+name+"/quote\n    groot generate http "+name+"/quote\n    groot generate mcp "+name+"/quote\n    groot dev\n\nEdit the application service in internal/"+name+"/app. Keep business rules free of transport and database imports. Run groot check and go test ./... before sharing. This checkout uses a local Groot replace directive.\n"); err != nil {
 		return err
 	}
-	if err = Injector(name, true); err != nil {
-		return err
-	}
 	for _, args := range [][]string{{"mod", "tidy"}, {"tool", "wire", "gen", "-generate_command=go tool wire", "./cmd/service"}} {
+		if args[0] == "tool" {
+			if err = Injector(name, true); err != nil {
+				return err
+			}
+		}
 		c := exec.Command("go", args...)
 		c.Dir = name
 		c.Env = append(os.Environ(), "GOWORK=off")
@@ -166,6 +171,10 @@ func Injector(dir string, update bool) error {
 	if err != nil {
 		return err
 	}
+	app, err := declarations.ReadApplication(dir)
+	if err != nil {
+		return err
+	}
 	modules, err := declarations.Read(dir)
 	if err != nil {
 		return err
@@ -190,8 +199,17 @@ func Injector(dir string, update bool) error {
 			continue
 		}
 		name := feature.Name()
-		catalogFeatures = append(catalogFeatures, name)
-		registrations, err := registrations(gen, name)
+		var declaredModule declarations.Module
+		for _, item := range modules {
+			if item.Name == name {
+				declaredModule = item
+				break
+			}
+		}
+		if !app.Explicit || declaredModule.Name != "" {
+			catalogFeatures = append(catalogFeatures, name)
+		}
+		registrations, err := resolveRegistrations(gen, name, app.Explicit, declaredModule)
 		if err != nil {
 			return err
 		}
@@ -220,11 +238,14 @@ func Injector(dir string, update bool) error {
 		used := make(map[string]bool)
 		for _, registration := range registrations {
 			host := registration.host
-			if !used[host.dir] {
+			if !used[registration.pkg] {
 				label := fmt.Sprintf("%s%d", host.dir, i)
-				fmt.Fprintf(&imports, "%s %q\n", label, pkg+"/adapters/inbound/"+host.dir)
-				aliases[pkg+"/adapters/inbound/"+host.dir] = label
-				used[host.dir] = true
+				if registration.pkg != pkg+"/adapters/inbound/"+host.dir {
+					label = fmt.Sprintf("%s%d_%d", host.dir, i, len(aliases))
+				}
+				fmt.Fprintf(&imports, "%s %q\n", label, registration.pkg)
+				aliases[registration.pkg] = label
+				used[registration.pkg] = true
 			}
 			var args strings.Builder
 			for _, port := range registration.ports {
@@ -276,7 +297,7 @@ func Injector(dir string, update bool) error {
 				if index == 1 && host.field != "HTTP" || index == 2 && host.field != "MCP" || index == 3 {
 					continue
 				}
-				fmt.Fprintf(&profile.register, "%s%d.%s(rt.%s%s)\n", host.dir, i, registration.function, host.field, args.String())
+				fmt.Fprintf(&profile.register, "%s.%s(rt.%s%s)\n", aliases[registration.pkg], registration.function, host.field, args.String())
 			}
 		}
 		i++

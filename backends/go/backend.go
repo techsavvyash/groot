@@ -2,6 +2,7 @@
 package golang
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,11 +37,15 @@ func RefactorAt(root, kind, target string, args ...string) error {
 func Verify(update bool) []check.Diagnostic { return VerifyAt(".", update) }
 
 func VerifyAt(root string, update bool) []check.Diagnostic {
+	return VerifyAtContext(context.Background(), root, update)
+}
+
+func VerifyAtContext(ctx context.Context, root string, update bool) []check.Diagnostic {
 	diagnostics, err := check.Scan(root)
 	if err != nil {
 		diagnostics = []check.Diagnostic{{Rule: "GRT100", Remediation: err.Error()}}
 	} else if len(diagnostics) == 0 {
-		if err = wire(root, update); err != nil {
+		if err = wire(ctx, root, update); err != nil {
 			diagnostics = append(diagnostics, check.Diagnostic{Rule: "GRT201", File: "cmd/service/wire.go", Remediation: err.Error()})
 		}
 	}
@@ -54,7 +59,7 @@ func serviceRoot(root string) error {
 	return nil
 }
 
-func wire(root string, update bool) error {
+func wire(ctx context.Context, root string, update bool) error {
 	if err := serviceRoot(root); err != nil {
 		return err
 	}
@@ -65,7 +70,7 @@ func wire(root string, update bool) error {
 	if update {
 		action = "gen"
 	}
-	cmd := exec.Command("go", "tool", "wire", action, "-generate_command=go tool wire", "./cmd/service")
+	cmd := exec.CommandContext(ctx, "go", "tool", "wire", action, "-generate_command=go tool wire", "./cmd/service")
 	cmd.Dir = root
 	data, err := cmd.CombinedOutput()
 	if err != nil {

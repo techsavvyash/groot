@@ -35,9 +35,10 @@ type Config struct {
 	DisableHTTP bool
 	DisableMCP  bool
 
-	startup         context.Context
-	settings        *config.Store
-	configDirectory string
+	startup          context.Context
+	settings         *config.Store
+	configDirectory  string
+	nameFromManifest string
 }
 
 type Runtime struct {

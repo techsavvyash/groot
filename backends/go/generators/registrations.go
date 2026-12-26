@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/backends/go/declarations"
 	"github.com/techsavvyash/groot/internal/filetree"
 )
 
@@ -20,7 +21,36 @@ var nativeHosts = []transportHost{
 type registration struct {
 	host     transportHost
 	function string
+	pkg      string
 	ports    []string
+}
+
+func resolveRegistrations(g generation, feature string, explicit bool, module declarations.Module) ([]registration, error) {
+	if !explicit {
+		return registrations(g, feature)
+	}
+	var result []registration
+	for _, item := range module.Registrations {
+		host := nativeHosts[0]
+		if item.Host == "mcp" {
+			host = nativeHosts[1]
+		}
+		result = append(result, registration{host: host, function: item.Function, ports: item.Inputs, pkg: item.Package})
+	}
+	sortRegistrations(result)
+	return result, nil
+}
+
+func sortRegistrations(result []registration) {
+	slices.SortFunc(result, func(a, b registration) int {
+		if order := strings.Compare(a.function, b.function); order != 0 {
+			return order
+		}
+		if order := strings.Compare(a.host.dir, b.host.dir); order != 0 {
+			return order
+		}
+		return strings.Compare(a.pkg, b.pkg)
+	})
 }
 
 func registrations(g generation, feature string) ([]registration, error) {
@@ -57,7 +87,7 @@ func registrations(g generation, feature string) ([]registration, error) {
 				if len(fields) == 0 || !selectorOf(fields[0].Type, aliases[host.pkg], host.typ) {
 					continue
 				}
-				entry := registration{host: host, function: fn.Name.Name}
+				entry := registration{host: host, function: fn.Name.Name, pkg: g.featurePath(feature) + "adapters/inbound/" + host.dir}
 				for _, field := range fields[1:] {
 					reference, ok := field.Type.(*ast.SelectorExpr)
 					if !ok {
@@ -100,12 +130,7 @@ func registrations(g generation, feature string) ([]registration, error) {
 			}
 		}
 	}
-	slices.SortFunc(result, func(a, b registration) int {
-		if order := strings.Compare(a.function, b.function); order != 0 {
-			return order
-		}
-		return strings.Compare(a.host.dir, b.host.dir)
-	})
+	sortRegistrations(result)
 	return result, nil
 }
 

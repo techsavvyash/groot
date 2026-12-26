@@ -91,7 +91,11 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 		for _, file := range files {
 			generated = append(generated, source{substitute.Replace(file.path), substitute.Replace(file.body)})
 		}
-		return g.createFiles(featureDir(feature), generated)
+		changes, err := g.createFiles(featureDir(feature), generated)
+		if err != nil {
+			return nil, err
+		}
+		return g.transportChanges(feature, kind, g.featurePath(feature)+"adapters/inbound/"+host, "Register"+title(name), changes)
 	}
 	files := []source{{name + ".go", nativeTransport(kind, feature, name, pkg, ports, opts, echo)}}
 	if opts.controller != "" {
@@ -111,7 +115,11 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 			files = append(files, source{controllerFile, nativeController(pkg, ports, opts)})
 		}
 	}
-	return g.createFiles(dir, files)
+	changes, err := g.createFiles(dir, files)
+	if err != nil {
+		return nil, err
+	}
+	return g.transportChanges(feature, kind, g.featurePath(feature)+"adapters/inbound/"+host, "Register"+title(name), changes)
 }
 
 func (g generation) verifyInboundPorts(feature string, names []string) (string, bool, error) {

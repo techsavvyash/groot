@@ -56,14 +56,15 @@ func hostConfig(ctx context.Context) (Config, error) {
 		directory = profile.Config.Directory
 	}
 	return Config{
-		startup:         ctx,
-		Name:            name,
-		Addr:            os.Getenv("GROOT_ADDR"),
-		DisableDocs:     os.Getenv("GROOT_ENV") == "production",
-		DisableHTTP:     !httpEnabled,
-		DisableMCP:      !mcpEnabled,
-		MCPStdio:        stdio,
-		configDirectory: directory,
+		startup:          ctx,
+		Name:             name,
+		Addr:             os.Getenv("GROOT_ADDR"),
+		DisableDocs:      os.Getenv("GROOT_ENV") == "production",
+		DisableHTTP:      !httpEnabled,
+		DisableMCP:       !mcpEnabled,
+		MCPStdio:         stdio,
+		configDirectory:  directory,
+		nameFromManifest: profile.Name,
 	}, nil
 }
 

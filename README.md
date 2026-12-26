@@ -84,8 +84,9 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot diff --base FILE --fail-on breaking` | Compare the current service with a full snapshot or committed Git snapshot. |
 | `groot workspace check`, `groot storage check` | Validate workspace links and declared storage contracts. |
 | `groot wire` | Refresh Go Wire or generated TypeScript composition and settings. |
+| `groot explain GRT101` | Show the meaning and remediation for an architecture diagnostic. |
 | `groot check --json` | Check architecture, declarations, wiring and native types. A clean result prints `[]`. Omit the flag for text diagnostics. |
-| `groot dev` | Refresh wiring, build and serve once. Restart after edits. |
+| `groot dev` | Watch source, verify a candidate and switch only after it passes a health check. The development proxy is loopback only. |
 | `groot run` | Build and serve only when existing wiring passes checks. |
 | `groot build` | Create `dist/app`, `dist/contracts` and `dist/groot`. Run from `dist/app` with `./service` or `node index.js`. |
 | `groot version`, `groot doctor` | Review backend versions, verify compatibility and detect stale or edited artifacts. |

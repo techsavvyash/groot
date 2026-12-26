@@ -6,6 +6,24 @@ title: "10 · Modules and providers"
 
 **Decision.** Register architecture explicitly through one module entry point. Keep declarations together in a small module or extract ordinary values into sibling files. Both forms should produce equivalent architecture after removing source coordinates. Constructor signatures supply the dependencies.
 
+## Declare the application root
+
+New Go services put their application in `internal/bootstrap/application.go` and available transports in `internal/bootstrap/transports.go`. The main function passes this application to the runtime with the generated graph builder. A payments service can declare the following root.
+
+```go
+var Application = groot.Application{
+    Name:       "commerce",
+    Modules:    groot.Modules(payments.Module),
+    Transports: Transports,
+}
+
+var Transports = groot.Transports(httpx.Transport(), mcpx.Transport())
+```
+
+Generators maintain the module list and its HTTP and MCP registration groups. Adding a Go registration function without declaring it in the module produces `GRT304`. It stays out of the public contract. Discovery from older projects remains available when they have no explicit application root. Deleting the bootstrap files from a new starter fails verification.
+
+A deployment may disable a host supported by the application. When only HTTP is active, an MCP-only service is left unconstructed. In a combined graph both hosts share dependencies. A private service with no consumer is unused. The [profile test](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/reachability_test.go) counts acquisitions of each kind in one module in both languages.
+
 ## A payment service in two languages
 
 The target application root imports modules and enables transports. Each module has one `module.go` or `module.ts` entry point. Split files can hold services, adapters, handlers, configuration and errors. Reserve standalone ports and bindings for cases needing separate selection. The following snippets show the declaration design.

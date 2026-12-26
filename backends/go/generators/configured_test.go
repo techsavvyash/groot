@@ -73,9 +73,11 @@ func NewPostgres(_ outbound.Audit, snapshot c.Snapshot) (*Postgres, func(),error
 import (
 	groot "`+runtimeModule+`"
 	"`+pkg+`adapters/outbound/storage"
+  httpapi "`+pkg+`adapters/inbound/httpapi"
+  mcptools "`+pkg+`adapters/inbound/mcp"
 	"`+pkg+`ports/outbound"
 )
-var Module = groot.Module{Name:"shipping",Services:Services,Families:[]groot.ProviderFamily{
+var Module = groot.Module{Name:"shipping",Services:Services,HTTP:groot.HTTP(httpapi.RegisterQuote),MCP:groot.MCP(mcptools.RegisterQuote),Families:[]groot.ProviderFamily{
 	groot.Family("repository").
 		As(groot.Port[outbound.Writer](),groot.Port[outbound.Reader]()).
 		Providers(groot.Provide(storage.NewMemory).Named("memory"),groot.Provide(storage.NewPostgres).Named("postgres").Config(storage.Config)).

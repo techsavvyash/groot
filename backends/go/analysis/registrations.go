@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/backends/go/declarations"
 	"github.com/techsavvyash/groot/backends/go/source"
 
 	"golang.org/x/tools/go/packages"
@@ -78,9 +79,13 @@ func descriptor(info *types.Info, expr ast.Expr) map[string]string {
 }
 
 func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
+	app, err := declarations.ReadApplication(root)
+	if err != nil {
+		return nil, err
+	}
 	services := map[string]string{}
 	for path, p := range graph {
-		if p.layer().name != "adapters/inbound" || !(slices.Contains(p.Imports, humaPath) || slices.Contains(p.Imports, mcpPath)) {
+		if p.layer().name != "adapters/inbound" || (!app.Explicit && !(slices.Contains(p.Imports, humaPath) || slices.Contains(p.Imports, mcpPath))) {
 			continue
 		}
 		services[path] = path[:strings.LastIndex(path, "/internal/")]
@@ -93,6 +98,14 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 		return nil, err
 	}
 	slices.SortFunc(pkgs, func(a, b *packages.Package) int { return strings.Compare(a.PkgPath, b.PkgPath) })
+	var reachable map[*ast.CallExpr]bool
+	if app.Explicit {
+		modules, err := declarations.Read(root)
+		if err != nil {
+			return nil, err
+		}
+		reachable = declarations.ReachableCalls(pkgs, modules)
+	}
 	var result []Diagnostic
 	seen := map[registration]string{}
 	for _, p := range pkgs {
@@ -102,16 +115,23 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 		if err := source.Ready(p); err != nil {
 			return nil, err
 		}
-		visitRegistrations(p, func(pos token.Position, host types.Object, rule, kind, value string) {
-			if value == "" {
-				return
-			}
+		visitRegistrations(p, func(call *ast.CallExpr, pos token.Position, host types.Object, rule, kind, value string) {
 			key := registration{services[p.PkgPath], host, rule, value}
 			file, err := filepath.Rel(root, pos.Filename)
 			if err != nil {
 				file = pos.Filename
 			}
 			file = filepath.ToSlash(file)
+			if app.Explicit && !reachable[call] {
+				if rule != "GRT302" {
+					result = append(result, Diagnostic{Rule: "GRT304", File: file, Line: pos.Line, Column: pos.Column,
+						Remediation: "Declare the registration in its module's groot.HTTP or groot.MCP list."})
+				}
+				return
+			}
+			if value == "" {
+				return
+			}
 			first, duplicate := seen[key]
 			if !duplicate {
 				seen[key] = fmt.Sprintf("%s:%d:%d", file, pos.Line, pos.Column)
@@ -127,7 +147,7 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	return result, nil
 }
 
-func visitRegistrations(p *packages.Package, visit func(token.Position, types.Object, string, string, string)) {
+func visitRegistrations(p *packages.Package, visit func(*ast.CallExpr, token.Position, types.Object, string, string, string)) {
 	for _, file := range p.Syntax {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -138,7 +158,7 @@ func visitRegistrations(p *packages.Package, visit func(token.Position, types.Ob
 			for n := range ast.Preorder(fn.Body) {
 				if call, ok := n.(*ast.CallExpr); ok {
 					inspectRegistration(p.TypesInfo, call, func(host types.Object, rule, kind, value string) {
-						visit(p.Fset.PositionFor(call.Pos(), false), hostKey(sig, host), rule, kind, value)
+						visit(call, p.Fset.PositionFor(call.Pos(), false), hostKey(sig, host), rule, kind, value)
 					})
 				}
 			}

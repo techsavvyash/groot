@@ -173,7 +173,15 @@ func (g generation) createModule(feature, layout string) ([]filetree.Change, err
 	} else {
 		files = append(files, source{"services.go", header + services})
 	}
-	return g.createFiles(featureDir(feature), files)
+	changes, err := g.createFiles(featureDir(feature), files)
+	if err != nil {
+		return nil, err
+	}
+	app, err := g.applicationModuleChange(feature)
+	if err != nil {
+		return nil, err
+	}
+	return append(changes, app...), nil
 }
 
 func (g generation) planService(feature, name string) ([]filetree.Change, error) {
