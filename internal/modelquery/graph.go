@@ -231,7 +231,12 @@ func (index Index) Resolve(kind, name string) (string, error) {
 				tail = parts[0] + "/" + parts[2]
 			}
 		}
-		if normalizeName(tail) != wanted {
+		constructorMatch := false
+		if kind == "provider" {
+			constructor := Text(index.Items[node.ID], "constructor")
+			constructorMatch = constructor == name || strings.HasSuffix(constructor, "/"+name)
+		}
+		if !constructorMatch && normalizeName(tail) != wanted {
 			continue
 		}
 		if match != "" {

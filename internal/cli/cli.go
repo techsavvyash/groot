@@ -22,24 +22,28 @@ const usage = `Usage:
   groot generate service|http|mcp feature/name [--uses PORT[,PORT]] [--controller NAME]
   groot generate module FEATURE [--layout compact|split]
   groot generate port inbound|outbound feature/name
-  groot generate adapter outbound feature/name --implements PORT
+  groot generate adapter outbound feature/name --implements PORT[,PORT] [--bind] [--driver postgres]
+  groot generate adapter outbound feature/name --family NAME [--implements PORT[,PORT]] [--default] [--driver postgres]
   groot generate config FEATURE
   groot generate errors FEATURE
   groot generate error FEATURE/name --kind invalid|unavailable
   groot generate ... --dry-run [--json]
   groot refactor module FEATURE --layout compact|split
-  groot plan [--json]
-  groot apply [--expect ID] [--json]
+  groot plan [application.yaml] [--json]
+  groot apply [application.yaml] [--expect ID] [--json]
   groot inspect [--ir-version 1.0|2.0 | --full] [--env ENV] [--json]
-  groot inspect module|service|providers|workflow|errors [ID]
+  groot inspect module|service|provider|providers|workflow|errors|config [ID] [--json]
+  groot inspect service ID --live [--json]
+  groot inspect providers [--env ENV] [--json]
   groot explain GRTNNN [--json]
-  groot graph [--json|--mermaid]
-  groot impact ID
+  groot graph [workflow ID] [--json|--mermaid] [--env ENV]
+  groot impact [application|port] ID
   groot context ID
   groot diff [--workspace] --base FILE_OR_GITREF [--json] [--fail-on breaking]
   groot workspace inspect|graph|check
-  groot storage check
-  groot migrate plan|status|apply|verify [--schema NAME] [--json]
+  groot storage check [ID]
+  groot migrate plan|status|verify [--schema NAME] [--json]
+  groot migrate apply [--schema NAME] [--expect ID] [--allow-destructive] [--json]
   groot routes [--env ENV] [--json]
   groot openapi [--json]
   groot mcp tools [--json]
@@ -48,8 +52,8 @@ const usage = `Usage:
   groot check [--json]
   groot test [--provider FAMILY=CANDIDATE | --all-providers]
   groot config list|schema|sync|validate|explain KEY|diff ENV ENV [--json] [--env ENV]
-  groot dev
-  groot run
+  groot dev [--transport http|mcp|http,mcp] [--mcp-mode http|stdio]
+  groot run [--transport http|mcp|http,mcp] [--mcp-mode http|stdio]
   groot build
   groot version [--json]
   groot doctor [--json]
@@ -157,7 +161,14 @@ func Run(args []string) error {
 		return runTests(manifest, options)
 	case "check", "wire", "dev", "run", "build":
 		asJSON := args[0] == "check" && len(args) == 2 && args[1] == "--json"
-		if !asJSON && len(args) != 1 {
+		var launch launchOptions
+		if args[0] == "run" || args[0] == "dev" {
+			var err error
+			launch, err = parseLaunch(args[1:])
+			if err != nil {
+				return err
+			}
+		} else if !asJSON && len(args) != 1 {
 			return errors.New(usage)
 		}
 		manifest, err := project.Load(".")
@@ -190,8 +201,17 @@ func Run(args []string) error {
 				return err
 			}
 		}
+		if launch.selected {
+			model, err := fullModel(".")
+			if err != nil {
+				return err
+			}
+			if err := launch.validateHosts(model); err != nil {
+				return err
+			}
+		}
 		if args[0] == "dev" {
-			return runDev(manifest)
+			return runDev(manifest, launch)
 		}
 		if manifest.Language == "typescript" {
 			if args[0] == "build" {
@@ -200,7 +220,7 @@ func Run(args []string) error {
 				}
 				return packageProject(manifest)
 			}
-			return runTypeScript(args[0], asJSON, manifest)
+			return runTypeScript(args[0], asJSON, manifest, launch)
 		}
 		update := args[0] == "wire"
 		if err := verify(update, asJSON); err != nil {
@@ -210,7 +230,7 @@ func Run(args []string) error {
 		case "build":
 			return packageProject(manifest)
 		case "run":
-			return backend.Serve(runtimeEnvironment(manifest)...)
+			return backend.Serve(launch.environment(manifest)...)
 		default:
 			return nil
 		}

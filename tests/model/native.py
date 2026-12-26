@@ -76,6 +76,10 @@ def exercise(cli, work, language):
     VALIDATE.validate(doc)
     assert doc["language"] == language and doc["name"] == "shipping"
     assert doc["providers"][0]["portIds"] == ["port:shipping/inbound/Quote"]
+    provider = doc["providers"][0]
+    constructor = provider["constructor"].rsplit("/", 1)[-1]
+    assert json.loads(invoke("inspect", "provider", constructor, "--json")) == provider
+    invoke("inspect", "provider", "module:shipping", "--json", fail=True)
     op = next(x for x in doc["operations"] if x["id"] == "operation:shipping/quote")
     assert op["timeoutMs"] == 800 and op["permissions"] == ["shipping.read"]
     assert doc["workflows"][0]["evidence"] == "declared"

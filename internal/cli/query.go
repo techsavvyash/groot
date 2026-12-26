@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/techsavvyash/groot/internal/deployment"
 	"github.com/techsavvyash/groot/internal/filetree"
@@ -17,7 +18,6 @@ import (
 	"github.com/techsavvyash/groot/internal/live"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
-	"time"
 )
 
 func runQuery(command string, args []string) error {
@@ -161,7 +161,7 @@ func inspectSection(args []string) (bool, error) {
 		section = "operations"
 	case "module":
 		section = "modules"
-	case "providers":
+	case "provider", "providers":
 		section = "providers"
 	case "workflow":
 		section = "workflows"
@@ -201,6 +201,9 @@ func inspectSection(args []string) (bool, error) {
 		return true, err
 	}
 	records := modelquery.Rows(model, section)
+	if args[0] == "provider" && id == "" {
+		return true, errors.New("inspect provider requires a provider ID or constructor")
+	}
 	if liveOnly && id == "" {
 		return true, errors.New("--live requires a service operation identifier")
 	}
@@ -210,6 +213,9 @@ func inspectSection(args []string) (bool, error) {
 		resolved, err := index.Resolve(kind, id)
 		if err != nil {
 			return true, err
+		}
+		if !strings.HasPrefix(resolved, kind+":") {
+			return true, fmt.Errorf("expected a %s identifier", kind)
 		}
 		item := index.Items[resolved]
 		if liveOnly {

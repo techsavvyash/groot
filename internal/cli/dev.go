@@ -28,7 +28,6 @@ import (
 	"github.com/techsavvyash/groot/internal/live"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
-	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 const devPoll = 400 * time.Millisecond
@@ -62,21 +61,21 @@ func (revision *devRevision) stop() {
 	_ = os.RemoveAll(revision.dir)
 }
 
-func runDev(manifest project.Manifest) error {
-	selected, err := transport.ResolveProfile(manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled)
+func runDev(manifest project.Manifest, launch launchOptions) error {
+	stdio, err := launch.usesStdio(manifest)
 	if err != nil {
 		return err
 	}
 	// A stdio client owns one child session. A proxy listener or background
 	// restart would break the negotiated JSON-RPC stream.
-	if selected.Stdio {
+	if stdio {
 		if manifest.Language == "typescript" {
-			return runTypeScript("dev", false, manifest)
+			return runTypeScript("dev", false, manifest, launch)
 		}
 		if err := verify(true, false); err != nil {
 			return err
 		}
-		return backend.Serve(runtimeEnvironment(manifest)...)
+		return backend.Serve(launch.environment(manifest)...)
 	}
 	absolute, err := filepath.Abs(".")
 	if err != nil {
@@ -127,7 +126,7 @@ func runDev(manifest project.Manifest) error {
 		if err != nil {
 			return err
 		}
-		active, err = prepareRevision(ctx, absolute, executable, manifest)
+		active, err = prepareRevision(ctx, absolute, executable, manifest, launch)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -229,7 +228,7 @@ func runDev(manifest project.Manifest) error {
 					err = errors.New("project language changed; restart groot dev")
 				}
 				if err == nil {
-					next, err = prepareRevision(ctx, absolute, executable, current)
+					next, err = prepareRevision(ctx, absolute, executable, current, launch)
 				}
 				select {
 				case built <- candidate{source, next, err}:
@@ -261,7 +260,7 @@ func runDev(manifest project.Manifest) error {
 	}
 }
 
-func prepareRevision(ctx context.Context, dir, executable string, manifest project.Manifest) (*devRevision, error) {
+func prepareRevision(ctx context.Context, dir, executable string, manifest project.Manifest, launch launchOptions) (*devRevision, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -349,6 +348,9 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	if err := json.Unmarshal(projection, &model); err != nil {
 		return fail(errors.New("invalid candidate operation projection"))
 	}
+	if err := launch.validateHosts(model); err != nil {
+		return fail(err)
+	}
 	revision.catalog = liveCatalog(model)
 	port, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -358,7 +360,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	_ = port.Close()
 	command := exec.Command(program, arguments...)
 	command.Dir = dir
-	command.Env = append(runtimeEnvironment(manifest), "GROOT_ADDR="+address)
+	command.Env = append(launch.environment(manifest), "GROOT_ADDR="+address)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	reader, writer, err := attachDevLive(command)
 	if err != nil {

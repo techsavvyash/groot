@@ -184,8 +184,13 @@ func checkStdio(t *testing.T, cli, dir string, env []string) {
 		t.Run(action, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
 			defer cancel()
-			command := exec.CommandContext(ctx, cli, action)
-			command.Dir, command.Env, command.Stderr = dir, flags, os.Stderr
+			arguments, childEnv := []string{action}, flags
+			if action == "run" {
+				arguments = append(arguments, "--transport=mcp", "--mcp-mode=stdio")
+				childEnv = append(append([]string{}, flags...), "GROOT_MCP_STDIO=false", "GROOT_MCP_ENABLED=false")
+			}
+			command := exec.CommandContext(ctx, cli, arguments...)
+			command.Dir, command.Env, command.Stderr = dir, childEnv, os.Stderr
 			sdk := mcp.NewClient(&mcp.Implementation{Name: "groot-stdio", Version: "1"}, nil)
 			session, err := sdk.Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
 			if err != nil {

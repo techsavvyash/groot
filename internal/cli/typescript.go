@@ -92,7 +92,7 @@ func inspectTypeScript() (ir.Application, error) {
 	return app, nil
 }
 
-func runTypeScript(action string, asJSON bool, manifest project.Manifest) error {
+func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch launchOptions) error {
 	if action == "wire" || action == "dev" {
 		root, err := typeScriptFramework("")
 		if err != nil {
@@ -121,7 +121,7 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest) error 
 	if action == "build" {
 		return nil
 	}
-	return serveTypeScript(runtimeEnvironment(manifest))
+	return serveTypeScript(launch.environment(manifest))
 }
 
 type typeScriptDiagnostic struct {
