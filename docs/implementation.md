@@ -49,7 +49,7 @@ GROOT_ACCEPTANCE=1 go test -count=1 -timeout 5m -v ./tests/acceptance
 
 ## 1. Typed configuration
 
-[Typed configuration](configuration.md) defines the precedence and lifecycle. Current host environment flags cover only part of this contract. Use the same data and expected results in both runtimes. Include a positive reloadable `payments.max_amount`, startup-only `payments.storage.provider`, positive `postgres.max_connections`, sensitive `postgres.dsn` and a boolean with a true default. The suggested test values below are fixture data.
+[Typed configuration](configuration.md) defines the precedence and lifecycle. Both runtimes expose immutable snapshots. Use the same data and expected results in both runtimes. Include a positive reloadable `payments.max_amount`, startup-only `payments.storage.provider`, positive `postgres.max_connections`, sensitive `postgres.dsn` and a boolean with a true default. The suggested test values below are fixture data.
 
 | Test | Acceptance in Go and Effect |
 | --- | --- |
@@ -62,6 +62,7 @@ GROOT_ACCEPTANCE=1 go test -count=1 -timeout 5m -v ./tests/acceptance
 | Lifetime | Keep graph selection and routes fixed until restart. Recheck changed startup values on restart. Changing only a deployment value requires no wiring edit. Changing an injected type requires a new native check. |
 | Tooling | Sync twice without disturbing comments or values. Add missing non-secret keys, update editor schemas, report obsolete keys and preserve ignored local overrides. Verify validate and explain in text and machine-readable output. |
 
+- [x] **CLI and immutable configuration primitives.** [115af32](https://github.com/techsavvyash/groot/tree/115af32) passes `python3 tests/config/check.py`, including a deliberate initialization failure, idempotent sync, conditional credentials, false values, invalid integers and cross-language schema equality. The Go configuration package passes the race detector. The Effect tests exercise scoped polling and rejection of invalid reloads.
 - [ ] Load and validate before listeners or constructors. Inject only relevant typed, read-only settings through Go inputs or Effect Context. Keep credentials and mutable global state outside domain code.
 - [ ] Pass the matrix, including concurrent reload under the Go race detector and overlapping Effect operations. Exercise the proposed `groot config sync`, validation and explanation commands. Preserve symbolic route expressions during inspection and reject collisions after startup resolution.
 

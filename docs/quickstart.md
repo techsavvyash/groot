@@ -59,6 +59,16 @@ The last command returns `{"result":"parcel"}`. Connect a Streamable HTTP MCP cl
 | Check and build | `groot check` then `groot build` | `groot check` then `groot build` |
 | Run compiled output | `./service` | `node dist/index.js` with installed dependencies |
 
+## Configuration and tests
+
+`groot.yaml` records project preferences. `config/default.yaml` holds shared deployment defaults. Keep `config/local.yaml` private. Add [typed keys](configuration.md) in the module, then run these from the service root.
+
+```sh
+groot config sync
+groot config validate --env test
+groot test
+```
+
 ## Current limits
 
 Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations and TypeScript types. Its starter exposes a simple string input and result. Keep its `.groot.json` and `.groot-generated.json` files under version control. The generator owns the TypeScript module and entry point and stops when those files have been manually changed.

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Run from a developer checkout, or verify the exact public commit in isolation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/groot-verify.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+source_root=$PWD
+
+case ${1:-} in
+  --published)
+    revision=${2:-$(git rev-parse HEAD)}
+    git clone --quiet https://github.com/techsavvyash/groot.git "$scratch/framework"
+    cd "$scratch/framework"
+    git checkout --quiet --detach "$revision"
+    git merge-base --is-ancestor HEAD origin/main
+    echo "Public Groot revision $(git rev-parse HEAD)"
+    # Use the cloned script so verification follows the specified revision.
+    ./scripts/verify.sh --clean
+    test -z "$(git status --porcelain)"
+    exit 0
+    ;;
+  --clean) npm ci --no-audit --no-fund ;;
+  '') ;;
+  *) echo "Usage: scripts/verify.sh [--clean | --published [REVISION]]" >&2; exit 2 ;;
+esac
+
+unset GROOT_ENV GROOT_CONFIG_DIRECTORY GROOT_ADDR GROOT_MCP_STDIO GROOT_FRAMEWORK GROOT_HTTP_ENABLED GROOT_MCP_ENABLED
+npm run typecheck
+npm test
+npm run build
+go vet ./... ./runtimes/go/...
+(cd runtimes/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
+GROOT_ACCEPTANCE=1 go test -count=1 -timeout 10m ./... ./runtimes/go/...
+python3 tests/conformance/check.py
+python3 tests/config/check.py
+go build -o "$scratch/groot" ./cmd/groot
+
+for language in go typescript; do
+  (
+    cd "$scratch"
+    cli=$scratch/groot
+    "$cli" new "demo-$language" --lang "$language" --framework "$source_root"
+    cd "demo-$language"
+    test -s groot.yaml
+    test -s AGENTS.md
+    if [[ $language == typescript ]]; then npm ci --no-audit --no-fund; fi
+    "$cli" generate service shipping/quote
+    "$cli" generate http shipping/quote
+    "$cli" generate mcp shipping/quote
+    if [[ $language == go ]]; then "$cli" wire; fi
+    "$cli" config sync
+    "$cli" config validate --env test
+    "$cli" inspect --json
+    "$cli" check --json
+    "$cli" test
+    "$cli" build
+  )
+done
+echo "Groot verification passed in both languages"

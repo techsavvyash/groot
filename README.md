@@ -40,8 +40,11 @@ With Python 3.9+ and `jsonschema>=4.18,<5`, verify both backends and run the liv
 
 ```sh
 python3 tests/conformance/check.py
+python3 tests/config/check.py
 GROOT_ACCEPTANCE=1 go test -count=1 -timeout 5m ./tests/acceptance
 ```
+
+Run `./scripts/verify.sh --clean` for the full checkout test on Unix. Use `./scripts/verify.sh --published` to repeat it against the same revision cloned from GitHub in a temporary directory.
 
 ## Create a service
 
@@ -68,6 +71,8 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot generate service feature/name` | Create an inbound port, service and provider declaration. |
 | `groot generate http feature/name` or `groot generate mcp feature/name` | Add a transport for a previously generated service. |
 | `groot inspect [--json]` | Read explicit providers and ports from source without invoking constructors. |
+| `groot config list\|schema\|sync\|validate\|explain\|diff` | Manage [typed configuration](docs/configuration.md) and trace values to their sources. |
+| `groot test` | Run the native test suite from a generated project. |
 | `groot wire` | Go only. Refresh generated injector inputs and run the pinned Wire generator. Handwritten injectors such as Books are preserved. |
 | `groot check --json` | Check Go architecture and wiring or TypeScript declarations and types. A clean result prints `[]`. Omit the flag for text diagnostics. |
 | `groot dev` | Refresh wiring, build and serve once. Restart after edits. |

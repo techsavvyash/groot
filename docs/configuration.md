@@ -4,7 +4,7 @@ title: "11 · Typed configuration"
 
 # Configuration without mutable globals
 
-**Design target.** Developers declare typed keys. Operators supply values externally. Groot validates a snapshot and exposes read-only access to the consuming code. The current runtime supports environment settings for the host. File loading, provider selection and reload are planned.
+Define keys in native code. Supply deployment values through YAML, a provider or the environment. The CLI reads declarations statically and the runtime validates a snapshot. Keep the mutable store at the composition root.
 
 | Location | Owner and purpose |
 | --- | --- |
@@ -16,6 +16,77 @@ title: "11 · Typed configuration"
 | `.env.example` | Key names without secret values |
 
 Resolve from lowest to highest priority. Start with declaration defaults, overlay shared YAML, environment YAML, development-only local overrides, external provider values and finally environment variables. Keep secrets out of source, effective-value reports and IR snapshots.
+
+## Try it from a new service
+
+The scaffold includes `groot.yaml`, `config/default.yaml`, a list of ignored files and an agent guide. The [project schema](https://groot-docs.vercel.app/spec/project/v1/project.schema.json) covers tooling preferences. For example, this service uses the standard configuration directory.
+
+```yaml
+version: 1
+name: checkout
+language: go
+transports:
+  http: { enabled: true }
+  mcp: { enabled: true }
+generators:
+  module: { layout: split }
+config:
+  directory: config
+  format: yaml
+```
+
+Run `groot generate service payments/charge` and add one file for the target language. The selector describes a configuration value. Register a [provider family](providers.md) separately to bind the selected implementation.
+
+### Go
+
+Create `internal/payments/config.go`.
+
+```go
+package payments
+
+import c "github.com/techsavvyash/groot/runtimes/go/config"
+
+var maxAmount = c.Int64("max_amount", c.Default(int64(100000)), c.Min(1), c.Reloadable())
+var storage = c.Provider[any]("storage.provider", c.Values("memory", "postgres"), c.Default("memory"))
+
+var Config = c.Group("payments", maxAmount, storage)
+```
+
+The Go composition layer can read `maxAmount.Get(snapshot)`. Use `Lookup` to distinguish an unset optional key from an explicit zero. Expose a policy method with a business name to the application. Keep the key and runtime import in the composition layer.
+
+### Effect TypeScript
+
+Create `src/modules/payments/config.ts`.
+
+```typescript
+import { Config } from "@groot/typescript-runtime"
+
+export const Settings = Config.group("payments", {
+  maxAmount: Config.int64("max_amount", {
+    default: 100000, min: 1, lifecycle: "reloadable"
+  }),
+  storage: Config.provider("storage.provider", {
+    values: ["memory", "postgres"], default: "memory"
+  })
+})
+```
+
+An Effect can acquire a store with `yield* Config.make(Settings, { strict: true })`. Read `yield* store.service.snapshot` once per operation. The amount is a `bigint`. Use an exact decimal string when exchanging an amount beyond JavaScript's safe integer range. Secrets use Effect's `Redacted` type.
+
+### Check the result
+
+```sh
+groot config list --json
+groot config sync
+groot config validate --env production
+GROOT_PAYMENTS__MAX_AMOUNT=60000 groot config explain payments.max_amount --json
+groot config diff development production
+groot config schema
+```
+
+`list` prints the [configuration definitions](https://groot-docs.vercel.app/spec/config/v1/definitions.schema.json). `sync` preserves existing values and comments, fills missing non-secret defaults, updates `config/schema.json` for editors and writes environment names in `.env.example`. Review obsolete keys before deleting them. `schema` prints the editor schema. `validate` checks the effective configuration including required secrets. `explain` reports a field's source and presence. `diff` compares effective sources and values, so an environment variable may override both files.
+
+For a conditional secret, declare a separate `postgres` group. Use `c.Secret("dsn", c.RequiredWhen("payments.storage.provider", "postgres"))` in Go or `Config.secret("dsn", { required: true, when: { key: "payments.storage.provider", equals: "postgres" } })` in Effect. Supply the credential as `GROOT_POSTGRES__DSN` through the deployment environment. Keep it out of shell history and committed YAML.
 
 ## Select a storage implementation
 
@@ -40,6 +111,6 @@ Validate an entire replacement snapshot before atomic publication. Each operatio
 
 A route built from a configured prefix and `/payments` should retain a symbolic concatenation in the IR. This allows inspection without credentials. Resolve the effective deployment route before checking for runtime collisions.
 
-## Planned tooling
+## Verify the contract
 
-`groot config sync` should preserve existing comments and values, add missing non-secret keys, refresh editor schemas and report obsolete keys. Validation and explanation commands should display value provenance and redact sensitive fields at every layer. These are design targets, separate from the CLI commands available today.
+Run `python3 tests/config/check.py` from the framework checkout. It compiles the CLI and compares both languages against [the same definitions](https://github.com/techsavvyash/groot/blob/main/tests/config/definitions.json). The fixtures deliberately fail if static inspection executes application initialization. See the [acceptance matrix](implementation.md) for the runtime tests.
