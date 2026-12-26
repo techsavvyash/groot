@@ -164,14 +164,10 @@ func (r *reader) constructorRequirements(consumer string, provider declarations.
 }
 
 func (r *reader) requirement(consumer, port string, ordinal int, source row) {
-	_, suffix, _ := strings.Cut(consumer, ":")
-	name := port[strings.LastIndex(port, "/")+1:]
-	id := "requirement:" + suffix + "/" + name
-	// A route, tool and provider may share the same semantic suffix.
-	if strings.HasPrefix(consumer, "route:") || strings.HasPrefix(consumer, "tool:") {
-		host, _, _ := strings.Cut(consumer, ":")
-		id = "requirement:" + suffix + "/" + host + "/" + name
-	}
+	// A consumer can use both pricing.Quote and insurance.Quote. Keep the
+	// declared owner and direction, even when the imports use local aliases.
+	kind, suffix, _ := strings.Cut(consumer, ":")
+	id := "requirement:" + suffix + "/" + kind + "/" + strings.TrimPrefix(port, "port:")
 	if ordinal > 1 {
 		id += "/" + strconv.Itoa(ordinal)
 	}

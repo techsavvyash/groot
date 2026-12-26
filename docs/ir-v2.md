@@ -22,6 +22,12 @@ The compiler inspects source and declarations without running the application or
 
 For a generated `shipping/quote` service, follow each HTTP or MCP operation's `inputTypeId` and `outputTypeId` into `types`. Both transports accept a required string named `value` and return a required string named `result`. A Huma handler's `Body` wrapper belongs to Go. Sending a JSON object with a top-level `Body` field would be incorrect. Separately, the inbound `Quote` port describes the application's method and its domain types. The [native projection test](https://github.com/techsavvyash/groot/blob/main/tests/model/native.py) checks both views for Go and Effect.
 
+### Dependencies with the same name
+
+Each native requirement identifies the consumer kind and the port's module, direction and name. A shipping estimate can depend on both `port:pricing/inbound/Quote` and `port:insurance/inbound/Quote`. They produce two requirements and two bindings even with local import aliases. Resolve a binding by joining its `requirementId` to the requirement's `id`. Use `consumerId` and `portId` from that row instead of parsing the identifier.
+
+Early Go 2.0 snapshots used a short requirement ID that could collide. Refresh that baseline using the same Groot revision on both sides before reviewing changes. The 1.0 format is unchanged.
+
 ### Describe a rule the compiler cannot see
 
 Associate the [module declaration schema](https://groot-docs.vercel.app/spec/ir/v2/module.schema.json) with `**/groot.model.yaml` in your editor. The [snapshot schema](https://groot-docs.vercel.app/spec/ir/v2/application.schema.json) defines the complete emitted document. Groot supplies source locations, records evidence and resolves cross-references during inspection.

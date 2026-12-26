@@ -152,9 +152,9 @@ func RegisterCharge(server *mcp.Server,charge inbound.Charge){
 		t.Errorf("MCP enabled = %v", got)
 	}
 	find("families", "family:payments/journal")
-	find("requirements", "requirement:payments/Charger/Journal")
+	find("requirements", "requirement:payments/Charger/provider/payments/outbound/Journal")
 	encoded, _ := json.Marshal(document["bindings"])
-	if !strings.Contains(string(encoded), `{"requirementId":"requirement:payments/Charger/Journal","targetId":"family:payments/journal"}`) {
+	if !strings.Contains(string(encoded), `{"requirementId":"requirement:payments/Charger/provider/payments/outbound/Journal","targetId":"family:payments/journal"}`) {
 		t.Errorf("missing family binding: %s", encoded)
 	}
 	if item := find("ports", "port:payments/inbound/Charge"); item["visibility"] != "exported" {
