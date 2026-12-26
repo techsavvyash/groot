@@ -9,6 +9,18 @@
   "anyOf": [{ "required": ["modules"] }, { "required": ["generate"] }],
   "properties": {
     "version": { "const": 1 },
+    "application": {
+      "type": "object", "additionalProperties": false,
+      "description": "Create or verify a project at the named directory. The Go module path is optional.",
+      "required": ["name", "language"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "language": { "enum": ["go", "typescript"] },
+        "module": { "type": "string", "minLength": 1, "pattern": "^[a-zA-Z0-9._~][a-zA-Z0-9._~/-]*$" }
+      },
+      "if": { "required": ["module"] },
+      "then": { "properties": { "language": { "const": "go" } } }
+    },
     "modules": {
       "type": "array", "minItems": 1, "uniqueItems": true,
       "items": { "$ref": "#/$defs/module" }
@@ -20,11 +32,55 @@
   },
   "$defs": {
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$" },
+    "names": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": { "$ref": "#/$defs/name" }
+    },
     "module": {
       "type": "object", "additionalProperties": false,
       "required": ["name", "services"],
       "properties": {
         "name": { "$ref": "#/$defs/name" },
+        "layout": { "enum": ["compact", "split"] },
+        "ports": {
+          "type": "object", "additionalProperties": false, "minProperties": 1,
+          "properties": {
+            "outbound": {
+              "type": "array", "minItems": 1, "uniqueItems": true,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["name"],
+                "properties": { "name": { "$ref": "#/$defs/name" } }
+              }
+            },
+            "inbound": {
+              "type": "array", "minItems": 1, "uniqueItems": true,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["name"],
+                "properties": {
+                  "name": { "$ref": "#/$defs/name" },
+                  "implementation": { "$ref": "#/$defs/name" }
+                }
+              }
+            }
+          }
+        },
+        "adapters": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/adapter" }
+        },
+        "transports": {
+          "type": "object", "additionalProperties": false, "minProperties": 1,
+          "properties": {
+            "http": {
+              "type": "array", "minItems": 1, "uniqueItems": true,
+              "items": { "$ref": "#/$defs/http" }
+            },
+            "mcp": {
+              "type": "array", "minItems": 1, "uniqueItems": true,
+              "items": { "$ref": "#/$defs/mcp" }
+            }
+          }
+        },
         "services": {
           "type": "array", "minItems": 1, "uniqueItems": true,
           "items": { "$ref": "#/$defs/service" }
@@ -36,10 +92,44 @@
       "required": ["name"],
       "properties": {
         "name": { "$ref": "#/$defs/name" },
+        "requires": { "$ref": "#/$defs/names" },
         "transports": {
           "type": "array", "uniqueItems": true, "default": [],
           "items": { "enum": ["http", "mcp"] }
         }
+      }
+    },
+    "adapter": {
+      "type": "object", "additionalProperties": false, "required": ["name", "implements"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "implements": { "oneOf": [{ "$ref": "#/$defs/name" }, { "$ref": "#/$defs/names" }] },
+        "driver": { "const": "postgres" },
+        "bind": { "type": "boolean", "description": "Defaults to true for an adapter outside a family." },
+        "family": { "$ref": "#/$defs/name" },
+        "default": { "type": "boolean" }
+      },
+      "if": { "required": ["family"] },
+      "then": { "not": { "required": ["bind"] } },
+      "else": { "not": { "required": ["default"] } }
+    },
+    "http": {
+      "type": "object", "additionalProperties": false, "required": ["operation"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/name" },
+        "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+        "path": { "type": "string", "maxLength": 512, "pattern": "^/([A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*)?$" },
+        "uses": { "$ref": "#/$defs/names" },
+        "controller": { "$ref": "#/$defs/name" }
+      }
+    },
+    "mcp": {
+      "type": "object", "additionalProperties": false, "required": ["operation"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/name" },
+        "name": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]{1,128}$" },
+        "uses": { "$ref": "#/$defs/names" },
+        "controller": { "$ref": "#/$defs/name" }
       }
     },
     "generation": {
@@ -50,7 +140,7 @@
         "target": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*(/[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*)?$" },
         "args": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.,:/=-]+$" }
+          "items": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.,:/=~-]+$" }
         }
       }
     }

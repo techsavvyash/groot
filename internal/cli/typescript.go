@@ -33,18 +33,37 @@ func typeScriptScript(root, name string) string {
 	return filepath.Join(root, "backends", "typescript", "src", name+".ts")
 }
 
+func ensureTypeScriptRuntime(root, dir, workspace string) error {
+	for _, file := range []string{"index.js", "index.d.ts"} {
+		path := filepath.Join(root, "runtimes", dir, "dist", file)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			continue
+		}
+		if err := runNativeCommand(root, "npm", "run", "build", "--workspace", workspace); err != nil {
+			return fmt.Errorf("build %s (install workspace dependencies with npm ci in %s): %w", workspace, root, err)
+		}
+		break
+	}
+	return nil
+}
+
 func newTypeScriptProject(name, framework string, pin bool) error {
 	root, err := typeScriptFramework(framework)
 	if err != nil {
 		return err
 	}
-	runtimeDir := filepath.Join(root, "runtimes", "typescript")
-	for _, name := range []string{"index.js", "index.d.ts"} {
-		if _, err := os.Stat(filepath.Join(runtimeDir, "dist", name)); err != nil {
-			if err := runNativeCommand(root, "npm", "run", "build", "--workspace", typeScriptRuntime); err != nil {
-				return fmt.Errorf("build TypeScript runtime (install workspace dependencies with npm ci in %s): %w", root, err)
+	if err := ensureTypeScriptRuntime(root, "typescript", typeScriptRuntime); err != nil {
+		return err
+	}
+	// A pinned starter includes the optional storage package for offline
+	// generation. Build its distributable before creating the project directory.
+	if pin {
+		if _, err := os.Stat(filepath.Join(root, "runtimes", "typescript-storage")); err == nil {
+			if err := ensureTypeScriptRuntime(root, "typescript-storage", "@groot/typescript-storage"); err != nil {
+				return err
 			}
-			break
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("locate TypeScript storage runtime: %w", err)
 		}
 	}
 	args := []string{typeScriptScript(root, "scaffold"), "new", name}

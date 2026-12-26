@@ -52,18 +52,25 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 		if registration == nil {
 			return fmt.Errorf("native %s registration is missing", step.Kind)
 		}
+		if method := optionValue(step.Args, "--method"); method != "" && method != modelquery.Text(registration, "method") {
+			return fmt.Errorf("native HTTP method differs from requested %s", method)
+		}
+		field := "path"
+		if step.Kind == "mcp" {
+			field = "name"
+		}
+		if requested := optionValue(step.Args, "--"+field); requested != "" {
+			address, _ := registration[field].(modelquery.Record)
+			if modelquery.Text(address, "kind") != "literal" || modelquery.Text(address, "value") != requested {
+				return fmt.Errorf("native %s %s differs from requested literal %q", step.Kind, field, requested)
+			}
+		}
 		ports := optionPorts(step.Args, "--uses", "--using", "--ports")
 		if len(ports) == 0 {
 			ports = []string{wantSymbol}
 		}
 		want := intentPortIDs(feature, "inbound", ports)
-		var got []string
-		for _, requirement := range modelquery.Rows(model, "requirements") {
-			if modelquery.Text(requirement, "consumerId") == id {
-				got = append(got, modelquery.Text(requirement, "portId"))
-			}
-		}
-		slices.Sort(got)
+		got := nativeRequirements(model, id)
 		if !slices.Equal(want, got) {
 			return fmt.Errorf("native ports are %v, requested %v", got, want)
 		}
@@ -93,8 +100,16 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 			if implementation == "" {
 				implementation = wantSymbol
 			}
-			if findProvider(model, feature, implementation, []string{portID}) == nil {
+			provider := findProvider(model, feature, implementation, []string{portID})
+			if provider == nil {
 				return fmt.Errorf("native implementation %s is missing", implementation)
+			}
+			if requires := optionPorts(step.Args, "--requires"); len(requires) != 0 {
+				want := intentPortIDs(feature, "outbound", requires)
+				got := nativeRequirements(model, modelquery.Text(provider, "id"))
+				if !slices.Equal(want, got) {
+					return fmt.Errorf("native service dependencies are %v, requested %v", got, want)
+				}
 			}
 		}
 	case "adapter":
@@ -185,6 +200,17 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 		}
 	}
 	return nil
+}
+
+func nativeRequirements(model modelquery.Record, consumerID string) []string {
+	var ports []string
+	for _, requirement := range modelquery.Rows(model, "requirements") {
+		if modelquery.Text(requirement, "consumerId") == consumerID {
+			ports = append(ports, modelquery.Text(requirement, "portId"))
+		}
+	}
+	slices.Sort(ports)
+	return ports
 }
 
 func (runner planRunner) controller(dir, feature, name, transport string, registration modelquery.Record) (string, error) {

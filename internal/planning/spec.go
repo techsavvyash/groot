@@ -3,13 +3,18 @@ package planning
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/google/jsonschema-go/jsonschema"
+	appspec "github.com/techsavvyash/groot/spec/application/v1"
+	"golang.org/x/mod/module"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,19 +24,38 @@ type Step struct {
 	Args   []string `json:"args,omitempty" yaml:"args,omitempty"`
 }
 
+// Application describes the optional project root of a declarative plan.
+type Application struct {
+	Name     string `yaml:"name"`
+	Language string `yaml:"language"`
+	Module   string `yaml:"module,omitempty"`
+}
+
+// Spec contains the same ordered native steps for new and existing projects.
+type Spec struct {
+	Application *Application
+	Steps       []Step
+}
+
 type applicationSpec struct {
-	Version  int          `yaml:"version"`
-	Modules  []moduleSpec `yaml:"modules"`
-	Generate []Step       `yaml:"generate"`
+	Version     int          `yaml:"version"`
+	Application *Application `yaml:"application"`
+	Modules     []moduleSpec `yaml:"modules"`
+	Generate    []Step       `yaml:"generate"`
 }
 
 type moduleSpec struct {
-	Name     string        `yaml:"name"`
-	Services []serviceSpec `yaml:"services"`
+	Name       string         `yaml:"name"`
+	Layout     string         `yaml:"layout"`
+	Services   []serviceSpec  `yaml:"services"`
+	Ports      portsSpec      `yaml:"ports"`
+	Adapters   []adapterSpec  `yaml:"adapters"`
+	Transports transportsSpec `yaml:"transports"`
 }
 
 type serviceSpec struct {
 	Name       string   `yaml:"name"`
+	Requires   []string `yaml:"requires"`
 	Transports []string `yaml:"transports"`
 }
 
@@ -56,7 +80,7 @@ func ValidateStep(step Step) error {
 	}
 	switch step.Kind {
 	case "service":
-		if len(args) == 0 {
+		if len(args) == 0 || len(args) == 2 && args[0] == "--requires" && validRequirements(args[1]) {
 			return nil
 		}
 	case "port":
@@ -73,7 +97,7 @@ func ValidateStep(step Step) error {
 			return nil
 		}
 	case "http", "mcp":
-		if validTransportFlags(args) {
+		if validTransportFlags(step.Kind, args) {
 			return nil
 		}
 	default:
@@ -128,11 +152,46 @@ func validAdapterFlags(args []string) bool {
 	return (seen["--implements"] || seen["--family"]) && (!seen["--default"] || seen["--family"])
 }
 
-func validTransportFlags(args []string) bool {
-	controller := false
+var requiredPort = regexp.MustCompile(`^[A-Z][a-zA-Z0-9_]*$`)
+var pathPart = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+var mcpToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+func validRequirements(names string) bool {
+	seen := map[string]bool{}
+	for _, name := range strings.Split(names, ",") {
+		if !requiredPort.MatchString(name) || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
+}
+
+// Echo handlers accept a literal address. Parameters require native DTOs.
+func validPath(value string) bool {
+	if value == "/" {
+		return true
+	}
+	if !strings.HasPrefix(value, "/") || len(value) > 512 {
+		return false
+	}
+	for _, part := range strings.Split(value[1:], "/") {
+		if !pathPart.MatchString(part) || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func validTransportFlags(kind string, args []string) bool {
+	seen := map[string]bool{}
 	for len(args) >= 2 {
 		flag, value := args[0], args[1]
 		args = args[2:]
+		if seen[flag] && flag != "--uses" && flag != "--using" && flag != "--ports" {
+			return false
+		}
+		seen[flag] = true
 		switch flag {
 		case "--uses", "--using", "--ports":
 			for _, port := range strings.Split(value, ",") {
@@ -141,10 +200,21 @@ func validTransportFlags(args []string) bool {
 				}
 			}
 		case "--controller":
-			if controller || !symbolName.MatchString(value) {
+			if !symbolName.MatchString(value) {
 				return false
 			}
-			controller = true
+		case "--method":
+			if kind != "http" || !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, value) {
+				return false
+			}
+		case "--path":
+			if kind != "http" || !validPath(value) {
+				return false
+			}
+		case "--name":
+			if kind != "mcp" || !mcpToolName.MatchString(value) {
+				return false
+			}
 		default:
 			return false
 		}
@@ -154,15 +224,43 @@ func validTransportFlags(args []string) bool {
 
 // ParseSpec converts a strict application.yaml document into generation steps.
 func ParseSpec(data []byte) ([]Step, error) {
+	spec, err := ParseApplication(data)
+	return spec.Steps, err
+}
+
+var intentSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(appspec.Schema, &schema); err != nil {
+		return nil, err
+	}
+	return schema.Resolve(nil)
+})
+
+// ParseApplication validates the public contract before YAML can coerce e.g.
+// numbers into service names. Only the selected native generators see values.
+func ParseApplication(data []byte) (Spec, error) {
+	if err := validateApplicationDocument(data); err != nil {
+		return Spec{}, err
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	var spec applicationSpec
 	if err := decoder.Decode(&spec); err != nil {
-		return nil, errors.New("invalid application.yaml")
+		return Spec{}, errors.New("invalid application.yaml")
 	}
 	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
-		return nil, errors.New("application.yaml must contain a single document")
+		return Spec{}, errors.New("application.yaml must contain a single document")
 	}
+	if app := spec.Application; app != nil && (!slug.MatchString(app.Name) ||
+		(app.Language != "go" && app.Language != "typescript") || app.Module != "" &&
+		(app.Language != "go" || module.CheckImportPath(app.Module) != nil || strings.HasPrefix(app.Module, "-"))) {
+		return Spec{}, errors.New("application requires a valid project name and language, with an optional Go module path")
+	}
+	steps, err := spec.steps()
+	return Spec{Application: spec.Application, Steps: steps}, err
+}
+
+func (spec applicationSpec) steps() ([]Step, error) {
 	if spec.Version != 1 || len(spec.Modules)+len(spec.Generate) == 0 ||
 		(spec.Modules != nil && len(spec.Modules) == 0) || (spec.Generate != nil && len(spec.Generate) == 0) {
 		return nil, errors.New("application.yaml requires version 1 and nonempty modules or generate")
@@ -174,6 +272,8 @@ func ParseSpec(data []byte) ([]Step, error) {
 			return nil, errors.New("application.yaml requires unique module names and nonempty services")
 		}
 		modules[module.Name] = true
+		prefix := module.Name + "/"
+		steps = append(steps, module.dependencies()...)
 		services := map[string]bool{}
 		for _, service := range module.Services {
 			if !slug.MatchString(service.Name) || services[service.Name] {
@@ -181,7 +281,21 @@ func ParseSpec(data []byte) ([]Step, error) {
 			}
 			services[service.Name] = true
 			target := module.Name + "/" + service.Name
-			steps = append(steps, Step{Kind: "service", Target: target})
+			step := Step{Kind: "service", Target: target}
+			if len(service.Requires) != 0 {
+				step.Args = []string{"--requires", symbols(service.Requires)}
+			}
+			steps = append(steps, step)
+		}
+		for _, port := range module.Ports.Inbound {
+			step := Step{Kind: "port", Target: prefix + port.Name, Args: []string{"inbound"}}
+			if port.Implementation != "" {
+				step.Args = append(step.Args, "--implementation", symbols([]string{port.Implementation}))
+			}
+			steps = append(steps, step)
+		}
+		for _, service := range module.Services {
+			target := prefix + service.Name
 			seen := map[string]bool{}
 			for _, transport := range service.Transports {
 				if !slices.Contains([]string{"http", "mcp"}, transport) || seen[transport] {
@@ -191,6 +305,7 @@ func ParseSpec(data []byte) ([]Step, error) {
 				steps = append(steps, Step{Kind: transport, Target: target})
 			}
 		}
+		steps = append(steps, module.registrations()...)
 	}
 	steps = append(steps, spec.Generate...)
 	seen := map[string]bool{}

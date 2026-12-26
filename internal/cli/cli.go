@@ -18,10 +18,13 @@ import (
 )
 
 const usage = `Usage:
-  groot new [--lang go|typescript] [--framework dir] [--module path] name
-  groot generate service|http|mcp feature/name [--uses PORT[,PORT]] [--controller NAME]
+  groot new [--lang go|typescript] [--framework dir] [--module path] [--pin-runtime] name
+  groot generate service feature/name [--requires PORT[,PORT]]
+  groot generate http feature/name [--uses PORT[,PORT]] [--controller NAME] [--method METHOD] [--path PATH]
+  groot generate mcp feature/name [--uses PORT[,PORT]] [--controller NAME] [--name TOOL]
   groot generate module FEATURE [--layout compact|split]
-  groot generate port inbound|outbound feature/name
+  groot generate port inbound feature/name [--implementation SERVICE]
+  groot generate port outbound feature/name
   groot generate adapter outbound feature/name --implements PORT[,PORT] [--bind] [--driver postgres]
   groot generate adapter outbound feature/name --family NAME [--implements PORT[,PORT]] [--default] [--driver postgres]
   groot generate config FEATURE
@@ -292,7 +295,7 @@ func newProject(args []string) error {
 	if err != nil {
 		return err
 	}
-	pin := options.framework == "" && os.Getenv("GROOT_FRAMEWORK") == ""
+	pin := options.pinRuntime || options.framework == "" && os.Getenv("GROOT_FRAMEWORK") == ""
 	framework, err := toolkit.Find(options.framework)
 	if err != nil {
 		return err
@@ -325,6 +328,7 @@ func newProject(args []string) error {
 
 type newOptions struct {
 	name, language, framework, module string
+	pinRuntime                        bool
 }
 
 func parseNew(args []string) (newOptions, error) {
@@ -333,6 +337,7 @@ func parseNew(args []string) (newOptions, error) {
 	flags.StringVar(&options.language, "lang", "go", "project language (go or typescript)")
 	flags.StringVar(&options.framework, "framework", "", "path to local Groot checkout")
 	flags.StringVar(&options.module, "module", "", "Go module path")
+	flags.BoolVar(&options.pinRuntime, "pin-runtime", false, "vendor the selected Groot runtime toolkit")
 	if err := flags.Parse(args); err != nil {
 		return options, err
 	}

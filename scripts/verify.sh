@@ -27,13 +27,13 @@ case ${1:-} in
   *) echo "Usage: scripts/verify.sh [--clean | --published [REVISION]]" >&2; exit 2 ;;
 esac
 
-unset GROOT_ENV GROOT_CONFIG_DIRECTORY GROOT_ADDR GROOT_MCP_STDIO GROOT_FRAMEWORK GROOT_HTTP_ENABLED GROOT_MCP_ENABLED
+unset GROOT_ENV GROOT_CONFIG_DIRECTORY GROOT_ADDR GROOT_MCP_STDIO GROOT_MCP_TRANSPORT GROOT_FRAMEWORK GROOT_HTTP_ENABLED GROOT_MCP_ENABLED
 npm run build
 npm run typecheck
 npm test
 go vet ./... ./runtimes/go/...
 (cd runtimes/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
-GROOT_ACCEPTANCE=1 go test -count=1 -timeout 25m ./... ./runtimes/go/...
+GROOT_ACCEPTANCE=1 go test -count=1 -timeout 40m ./... ./runtimes/go/...
 python3 tests/conformance/check.py
 python3 tests/model/contract.py
 python3 tests/model/authoring.py
@@ -47,12 +47,15 @@ python3 tests/config/native.py
 python3 tests/config/test_regressions.py
 python3 tests/planning/check.py
 python3 tests/planning/intent.py
+python3 tests/planning/bootstrap.py
+python3 tests/planning/declarative.py
 python3 tests/generation/check.py
 python3 tests/generation/families.py
 python3 tests/delivery/check.py
 python3 tests/delivery/dev.py
 python3 tests/delivery/install.py
 python3 tests/delivery/upgrade.py
+node --test tests/storage/typescript/read.test.ts
 (cd tests/storage/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -v initdb >/dev/null; then
   python3 tests/storage/recovery.py

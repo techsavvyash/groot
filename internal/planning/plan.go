@@ -27,17 +27,18 @@ type Edit struct {
 }
 
 type Plan struct {
-	Version      int            `json:"version"`
-	ID           string         `json:"id"`
-	Project      string         `json:"project"`
-	Language     string         `json:"language"`
-	Steps        []Step         `json:"steps"`
-	Before       ir.Application `json:"before"`
-	After        ir.Application `json:"after"`
-	SourceDigest string         `json:"sourceDigest"`
-	BeforeFacts  string         `json:"beforeFacts,omitempty"`
-	AfterFacts   string         `json:"afterFacts,omitempty"`
-	Files        []Edit         `json:"files"`
+	Version        int            `json:"version"`
+	ID             string         `json:"id"`
+	Project        string         `json:"project"`
+	Language       string         `json:"language"`
+	CreatesProject bool           `json:"createsProject,omitempty"`
+	Steps          []Step         `json:"steps"`
+	Before         ir.Application `json:"before"`
+	After          ir.Application `json:"after"`
+	SourceDigest   string         `json:"sourceDigest"`
+	BeforeFacts    string         `json:"beforeFacts,omitempty"`
+	AfterFacts     string         `json:"afterFacts,omitempty"`
+	Files          []Edit         `json:"files"`
 }
 
 type FactRunner interface {

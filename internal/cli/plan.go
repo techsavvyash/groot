@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/techsavvyash/groot/internal/filetree"
@@ -105,40 +106,44 @@ func runPlanCommand(command string, args []string) error {
 }
 
 func runPlan(options planOptions, apply bool) error {
-	var steps []planning.Step
 	if len(options.Args) >= 2 {
 		step, err := parseGenerationStep(options.Args)
 		if err != nil {
 			return err
 		}
-		steps = []planning.Step{step}
-	} else {
-		root, err := os.OpenRoot(".")
-		if err != nil {
-			return err
-		}
-		specPath := "application.yaml"
-		if len(options.Args) == 1 {
-			specPath = options.Args[0]
-			if strings.HasPrefix(specPath, "-") || !filepath.IsLocal(specPath) || !strings.HasSuffix(specPath, ".yaml") {
-				root.Close()
-				return errors.New("expected a project-relative application YAML file")
-			}
-		}
-		file, err := filetree.Read(root, specPath)
-		root.Close()
-		if err != nil {
-			return err
-		}
-		if !file.Exists() {
-			return errors.New("application.yaml is required")
-		}
-		steps, err = planning.ParseSpec(file.Data)
-		if err != nil {
-			return err
+		return executePlan(options, []planning.Step{step}, apply)
+	}
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	specPath := "application.yaml"
+	if len(options.Args) == 1 {
+		specPath = options.Args[0]
+		if strings.HasPrefix(specPath, "-") || !filepath.IsLocal(specPath) || slices.Contains(strings.Split(filepath.ToSlash(specPath), "/"), "..") || !strings.HasSuffix(specPath, ".yaml") {
+			return errors.New("expected a project-relative application YAML file")
 		}
 	}
-	return executePlan(options, steps, apply)
+	file, err := filetree.Read(root, specPath)
+	if err != nil {
+		return err
+	}
+	if !file.Exists() {
+		return errors.New("application.yaml is required")
+	}
+	spec, err := planning.ParseApplication(file.Data)
+	if err != nil {
+		return err
+	}
+	if spec.Application == nil {
+		return executePlan(options, spec.Steps, apply)
+	}
+	plan, err := prepareApplicationPlan(root, specPath, file, spec, options.Expect, apply)
+	if err != nil {
+		return err
+	}
+	return renderPlan(options, plan, apply)
 }
 
 func executePlan(options planOptions, steps []planning.Step, apply bool) error {
@@ -154,6 +159,10 @@ func executePlan(options planOptions, steps []planning.Step, apply bool) error {
 	if err != nil {
 		return err
 	}
+	return renderPlan(options, plan, apply)
+}
+
+func renderPlan(options planOptions, plan planning.Plan, apply bool) error {
 	if options.JSON {
 		return writeConfigJSON(plan)
 	}
