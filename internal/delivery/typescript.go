@@ -10,9 +10,11 @@ import (
 	"strings"
 
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 type dependency struct {
+	Resolved  string `json:"resolved,omitempty"`
 	Version   string `json:"version"`
 	Integrity string `json:"integrity,omitempty"`
 	Dev       bool   `json:"dev,omitempty"`
@@ -60,11 +62,29 @@ func TypeScriptAssets(project *os.Root, compiled string, name string) (map[strin
 		if path == "" || pkg.Dev {
 			continue
 		}
+		if path == toolkit.BundleDir+"/typescript" {
+			continue
+		}
 		local := filepath.FromSlash(path)
-		if !strings.HasPrefix(path, "node_modules/") || !filepath.IsLocal(local) || filepath.Clean(local) != local || pkg.Link {
+		source := local
+		if !strings.HasPrefix(path, "node_modules/") || !filepath.IsLocal(local) || filepath.Clean(local) != local {
 			return nil, errors.New("TypeScript delivery requires pinned, installed production packages")
 		}
-		file, err := filetree.Read(project, filepath.Join(local, "package.json"))
+		if pkg.Link {
+			if path != "node_modules/@groot/typescript-runtime" || filepath.ToSlash(filepath.Clean(filepath.FromSlash(pkg.Resolved))) != toolkit.BundleDir+"/typescript" {
+				return nil, errors.New("unexpected linked production dependency")
+			}
+			source, err = toolkit.InstalledTypeScriptRuntime(project)
+			if err != nil {
+				return nil, err
+			}
+			if source != filepath.FromSlash(toolkit.BundleDir+"/typescript") {
+				return nil, errors.New("TypeScript runtime lock and installed package differ")
+			}
+			pkg = manifest.Packages[toolkit.BundleDir+"/typescript"]
+		}
+		pkg.Resolved = ""
+		file, err := filetree.Read(project, filepath.Join(source, "package.json"))
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +96,7 @@ func TypeScriptAssets(project *os.Root, compiled string, name string) (map[strin
 			return nil, fmt.Errorf("installed dependency differs from the lock: %s", path)
 		}
 		production[path] = pkg
-		if err := collect(project, local, filepath.Join("dist", "app", local), files, func(path string, entry fs.DirEntry) bool {
+		if err := collect(project, source, filepath.Join("dist", "app", local), files, func(path string, entry fs.DirEntry) bool {
 			// Each nested dependency is processed from its own lock entry.
 			if entry.Name() == "node_modules" || entry.Name() == ".bin" || entry.Name() == ".git" {
 				return true

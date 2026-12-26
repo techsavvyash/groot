@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 // SourceDigest fingerprints build inputs without including deployment values.
@@ -76,7 +77,11 @@ func SourceDigest(root *os.Root, language string) (string, error) {
 func runtimeSourceDigest(root *os.Root, language string) (string, error) {
 	var base string
 	if language == "typescript" {
-		base = filepath.Join(root.Name(), "node_modules", "@groot", "typescript-runtime", "dist")
+		installed, err := toolkit.InstalledTypeScriptRuntime(root)
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(root.Name(), installed, "dist")
 	} else {
 		command := exec.Command("go", "list", "-m", "-json", "github.com/techsavvyash/groot/runtimes/go")
 		command.Dir = root.Name()

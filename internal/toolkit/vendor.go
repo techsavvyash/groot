@@ -1,0 +1,251 @@
+package toolkit
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/techsavvyash/groot/internal/filetree"
+	"golang.org/x/mod/modfile"
+)
+
+const BundleDir = ".groot/runtime"
+const bundleManifest = BundleDir + "/manifest.json"
+const goRuntimeModule = "github.com/techsavvyash/groot/runtimes/go"
+
+type bundle struct {
+	Version  int               `json:"version"`
+	Toolkit  string            `json:"toolkitRevision,omitempty"`
+	Language string            `json:"language"`
+	Files    map[string]string `json:"files"`
+}
+
+func Vendor(project, framework, language string) error {
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	native, err := os.OpenRoot(filepath.Join(framework, "runtimes", language))
+	if err != nil {
+		return err
+	}
+	defer native.Close()
+	content := map[string]filetree.File{}
+	err = fs.WalkDir(native.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == "." {
+			return nil
+		}
+		if entry.IsDir() {
+			if strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" || entry.Name() == "test" || entry.Name() == "tests" ||
+				language == "typescript" && path != "dist" && !strings.HasPrefix(path, "dist/") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !runtimeAsset(path, language) {
+			return nil
+		}
+		file, err := filetree.Read(native, filepath.FromSlash(path))
+		if err != nil {
+			return err
+		}
+		data := file.Data
+		if language == "typescript" && path == "package.json" {
+			var pkg map[string]any
+			if err := json.Unmarshal(data, &pkg); err != nil {
+				return err
+			}
+			delete(pkg, "devDependencies")
+			delete(pkg, "scripts")
+			data, err = json.MarshalIndent(pkg, "", "  ")
+			if err != nil {
+				return err
+			}
+			data = append(data, '\n')
+		}
+		content[filepath.Join(BundleDir, language, filepath.FromSlash(path))] = filetree.ExistingFile(data, 0644)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	meta := bundle{Version: 1, Toolkit: Revision, Language: language, Files: map[string]string{}}
+	var changes []filetree.Change
+	for _, path := range slices.Sorted(maps.Keys(content)) {
+		file, err := filetree.Read(root, path)
+		if err != nil {
+			return err
+		}
+		if file.Exists() {
+			return fmt.Errorf("bundled runtime target already exists: %s", path)
+		}
+		meta.Files[filepath.ToSlash(path)] = digest(content[path].Data)
+		changes = append(changes, filetree.Change{Path: path, Old: file, New: content[path]})
+	}
+	if len(changes) == 0 {
+		return errors.New("toolkit runtime has no distributable files")
+	}
+	oldManifest, err := filetree.Read(root, filepath.FromSlash(bundleManifest))
+	if err != nil {
+		return err
+	}
+	if oldManifest.Exists() {
+		return errors.New("project already contains a pinned runtime")
+	}
+	metadata, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	changes = append(changes, filetree.Change{Path: filepath.FromSlash(bundleManifest), Old: oldManifest, New: filetree.ExistingFile(append(metadata, '\n'), 0644)})
+	dependency, err := pinDependency(root, language)
+	if err != nil {
+		return err
+	}
+	changes = append(changes, dependency)
+	return filetree.Apply(root, changes)
+}
+
+func runtimeAsset(path, language string) bool {
+	name := filepath.Base(path)
+	if name == "LICENSE" || name == "LICENSE.md" || name == "NOTICE" {
+		return true
+	}
+	if language == "go" {
+		return name == "go.mod" || name == "go.sum" || strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+	}
+	if path == "package.json" {
+		return true
+	}
+	return strings.HasPrefix(path, "dist/") && (strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".d.ts") || strings.HasSuffix(path, ".json"))
+}
+
+func pinDependency(root *os.Root, language string) (filetree.Change, error) {
+	path := "go.mod"
+	if language == "typescript" {
+		path = "package.json"
+	}
+	file, err := filetree.Read(root, path)
+	if err != nil {
+		return filetree.Change{}, err
+	}
+	if !file.Exists() {
+		return filetree.Change{}, fmt.Errorf("missing %s", path)
+	}
+	var data []byte
+	if language == "go" {
+		mod, err := modfile.Parse(path, file.Data, nil)
+		if err != nil {
+			return filetree.Change{}, err
+		}
+		if err := mod.AddReplace(goRuntimeModule, "", "./"+BundleDir+"/go", ""); err != nil {
+			return filetree.Change{}, err
+		}
+		data, err = mod.Format()
+		if err != nil {
+			return filetree.Change{}, err
+		}
+	} else {
+		var pkg map[string]any
+		if err := json.Unmarshal(file.Data, &pkg); err != nil {
+			return filetree.Change{}, err
+		}
+		dependencies, ok := pkg["dependencies"].(map[string]any)
+		if !ok {
+			return filetree.Change{}, errors.New("TypeScript project is missing dependencies")
+		}
+		dependencies["@groot/typescript-runtime"] = "file:./" + BundleDir + "/typescript"
+		data, err = json.MarshalIndent(pkg, "", "  ")
+		if err != nil {
+			return filetree.Change{}, err
+		}
+		data = append(data, '\n')
+	}
+	return filetree.Change{Path: path, Old: file, New: filetree.ExistingFile(data, file.Mode.Perm())}, nil
+}
+
+func VerifyBundle(root *os.Root, language string) error {
+	file, err := filetree.Read(root, filepath.FromSlash(bundleManifest))
+	if err != nil || !file.Exists() {
+		return err
+	}
+	var meta bundle
+	if json.Unmarshal(file.Data, &meta) != nil || meta.Version != 1 || meta.Language != language || len(meta.Files) == 0 {
+		return errors.New("invalid pinned Groot runtime manifest")
+	}
+	for _, path := range slices.Sorted(maps.Keys(meta.Files)) {
+		local := filepath.FromSlash(path)
+		if !strings.HasPrefix(path, BundleDir+"/"+language+"/") || !filepath.IsLocal(local) || filepath.Clean(local) != local {
+			return errors.New("unsafe pinned Groot runtime path")
+		}
+		image, err := filetree.Read(root, local)
+		if err != nil {
+			return err
+		}
+		if !image.Exists() || digest(image.Data) != meta.Files[path] {
+			return fmt.Errorf("pinned Groot runtime file is missing or changed: %s", path)
+		}
+	}
+	base := BundleDir + "/" + language
+	if err := fs.WalkDir(root.FS(), base, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if runtimeAsset(strings.TrimPrefix(path, base+"/"), language) {
+			if _, ok := meta.Files[path]; !ok {
+				return fmt.Errorf("unexpected pinned Groot runtime file: %s", path)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func digest(data []byte) string {
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
+// InstalledTypeScriptRuntime accepts an ordinary installed package or the one
+// project-local link created by npm for a checked-in Groot runtime bundle.
+func InstalledTypeScriptRuntime(root *os.Root) (string, error) {
+	path := filepath.Join("node_modules", "@groot", "typescript-runtime")
+	info, err := root.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return path, nil
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return "", errors.New("installed TypeScript runtime is not a directory")
+	}
+	link, err := root.Readlink(path)
+	if err != nil {
+		return "", err
+	}
+	bundle := filepath.FromSlash(BundleDir + "/typescript")
+	if filepath.IsAbs(link) || filepath.Clean(filepath.Join(filepath.Dir(path), link)) != bundle {
+		return "", errors.New("installed TypeScript runtime link does not point to the pinned project bundle")
+	}
+	if err := VerifyBundle(root, "typescript"); err != nil {
+		return "", err
+	}
+	return bundle, nil
+}

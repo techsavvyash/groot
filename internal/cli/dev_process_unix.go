@@ -19,3 +19,13 @@ func configureDevBuildCancellation(command *exec.Cmd) {
 		return err
 	}
 }
+
+func attachDevLive(command *exec.Cmd) (*os.File, *os.File, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	command.ExtraFiles = append(command.ExtraFiles, writer)
+	command.Env = append(command.Env, "GROOT_LIVE_FD=3")
+	return reader, writer, nil
+}

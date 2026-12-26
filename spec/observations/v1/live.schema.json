@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groot-docs.vercel.app/spec/observations/v1/live.schema.json",
+  "title": "Groot local operation summary",
+  "description": "A bounded development snapshot. This file is not part of the static application IR.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "project", "generatedAt", "windowSeconds", "operations"],
+  "properties": {
+    "version": {"const": 1},
+    "project": {"type":"string","minLength":1},
+    "generatedAt": {"type":"string","format":"date-time"},
+    "windowSeconds": {"const": 60},
+    "operations": {"type":"array","items":{"$ref":"#/$defs/operation"}}
+  },
+  "$defs": {
+    "count": {"type":"integer","minimum":0},
+    "duration": {"type":"number","minimum":0},
+    "error": {
+      "type":"object","additionalProperties":false,"required":["code","count"],
+      "properties":{
+        "code":{"type":"string","maxLength":80,"pattern":"^[a-z][a-z0-9_.-]*$"},
+        "count":{"type":"integer","minimum":1}
+      }
+    },
+    "operation": {
+      "type":"object",
+      "additionalProperties":false,
+      "required":["id","requests","success","rejected","failed","p50Seconds","p95Seconds","p99Seconds","errors"],
+      "properties": {
+        "id":{"type":"string","pattern":"^operation:[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)+$"},
+        "requests":{"$ref":"#/$defs/count"},
+        "success":{"$ref":"#/$defs/count"},
+        "rejected":{"$ref":"#/$defs/count"},
+        "failed":{"$ref":"#/$defs/count"},
+        "p50Seconds":{"$ref":"#/$defs/duration"},
+        "p95Seconds":{"$ref":"#/$defs/duration"},
+        "p99Seconds":{"$ref":"#/$defs/duration"},
+        "errors":{"type":"array","items":{"$ref":"#/$defs/error"}}
+      }
+    }
+  }
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,17 +25,21 @@ import (
 
 	backend "github.com/techsavvyash/groot/backends/go"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/live"
+	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
 const devPoll = 400 * time.Millisecond
 
 type devRevision struct {
-	dir     string
-	target  *url.URL
-	command *exec.Cmd
-	done    chan struct{}
-	failure error
+	dir          string
+	target       *url.URL
+	command      *exec.Cmd
+	done         chan struct{}
+	failure      error
+	catalog      live.Catalog
+	observations *os.File
 }
 
 func (revision *devRevision) stop() {
@@ -49,6 +54,9 @@ func (revision *devRevision) stop() {
 			_ = revision.command.Process.Kill()
 			<-revision.done
 		}
+	}
+	if revision.observations != nil {
+		revision.observations.Close()
 	}
 	_ = os.RemoveAll(revision.dir)
 }
@@ -74,7 +82,7 @@ func runDev(manifest project.Manifest) error {
 	var active *devRevision
 	var observed string
 	for {
-		observed, err = devFingerprint(absolute)
+		observed, err = devFingerprint(absolute, manifest.Config.Directory)
 		if err != nil {
 			return err
 		}
@@ -85,7 +93,7 @@ func runDev(manifest project.Manifest) error {
 			}
 			return err
 		}
-		current, err := devFingerprint(absolute)
+		current, err := devFingerprint(absolute, manifest.Config.Directory)
 		if err != nil {
 			active.stop()
 			return err
@@ -96,6 +104,15 @@ func runDev(manifest project.Manifest) error {
 		active.stop()
 	}
 	var workers sync.WaitGroup
+	metrics := live.New(manifest.Name)
+	activate := func(revision *devRevision) {
+		metrics.Activate(revision.catalog)
+		if revision.observations != nil {
+			workers.Add(1)
+			go func() { defer workers.Done(); metrics.Read(revision.observations) }()
+		}
+	}
+
 	defer func() { cancel(); active.stop(); workers.Wait() }()
 
 	address := os.Getenv("GROOT_ADDR")
@@ -113,6 +130,24 @@ func runDev(manifest project.Manifest) error {
 	if err != nil {
 		return err
 	}
+	activate(active)
+	projectRoot, err := os.OpenRoot(absolute)
+	if err != nil {
+		listener.Close()
+		return err
+	}
+	defer projectRoot.Close()
+	writeLive := func() {
+		if active.observations == nil {
+			return
+		}
+		if err := live.Write(projectRoot, metrics.Snapshot(time.Now())); err != nil {
+			fmt.Fprintln(os.Stderr, "groot dev could not publish live observations")
+		}
+	}
+	writeLive()
+	nextLive := time.Now().Add(time.Second)
+
 	var target atomic.Pointer[url.URL]
 	target.Store(active.target)
 	proxy := &httputil.ReverseProxy{
@@ -155,10 +190,14 @@ func runDev(manifest project.Manifest) error {
 			}
 			return errors.New("development service exited")
 		case <-ticker.C:
+			if now := time.Now(); !now.Before(nextLive) {
+				writeLive()
+				nextLive = now.Add(time.Second)
+			}
 			if building {
 				continue
 			}
-			fingerprint, err := devFingerprint(absolute)
+			fingerprint, err := devFingerprint(absolute, manifest.Config.Directory)
 			if err != nil {
 				continue
 			}
@@ -190,7 +229,7 @@ func runDev(manifest project.Manifest) error {
 				fmt.Fprintf(os.Stderr, "groot dev kept the active revision: %v\n", result.err)
 				continue
 			}
-			current, err := devFingerprint(absolute)
+			current, err := devFingerprint(absolute, manifest.Config.Directory)
 			if err != nil || current != result.source {
 				result.revision.stop()
 				continue
@@ -199,6 +238,8 @@ func runDev(manifest project.Manifest) error {
 			target.Store(result.revision.target)
 			previous := active
 			active = result.revision
+			activate(active)
+			writeLive()
 			workers.Add(1)
 			go func() { defer workers.Done(); previous.stop() }()
 			fmt.Fprintln(os.Stderr, "groot dev activated a healthy revision")
@@ -283,6 +324,22 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 		}
 		program, arguments = "node", []string{filepath.Join(stage, "dist", "index.js")}
 	}
+	inspect := exec.CommandContext(ctx, executable, "inspect", "--full")
+	inspect.Dir = stage
+	inspect.Env = os.Environ()
+	if manifest.Language == "go" {
+		inspect.Env = append(inspect.Env, "GOWORK=off")
+	}
+	configureDevBuildCancellation(inspect)
+	projection, err := inspect.Output()
+	if err != nil {
+		return fail(fmt.Errorf("inspect candidate operation identifiers: %w", err))
+	}
+	var model modelquery.Record
+	if err := json.Unmarshal(projection, &model); err != nil {
+		return fail(errors.New("invalid candidate operation projection"))
+	}
+	revision.catalog = liveCatalog(model)
 	port, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fail(err)
@@ -293,8 +350,19 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	command.Dir = dir
 	command.Env = append(runtimeEnvironment(manifest), "GROOT_ADDR="+address)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	reader, writer, err := attachDevLive(command)
+	if err != nil {
+		return fail(err)
+	}
+	revision.observations = reader
+	if writer != nil {
+		defer writer.Close()
+	}
 	if err := command.Start(); err != nil {
 		return fail(err)
+	}
+	if writer != nil {
+		writer.Close()
 	}
 	revision.command, revision.done = command, make(chan struct{})
 	go func() { revision.failure = command.Wait(); close(revision.done) }()
@@ -333,20 +401,36 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	}
 }
 
-func devFingerprint(dir string) (string, error) {
+func devFingerprint(dir, configDirectory string) (string, error) {
+	if manifest, err := project.Load(dir); err == nil {
+		configDirectory = manifest.Config.Directory
+	}
+	configDirectory = filepath.ToSlash(filepath.Clean(configDirectory))
+	if override := os.Getenv("GROOT_CONFIG_DIRECTORY"); override != "" && filepath.IsLocal(override) {
+		configDirectory = filepath.ToSlash(filepath.Clean(override))
+	}
 	hash := sha256.New()
 	err := fs.WalkDir(os.DirFS(dir), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		switch entry.Name() {
-		case ".git", "node_modules", "dist", ".groot", "vendor":
+		if strings.HasPrefix(path, ".groot/") && path != ".groot/runtime" && !strings.HasPrefix(path, ".groot/runtime/") {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if entry.IsDir() || path == "service" || strings.HasPrefix(entry.Name(), ".groot-stage-") {
+		switch entry.Name() {
+		case ".git", "node_modules", "vendor":
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() && (path == "dist" || path == configDirectory && path != ".") {
+			return fs.SkipDir
+		}
+		if entry.IsDir() || !devBuildInput(path) {
 			return nil
 		}
 		info, err := entry.Info()
@@ -357,4 +441,40 @@ func devFingerprint(dir string) (string, error) {
 		return nil
 	})
 	return hex.EncodeToString(hash.Sum(nil)), err
+}
+
+func devBuildInput(path string) bool {
+	switch path {
+	case "groot.yaml", "application.yaml", "go.mod", "go.sum", "go.work", "go.work.sum",
+		"package.json", "package-lock.json", "tsconfig.json", ".npmrc", "api/openapi.json", "api/mcp.json":
+		return true
+	}
+	name := filepath.Base(path)
+	if strings.HasPrefix(name, ".env") {
+		return false
+	}
+	if !strings.Contains(path, "/") && strings.HasPrefix(name, ".groot") && strings.HasSuffix(name, ".json") {
+		return true
+	}
+	switch filepath.Ext(path) {
+	case ".go", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs":
+		return true
+	case ".json":
+		return strings.HasPrefix(path, "src/") || strings.HasPrefix(path, ".groot/runtime/")
+	case ".yaml":
+		return name == "groot.model.yaml"
+	default:
+		return false
+	}
+}
+
+func liveCatalog(model modelquery.Record) live.Catalog {
+	catalog := live.Catalog{Project: modelquery.Text(model, "name")}
+	for _, operation := range modelquery.Rows(model, "operations") {
+		catalog.Operations = append(catalog.Operations, modelquery.Text(operation, "id"))
+	}
+	for _, item := range modelquery.Rows(model, "errors") {
+		catalog.Codes = append(catalog.Codes, modelquery.Text(item, "code"))
+	}
+	return catalog
 }

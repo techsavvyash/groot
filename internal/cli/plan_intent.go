@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -100,6 +101,21 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 		ports := intentPortIDs(feature, "outbound", optionPorts(step.Args, "--implements"))
 		family := optionValue(step.Args, "--family")
 		provider := findProvider(model, feature, wantSymbol, ports)
+		if len(ports) > 0 {
+			var actual []string
+			var err error
+			if runner.language == "go" {
+				actual, err = goAdapterPorts(dir, feature, name)
+			} else {
+				actual, err = typeScriptAdapterPorts(dir, feature, name)
+			}
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(actual, ports) {
+				return fmt.Errorf("native adapter implements %v, requested %v", actual, ports)
+			}
+		}
 		if family != "" {
 			familyRow := index.Items["family:"+feature+"/"+family]
 			if familyRow == nil {
@@ -126,6 +142,9 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 			}
 		} else if slices.Contains(step.Args, "--bind") && provider == nil {
 			return fmt.Errorf("native adapter binding is missing")
+		}
+		if family == "" && !slices.Contains(step.Args, "--bind") && provider != nil {
+			return fmt.Errorf("native adapter is bound but the request omitted --bind")
 		}
 	case "error":
 		category := optionValue(step.Args, "--kind")
@@ -276,4 +295,67 @@ func findProvider(model modelquery.Record, feature, name string, ports []string)
 		return row
 	}
 	return nil
+}
+
+func goAdapterPorts(dir, feature, name string) ([]string, error) {
+	path := filepath.Join(dir, "internal", feature, "adapters", "outbound", name, name+".go")
+	tree, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	aliases := map[string]bool{}
+	for _, item := range tree.Imports {
+		if !strings.HasSuffix(strings.Trim(item.Path.Value, `"`), "/ports/outbound") {
+			continue
+		}
+		alias := "outbound"
+		if item.Name != nil {
+			alias = item.Name.Name
+		}
+		aliases[alias] = true
+	}
+	var ports []string
+	for _, decl := range tree.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.VAR {
+			continue
+		}
+		for _, item := range group.Specs {
+			value, ok := item.(*ast.ValueSpec)
+			if !ok || len(value.Names) != 1 || value.Names[0].Name != "_" {
+				continue
+			}
+			selector, ok := value.Type.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			qualifier, ok := selector.X.(*ast.Ident)
+			if ok && aliases[qualifier.Name] {
+				ports = append(ports, "port:"+feature+"/outbound/"+selector.Sel.Name)
+			}
+		}
+	}
+	slices.Sort(ports)
+	return slices.Compact(ports), nil
+}
+
+var tsAdapterShape = regexp.MustCompile(`Context\.Service\.Shape<typeof ([A-Za-z][A-Za-z0-9_]*)>`)
+
+func typeScriptAdapterPorts(dir, feature, name string) ([]string, error) {
+	path := filepath.Join(dir, "src", "modules", feature, "adapters", "outbound", name+".ts")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	pattern := regexp.MustCompile(`(?m)^export const ` + regexp.QuoteMeta(symbol(name)) + `:\s*Effect\.Effect<([^\n=]+)`)
+	declaration := pattern.FindStringSubmatch(string(data))
+	if declaration == nil {
+		return nil, fmt.Errorf("outbound adapter lacks a native port type annotation")
+	}
+	var ports []string
+	for _, capture := range tsAdapterShape.FindAllStringSubmatch(declaration[1], -1) {
+		ports = append(ports, "port:"+feature+"/outbound/"+capture[1])
+	}
+	slices.Sort(ports)
+	return slices.Compact(ports), nil
 }

@@ -14,8 +14,10 @@ import (
 	"github.com/techsavvyash/groot/internal/deployment"
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/fullmodel"
+	"github.com/techsavvyash/groot/internal/live"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
+	"time"
 )
 
 func runQuery(command string, args []string) error {
@@ -171,9 +173,14 @@ func inspectSection(args []string) (bool, error) {
 		return false, nil
 	}
 	id, environment := "", ""
+	liveOnly := false
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--json" {
+			continue
+		}
+		if arg == "--live" && section == "operations" && !liveOnly {
+			liveOnly = true
 			continue
 		}
 		if arg == "--env" && section == "providers" {
@@ -194,6 +201,9 @@ func inspectSection(args []string) (bool, error) {
 		return true, err
 	}
 	records := modelquery.Rows(model, section)
+	if liveOnly && id == "" {
+		return true, errors.New("--live requires a service operation identifier")
+	}
 	if id != "" {
 		kind := map[string]string{"modules": "module", "operations": "operation", "providers": "provider", "workflows": "workflow", "errors": "error", "configuration": "config"}[section]
 		index := modelquery.Build(model)
@@ -202,6 +212,9 @@ func inspectSection(args []string) (bool, error) {
 			return true, err
 		}
 		item := index.Items[resolved]
+		if liveOnly {
+			return true, inspectLiveOperation(model, resolved, item)
+		}
 		if environment == "" {
 			return true, writeConfigJSON(item)
 		}
@@ -413,4 +426,38 @@ func strictJSON(decoder *json.Decoder) error {
 		return errors.New("invalid IR baseline JSON")
 	}
 	return nil
+}
+
+func inspectLiveOperation(model modelquery.Record, id string, operation modelquery.Record) error {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	snapshot, err := live.Read(root, modelquery.Text(model, "name"), time.Now())
+	if err != nil {
+		return err
+	}
+	if err := live.CheckCatalog(snapshot, liveCatalog(model)); err != nil {
+		return err
+	}
+	for _, record := range snapshot.Operations {
+		if record.ID != id {
+			continue
+		}
+		type summary struct {
+			live.Operation
+			SuccessRate       float64 `json:"successRate"`
+			RequestsPerMinute int     `json:"requestsPerMinute"`
+		}
+		rate := 0.0
+		if record.Requests > 0 {
+			rate = float64(record.Success) / float64(record.Requests)
+		}
+		return writeConfigJSON(struct {
+			Operation modelquery.Record `json:"operation"`
+			Live      summary           `json:"live"`
+		}{operation, summary{record, rate, record.Requests}})
+	}
+	return errors.New("operation has no live development observations")
 }

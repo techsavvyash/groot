@@ -1,0 +1,128 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    printf '%s\n' 'Usage: scripts/install.sh [--prefix DIR] [--revision GITREF] [--repository PATH_OR_URL]'
+}
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repository=$(CDPATH= cd -- "$script_dir/.." && pwd)
+prefix="$HOME/.local"
+revision=HEAD
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --prefix|--revision|--repository)
+            flag=$1
+            shift
+            if [ "$#" -eq 0 ] || [ -z "$1" ]; then
+                usage >&2
+                exit 2
+            fi
+            case "$flag" in
+                --prefix) prefix=$1 ;;
+                --revision) revision=$1 ;;
+                --repository) repository=$1 ;;
+            esac
+            ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+for tool in git go node npm tar; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'Installation requires %s.\n' "$tool" >&2
+        exit 1
+    fi
+done
+if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a<22 || a===22 && b<19 ? 1 : 0)'; then
+    printf '%s\n' 'Installation requires Node.js 22.19 or newer.' >&2
+    exit 1
+fi
+
+mkdir -p "$prefix"
+prefix=$(CDPATH= cd -- "$prefix" && pwd -P)
+for directory in "$prefix/bin" "$prefix/lib" "$prefix/lib/groot"; do
+    if [ -L "$directory" ]; then
+        printf 'Installation path is a symbolic link: %s\n' "$directory" >&2
+        exit 1
+    fi
+done
+mkdir -p "$prefix/bin" "$prefix/lib/groot"
+registry="$prefix/lib/groot"
+lock="$registry/.install-lock"
+if ! mkdir "$lock"; then
+    printf '%s\n' 'Another Groot installation is using this prefix.' >&2
+    exit 1
+fi
+stage=''
+added=''
+markerAdded=''
+committed=''
+cleanup() {
+    if [ -z "$committed" ]; then
+        if [ -n "$added" ]; then rm -rf -- "$added"; fi
+        if [ -n "$markerAdded" ]; then rm -- "$markerAdded"; fi
+    fi
+    if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+    rmdir "$lock"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+install_marker="$registry/INSTALLATION"
+binary="$prefix/bin/groot"
+if [ -e "$binary" ] || [ -L "$binary" ]; then
+    if [ ! -f "$install_marker" ] || [ -L "$install_marker" ] || [ ! -f "$binary" ] || [ -L "$binary" ] ||
+        [ "$(cat "$install_marker")" != 'Groot toolkit installation v1' ]; then
+        printf 'Refusing to replace an unrelated file: %s\n' "$binary" >&2
+        exit 1
+    fi
+fi
+stage=$(mktemp -d "$prefix/.groot-install.XXXXXX")
+if [ ! -d "$repository" ]; then
+    git clone --quiet --no-checkout -- "$repository" "$stage/git"
+    repository="$stage/git"
+fi
+commit=$(git -C "$repository" rev-parse --verify --end-of-options "$revision^{commit}")
+git -C "$repository" archive --format=tar "$commit" > "$stage/source.tar"
+mkdir "$stage/source"
+tar -xf "$stage/source.tar" -C "$stage/source"
+
+(
+    cd "$stage/source"
+    GOWORK=off go build -mod=readonly -trimpath -buildvcs=false \
+        -ldflags="-X github.com/techsavvyash/groot/internal/toolkit.Revision=$commit" \
+        -o "$stage/groot" ./cmd/groot
+    npm ci --ignore-scripts --no-audit --no-fund
+    npm run build --workspace @groot/typescript-runtime
+)
+"$stage/groot" version --json > /dev/null
+
+target="$registry/$commit"
+if [ -e "$target" ] || [ -L "$target" ]; then
+    if [ ! -d "$target" ] || [ -L "$target" ] ||
+        [ ! -f "$target/TOOLKIT_VERSION" ] ||
+        [ "$(cat "$target/TOOLKIT_VERSION")" != "$commit" ]; then
+        printf 'Refusing to replace an unrelated toolkit: %s\n' "$target" >&2
+        exit 1
+    fi
+else
+    mkdir -p "$stage/toolkit/backends" "$stage/toolkit/runtimes"
+    cp "$stage/source/package.json" "$stage/source/package-lock.json" "$stage/toolkit/"
+    cp -R "$stage/source/backends/typescript" "$stage/toolkit/backends/"
+    cp -R "$stage/source/runtimes/go" "$stage/source/runtimes/typescript" "$stage/toolkit/runtimes/"
+    mv "$stage/source/node_modules" "$stage/toolkit/node_modules"
+    printf '%s\n' "$commit" > "$stage/toolkit/TOOLKIT_VERSION"
+    mv "$stage/toolkit" "$target"
+    added=$target
+fi
+if [ ! -e "$install_marker" ]; then
+    printf '%s\n' 'Groot toolkit installation v1' > "$install_marker"
+    markerAdded=$install_marker
+fi
+mv -f "$stage/groot" "$binary"
+committed=true
+printf 'Installed Groot %s in %s\n' "$commit" "$prefix/bin"

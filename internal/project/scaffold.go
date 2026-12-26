@@ -67,7 +67,7 @@ func addIgnorePatterns(root string, manifest Manifest) error {
 	}
 	patterns := []string{
 		".env", "/" + filepath.ToSlash(filepath.Join(manifest.Config.Directory, "local.yaml")),
-		"/dist/", "/.groot/",
+		"/dist/", "/.groot/*", "!/.groot/runtime/", "!/.groot/runtime/typescript/dist/", "!/.groot/runtime/typescript/dist/**",
 	}
 	if manifest.Language == "go" {
 		patterns = append(patterns, "/service")

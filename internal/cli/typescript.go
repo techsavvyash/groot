@@ -7,26 +7,19 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 
 	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/ir"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 const typeScriptRuntime = "@groot/typescript-runtime"
 
 func typeScriptFramework(root string) (string, error) {
-	if root == "" {
-		root = os.Getenv("GROOT_FRAMEWORK")
-	}
-	if root == "" {
-		_, source, _, _ := runtime.Caller(0)
-		root = filepath.Join(filepath.Dir(source), "../..")
-	}
-	root, err := filepath.Abs(root)
+	root, err := toolkit.Find(root)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +33,7 @@ func typeScriptScript(root, name string) string {
 	return filepath.Join(root, "backends", "typescript", "src", name+".ts")
 }
 
-func newTypeScriptProject(name, framework string) error {
+func newTypeScriptProject(name, framework string, pin bool) error {
 	root, err := typeScriptFramework(framework)
 	if err != nil {
 		return err
@@ -56,6 +49,11 @@ func newTypeScriptProject(name, framework string) error {
 	}
 	if err := runNativeCommand(".", "node", typeScriptScript(root, "scaffold"), "new", name); err != nil {
 		return err
+	}
+	if pin {
+		if err := toolkit.Vendor(name, root, "typescript"); err != nil {
+			return err
+		}
 	}
 	return runNativeCommand(name, "npm", "install", "--install-links", "--no-fund", "--no-audit")
 }

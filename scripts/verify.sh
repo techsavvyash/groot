@@ -46,6 +46,7 @@ python3 tests/generation/check.py
 python3 tests/generation/families.py
 python3 tests/delivery/check.py
 python3 tests/delivery/dev.py
+python3 tests/delivery/install.py
 go build -o "$scratch/groot" ./cmd/groot
 
 for language in go typescript; do

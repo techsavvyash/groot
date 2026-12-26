@@ -24,6 +24,18 @@ Use `context` for the declarations and edges around one ID. Use `impact` to foll
 
 If a section appears under `incomplete`, read its diagnostics and native source before concluding that a caller or operation does not exist. [IR 2.0](ir-v2.md) explains the evidence model. The [CLI boundary test](https://github.com/techsavvyash/groot/blob/main/tests/architecture/check.py) exercises startup refusal and machine-readable diagnostics across both languages.
 
+## Inspect recent operations
+
+Start `groot dev`, call the quote endpoint, and run the following in another terminal in the same project.
+
+```sh
+groot inspect service shipping/quote --live --json
+```
+
+The Go development host reports completions to the CLI through a private pipe on Unix. The CLI groups HTTP calls and MCP tool calls by their operation ID. The report covers 60 seconds and includes successful, rejected and failed calls, error counts, success rate, requests per minute and approximate p50, p95 and p99 durations in seconds. Bounded histograms support these estimates. A full pipe can drop samples, so use this as a local debugging aid.
+
+The CLI accepts IDs from the active model and filters error codes. It writes a private [versioned summary](https://groot-docs.vercel.app/spec/observations/v1/live.schema.json) in `.groot/live.json`. A missing, stale or malformed summary fails the query. Request values, exception text and runtime counts stay out of static IR and compatibility comparisons.
+
 ## Review compatibility
 
 Capture the baseline before editing. Run the first command only after a successful inspection. Once a snapshot is committed you can compare with the corresponding Git object directly.

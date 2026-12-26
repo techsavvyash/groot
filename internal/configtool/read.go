@@ -4,14 +4,12 @@ package configtool
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	"github.com/techsavvyash/groot/internal/backendprotocol"
+	"github.com/techsavvyash/groot/internal/toolkit"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 )
 
@@ -43,10 +41,9 @@ func Read(dir, language string) ([]config.Definition, error) {
 }
 
 func readTypeScript(dir string) ([]config.Definition, error) {
-	root := os.Getenv("GROOT_FRAMEWORK")
-	if root == "" {
-		_, source, _, _ := runtime.Caller(0)
-		root = filepath.Join(filepath.Dir(source), "../..")
+	root, err := toolkit.Find("")
+	if err != nil {
+		return nil, err
 	}
 	data, err := backendprotocol.Call(root, "config", dir)
 	if err != nil {

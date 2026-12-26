@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,16 +26,17 @@ type Edit struct {
 }
 
 type Plan struct {
-	Version     int            `json:"version"`
-	ID          string         `json:"id"`
-	Project     string         `json:"project"`
-	Language    string         `json:"language"`
-	Steps       []Step         `json:"steps"`
-	Before      ir.Application `json:"before"`
-	After       ir.Application `json:"after"`
-	BeforeFacts string         `json:"beforeFacts,omitempty"`
-	AfterFacts  string         `json:"afterFacts,omitempty"`
-	Files       []Edit         `json:"files"`
+	Version      int            `json:"version"`
+	ID           string         `json:"id"`
+	Project      string         `json:"project"`
+	Language     string         `json:"language"`
+	Steps        []Step         `json:"steps"`
+	Before       ir.Application `json:"before"`
+	After        ir.Application `json:"after"`
+	SourceDigest string         `json:"sourceDigest"`
+	BeforeFacts  string         `json:"beforeFacts,omitempty"`
+	AfterFacts   string         `json:"afterFacts,omitempty"`
+	Files        []Edit         `json:"files"`
 }
 
 type FactRunner interface {
@@ -108,6 +110,11 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 		}
 	}
 	plan = Plan{Version: 1, Project: manifest.Name, Language: manifest.Language, Steps: steps, Files: []Edit{}}
+	sourceHash := sha256.New()
+	for _, path := range slices.Sorted(maps.Keys(before)) {
+		fmt.Fprintf(sourceHash, "%s\x00%s\n", filepath.ToSlash(path), digest(before[path].Data))
+	}
+	plan.SourceDigest = hex.EncodeToString(sourceHash.Sum(nil))
 	plan.Before, err = runner.Inspect(stageDir)
 	if err != nil {
 		return plan, err
@@ -225,7 +232,13 @@ func Inventory(root *os.Root, configDirectory string) (map[string]filetree.File,
 			return nil
 		}
 		name := entry.Name()
-		if name == ".git" || name == "node_modules" || name == "dist" || name == ".groot" ||
+		if strings.HasPrefix(path, ".groot/") && path != ".groot/runtime" && !strings.HasPrefix(path, ".groot/runtime/") {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if name == ".git" || name == "node_modules" || path == "dist" ||
 			(name == "service" && path == name) || path == configDirectory {
 			if entry.IsDir() {
 				return fs.SkipDir

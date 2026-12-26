@@ -4,18 +4,16 @@ title: "00 · Quickstart"
 
 # Scaffold a microservice
 
-Start from a [Groot checkout](https://github.com/techsavvyash/groot). Use Go 1.25 or newer for the CLI. TypeScript also needs Node.js 22.19 or newer and npm. Keep the checkout available while developing. Both starters reference local runtime packages.
+Install the CLI and both language tools together on Unix. Have Git, Go 1.25 or newer, Node.js 22.19 or newer, npm and tar available. Run the installer from a [Groot checkout](https://github.com/techsavvyash/groot). It builds the specified committed revision. You can replace `HEAD` with a reviewed commit ID.
 
 ```sh
 git clone https://github.com/techsavvyash/groot.git
-cd groot
-go build -o ./groot ./cmd/groot
-export PATH="$PWD:$PATH"
-# For the TypeScript backend
-npm ci
-npm run build
-cd ..
+./groot/scripts/install.sh --prefix "$HOME/.local" --revision HEAD
+export PATH="$HOME/.local/bin:$PATH"
+groot version --json
 ```
+
+Keep `bin/groot` and `lib/groot` together under the prefix. After installation the source checkout is optional. To change the installed revision, rerun the installer with a different `--revision`. Verify the selected toolkit with `groot version --json`.
 
 ## Choose a language
 
@@ -57,7 +55,7 @@ The last command returns `{"result":"parcel"}`. Connect a Streamable HTTP MCP cl
 | Composition | Explicit providers and Wire | Effect Context and Layers |
 | Before checking a changed graph | `groot wire` | `groot wire` |
 | Check and build | `groot check` then `groot build` | `groot check` then `groot build` |
-| Run compiled output | `./service` | `node dist/index.js` with installed dependencies |
+| Run from `dist/app` | `./service` | `node index.js` |
 
 See [Generate a feature and ship it](generation.md) for split declarations, grouped controllers, standalone handlers and a portable build under `dist/app`.
 
@@ -79,8 +77,14 @@ groot config validate --env test
 groot test
 ```
 
+## Share a project
+
+Commit `.groot/runtime/`, including its manifest, and your language lockfiles. The Go starter points its module replacement at the project-local Go runtime. The TypeScript starter points its `file:` dependency at the compiled runtime in the same project. On a fresh checkout use `npm ci` for TypeScript, then `groot wire`, `groot check`, `groot test`, `groot build` and `groot doctor` in either language. Do not commit `.groot/live.json`, credentials or `config/local.yaml`.
+
+The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/install.py) moves the installed toolkit, makes the original checkout unavailable, and rebuilds both applications from their Git-tracked files. To work on the framework itself, pass `--framework /absolute/path/to/groot` to `groot new` or set `GROOT_FRAMEWORK` to keep a dependency on that checkout. Unset the variable to return to the default pinned runtime.
+
 ## Current limits
 
 Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations and TypeScript types. Its starter exposes a simple string input and result. Keep its `.groot.json` and `.groot-generated.json` files under version control. The generator owns the TypeScript module and entry point and stops when those files have been manually changed.
 
-Both starters are for local development. Moving a project may require updating the runtime path in `go.mod` or `package.json`. Separate [provider selection](providers.md) from data migration. The example uses no authentication or durable storage. See [modules and providers](providers.md) for the design.
+This introductory service uses no authentication or durable storage. Keep it on loopback. Separate [provider selection](providers.md) from data migration.

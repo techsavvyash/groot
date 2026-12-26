@@ -14,10 +14,14 @@ import (
 	"github.com/techsavvyash/groot/internal/delivery"
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/internal/toolkit"
 	"gopkg.in/yaml.v3"
 )
 
 func cliVersion() string {
+	if toolkit.Revision != "" {
+		return "0.0.0+" + toolkit.Revision
+	}
 	if info, ok := runtimeDebug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return info.Main.Version
 	}
@@ -32,7 +36,7 @@ func runVersion(args []string) error {
 		fmt.Printf("groot %s (IR 1.0, 2.0; TypeScript protocol %d)\n", cliVersion(), backendprotocol.Version)
 		return nil
 	}
-	return writeConfigJSON(map[string]any{"cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}, "typescriptProtocolVersion": backendprotocol.Version})
+	return writeConfigJSON(map[string]any{"cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}, "typescriptProtocolVersion": backendprotocol.Version, "toolkitRevision": toolkit.Revision})
 }
 
 func runtimeVersion(manifest project.Manifest) (string, error) {
@@ -79,6 +83,9 @@ func runDoctor(args []string) error {
 		return err
 	}
 	defer root.Close()
+	if err := toolkit.VerifyBundle(root, manifest.Language); err != nil {
+		return err
+	}
 	if manifest.Language == "go" {
 		data, err := exec.Command("go", "env", "GOVERSION").Output()
 		if err != nil || !strings.HasPrefix(string(data), "go1.") {
@@ -130,6 +137,9 @@ func packageProject(manifest project.Manifest) error {
 		return err
 	}
 	defer root.Close()
+	if err := toolkit.VerifyBundle(root, manifest.Language); err != nil {
+		return err
+	}
 	fingerprint, err := delivery.SourceDigest(root, manifest.Language)
 	if err != nil {
 		return err
@@ -219,7 +229,11 @@ func publishBuild(root *os.Root, manifest project.Manifest, meta delivery.Metada
 }
 
 func verifyTypeScriptRuntime(root *os.Root, version string) error {
-	file, err := filetree.Read(root, "node_modules/@groot/typescript-runtime/package.json")
+	local, err := toolkit.InstalledTypeScriptRuntime(root)
+	if err != nil {
+		return fmt.Errorf("Groot TypeScript runtime is unavailable. Run npm ci in the project: %w", err)
+	}
+	file, err := filetree.Read(root, filepath.Join(local, "package.json"))
 	if err != nil {
 		return err
 	}
@@ -235,7 +249,7 @@ func verifyTypeScriptRuntime(root *os.Root, version string) error {
 	if err != nil {
 		return err
 	}
-	actual, err := delivery.RuntimeFilesDigest(filepath.Join(root.Name(), "node_modules", "@groot", "typescript-runtime", "dist"), "typescript")
+	actual, err := delivery.RuntimeFilesDigest(filepath.Join(root.Name(), local, "dist"), "typescript")
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/techsavvyash/groot/internal/ir"
 	"github.com/techsavvyash/groot/internal/planning"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 const usage = `Usage:
@@ -249,14 +250,22 @@ func newProject(args []string) error {
 	if err != nil {
 		return err
 	}
+	pin := options.framework == "" && os.Getenv("GROOT_FRAMEWORK") == ""
+	framework, err := toolkit.Find(options.framework)
+	if err != nil {
+		return err
+	}
 	switch options.language {
 	case "go":
-		err = backend.New(options.name, options.module, options.framework)
+		err = backend.New(options.name, options.module, framework)
+		if err == nil && pin {
+			err = toolkit.Vendor(options.name, framework, "go")
+		}
 	case "typescript":
 		if options.module != "" {
 			return errors.New("--module applies to Go projects")
 		}
-		err = newTypeScriptProject(options.name, options.framework)
+		err = newTypeScriptProject(options.name, framework, pin)
 	default:
 		return fmt.Errorf("unsupported language %q (use go or typescript)", options.language)
 	}
