@@ -11,16 +11,28 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/techsavvyash/groot/internal/deployment"
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/fullmodel"
 	"github.com/techsavvyash/groot/internal/modelquery"
+	"github.com/techsavvyash/groot/internal/project"
 )
 
 func runQuery(command string, args []string) error {
 	options := map[string]bool{}
 	var positional []string
-	for _, arg := range args {
+	environment := ""
+	for i := range args {
+		arg := args[i]
+		if i > 0 && args[i-1] == "--env" {
+			continue
+		}
 		switch arg {
+		case "--env":
+			if i+1 >= len(args) || environment != "" || strings.HasPrefix(args[i+1], "-") {
+				return errors.New(usage)
+			}
+			environment = args[i+1]
 		case "--json", "--mermaid":
 			options[arg] = true
 		default:
@@ -36,8 +48,32 @@ func runQuery(command string, args []string) error {
 	if command == "workspace" {
 		return runWorkspace(positional, options)
 	}
-	if command == "graph" && len(positional) != 0 || command != "graph" && len(positional) != 1 ||
-		command != "graph" && options["--mermaid"] || command == "storage" && positional[0] != "check" {
+	if command == "impact" && len(positional) == 2 && positional[0] == "application" {
+		workspace, err := modelquery.ReadWorkspace(".", fullModel)
+		if err != nil {
+			return err
+		}
+		result, err := workspace.Impact(positional[1])
+		if err != nil {
+			return err
+		}
+		return writeConfigJSON(result)
+	}
+	if environment != "" && (command != "graph" || options["--mermaid"]) {
+		return errors.New(usage)
+	}
+	valid := false
+	switch command {
+	case "graph":
+		valid = len(positional) == 0 || len(positional) == 2 && positional[0] == "workflow"
+	case "impact":
+		valid = len(positional) == 1 || len(positional) == 2 && positional[0] == "port"
+	case "context":
+		valid = len(positional) == 1
+	case "storage":
+		valid = (len(positional) == 1 || len(positional) == 2) && positional[0] == "check"
+	}
+	if !valid || command != "graph" && options["--mermaid"] {
 		return errors.New(usage)
 	}
 	model, err := fullModel(".")
@@ -45,7 +81,15 @@ func runQuery(command string, args []string) error {
 		return err
 	}
 	if command == "storage" {
-		if err := modelquery.CheckStorage(".", model); err != nil {
+		var selected []string
+		if len(positional) == 2 {
+			filtered, err := modelquery.SelectStorage(model, positional[1])
+			if err != nil {
+				return err
+			}
+			selected = append(selected, filtered)
+		}
+		if err := modelquery.CheckStorage(".", model, selected...); err != nil {
 			return err
 		}
 		if options["--json"] {
@@ -57,19 +101,46 @@ func runQuery(command string, args []string) error {
 	index := modelquery.Build(model)
 	switch command {
 	case "graph":
+		graph := index.Graph
+		if len(positional) == 2 {
+			id, err := index.Resolve("workflow", positional[1])
+			if err != nil {
+				return err
+			}
+			graph = modelquery.WorkflowGraph(index.Items[id])
+		}
 		if options["--mermaid"] {
-			fmt.Print(modelquery.Mermaid(index.Graph))
+			fmt.Print(modelquery.Mermaid(graph))
 			return nil
 		}
-		return writeConfigJSON(index.Graph)
+		if environment != "" {
+			report, err := resolveDeployment(environment, model)
+			if err != nil {
+				return err
+			}
+			return writeConfigJSON(map[string]any{"graph": graph, "deployment": report})
+		}
+		return writeConfigJSON(graph)
 	case "impact":
-		result, err := index.Impact(positional[0])
+		kind, value := "operation", positional[0]
+		if len(positional) == 2 {
+			kind, value = "port", positional[1]
+		}
+		id, err := index.Resolve(kind, value)
+		if err != nil {
+			return err
+		}
+		result, err := index.Impact(id)
 		if err != nil {
 			return err
 		}
 		return writeConfigJSON(result)
 	case "context":
-		result, err := index.Context(positional[0])
+		id, err := index.Resolve("operation", positional[0])
+		if err != nil {
+			return err
+		}
+		result, err := index.Context(id)
 		if err != nil {
 			return err
 		}
@@ -92,12 +163,23 @@ func inspectSection(args []string) (bool, error) {
 		section = "workflows"
 	case "errors":
 		section = "errors"
+	case "config":
+		section = "configuration"
 	default:
 		return false, nil
 	}
-	id := ""
-	for _, arg := range args[1:] {
+	id, environment := "", ""
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--json" {
+			continue
+		}
+		if arg == "--env" && section == "providers" {
+			i++
+			if i >= len(args) || environment != "" || strings.HasPrefix(args[i], "-") {
+				return true, errors.New(usage)
+			}
+			environment = args[i]
 			continue
 		}
 		if id != "" || strings.HasPrefix(arg, "-") {
@@ -110,15 +192,35 @@ func inspectSection(args []string) (bool, error) {
 		return true, err
 	}
 	records := modelquery.Rows(model, section)
-	if id == "" {
-		return true, writeConfigJSON(records)
-	}
-	for _, record := range records {
-		if modelquery.Text(record, "id") == id {
-			return true, writeConfigJSON(record)
+	if id != "" {
+		kind := map[string]string{"operations": "operation", "providers": "provider", "workflows": "workflow", "errors": "error", "configuration": "config"}[section]
+		index := modelquery.Build(model)
+		resolved, err := index.Resolve(kind, id)
+		if err != nil {
+			return true, err
 		}
+		item := index.Items[resolved]
+		if environment == "" {
+			return true, writeConfigJSON(item)
+		}
+		records = []modelquery.Record{item}
 	}
-	return true, fmt.Errorf("unknown identifier %s", id)
+	if environment != "" {
+		report, err := resolveDeployment(environment, model)
+		if err != nil {
+			return true, err
+		}
+		return true, writeConfigJSON(map[string]any{"providers": records, "families": report.Families})
+	}
+	return true, writeConfigJSON(records)
+}
+
+func resolveDeployment(environment string, model modelquery.Record) (deployment.Report, error) {
+	manifest, err := project.Load(".")
+	if err != nil {
+		return deployment.Report{}, err
+	}
+	return deployment.Build(".", environment, manifest, model)
 }
 
 func runWorkspace(args []string, options map[string]bool) error {

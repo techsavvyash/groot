@@ -46,11 +46,11 @@
       "type": "object", "additionalProperties": false,
       "required": ["kind", "target"],
       "properties": {
-        "kind": { "$ref": "#/$defs/name" },
-        "target": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(/[a-z][a-z0-9_-]*)?$" },
+        "kind": { "enum": ["module", "config", "service", "port", "adapter", "http", "mcp"] },
+        "target": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*(/[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*)?$" },
         "args": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.=-]+$" }
+          "items": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.,:/=-]+$" }
         }
       }
     }

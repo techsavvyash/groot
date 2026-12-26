@@ -1,0 +1,201 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	runtimeDebug "runtime/debug"
+	"strings"
+
+	"github.com/techsavvyash/groot/internal/backendprotocol"
+	"github.com/techsavvyash/groot/internal/delivery"
+	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/project"
+	"gopkg.in/yaml.v3"
+)
+
+func cliVersion() string {
+	if info, ok := runtimeDebug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "0.0.0-dev"
+}
+
+func runVersion(args []string) error {
+	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
+		return errors.New(usage)
+	}
+	if len(args) == 0 {
+		fmt.Printf("groot %s (IR 1.0, 2.0; TypeScript protocol %d)\n", cliVersion(), backendprotocol.Version)
+		return nil
+	}
+	return writeConfigJSON(map[string]any{"cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}, "typescriptProtocolVersion": backendprotocol.Version})
+}
+
+func runtimeVersion(manifest project.Manifest) (string, error) {
+	if manifest.Language == "go" {
+		for _, dependency := range buildDependencies() {
+			if dependency.Path == "github.com/techsavvyash/groot/runtimes/go" {
+				return dependency.Version, nil
+			}
+		}
+		return "v0.0.0", nil
+	}
+	root, err := typeScriptFramework("")
+	if err != nil {
+		return "", err
+	}
+	capability, err := backendprotocol.Check(root)
+	if err != nil {
+		return "", err
+	}
+	return capability.RuntimeVersion, nil
+}
+
+func buildDependencies() []*runtimeDebug.Module {
+	if info, ok := runtimeDebug.ReadBuildInfo(); ok {
+		return info.Deps
+	}
+	return nil
+}
+
+func runDoctor(args []string) error {
+	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
+		return errors.New(usage)
+	}
+	manifest, err := project.Load(".")
+	if err != nil {
+		return err
+	}
+	version, err := runtimeVersion(manifest)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if manifest.Language == "go" {
+		data, err := exec.Command("go", "env", "GOVERSION").Output()
+		if err != nil || !strings.HasPrefix(string(data), "go1.") {
+			return errors.New("Go 1.25 or newer is required")
+		}
+		var minor int
+		if _, err := fmt.Sscanf(string(data), "go1.%d", &minor); err != nil || minor < 25 {
+			return errors.New("Go 1.25 or newer is required")
+		}
+		if err := verify(false, false); err != nil {
+			return err
+		}
+	} else {
+		file, err := filetree.Read(root, "node_modules/@groot/typescript-runtime/package.json")
+		if err != nil {
+			return err
+		}
+		var installed struct{ Version string }
+		if !file.Exists() || json.Unmarshal(file.Data, &installed) != nil || installed.Version != version {
+			return errors.New("installed TypeScript runtime is missing or differs from the backend runtime version")
+		}
+		if err := checkTypeScript(false); err != nil {
+			return err
+		}
+	}
+	model, err := fullModel(".")
+	if err != nil {
+		return err
+	}
+	if err := delivery.Verify(root, manifest.Language, manifest.Name, cliVersion(), version, model); err != nil {
+		return err
+	}
+	if len(args) == 1 {
+		return writeConfigJSON(map[string]any{"valid": true, "runtimeVersion": version, "cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}})
+	}
+	fmt.Printf("Groot %s and %s runtime %s are compatible\n", cliVersion(), manifest.Language, version)
+	return nil
+}
+
+func packageProject(manifest project.Manifest) error {
+	model, err := fullModel(".")
+	if err != nil {
+		return err
+	}
+	version, err := runtimeVersion(manifest)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	fingerprint, err := delivery.SourceDigest(root, manifest.Language)
+	if err != nil {
+		return err
+	}
+
+	stage, err := os.MkdirTemp("", "groot-native-build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	meta := delivery.Metadata{Version: 1, CLI: cliVersion(), IR: "2.0", Runtime: version, Language: manifest.Language, Project: manifest.Name, SourceSHA256: fingerprint}
+	profile, err := yaml.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	profileFile := filetree.ExistingFile(profile, 0644)
+	var assets map[string]filetree.File
+	if manifest.Language == "go" {
+		name := "service"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		native := filepath.Join(stage, name)
+		if err := runNativeCommand(".", "go", "build", "-trimpath", "-buildvcs=false", "-o", native, "./cmd/service"); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(native)
+		if err != nil {
+			return err
+		}
+		file := filetree.ExistingFile(data, 0755)
+		meta.Entrypoint = "dist/app/" + name
+		meta.Target = runtime.GOOS + "/" + runtime.GOARCH
+		assets = map[string]filetree.File{meta.Entrypoint: file, "dist/app/groot.yaml": profileFile}
+		return publishBuild(root, meta, model, assets, map[string]filetree.File{name: file})
+	}
+	meta.BackendProtocol = backendprotocol.Version
+	meta.Entrypoint = "dist/app/index.js"
+	if err := runNativeCommand(".", "node", filepath.Join("node_modules", "typescript", "bin", "tsc"), "--outDir", stage, "--sourceMap", "false", "--inlineSourceMap", "false", "--declarationMap", "false"); err != nil {
+		return err
+	}
+	assets, err = delivery.TypeScriptAssets(root, stage, manifest.Name)
+	if err != nil {
+		return err
+	}
+	assets["dist/app/groot.yaml"] = profileFile
+	compatibility := map[string]filetree.File{}
+	for path, file := range assets {
+		relative, found := strings.CutPrefix(filepath.ToSlash(path), "dist/app/")
+		if found && !strings.HasPrefix(relative, "node_modules/") && relative != "package.json" && relative != "groot.yaml" {
+			compatibility[filepath.Join("dist", filepath.FromSlash(relative))] = file
+		}
+	}
+	return publishBuild(root, meta, model, assets, compatibility)
+}
+
+func publishBuild(root *os.Root, meta delivery.Metadata, model map[string]any, assets, compatibility map[string]filetree.File) error {
+	current, err := delivery.SourceDigest(root, meta.Language)
+	if err != nil {
+		return err
+	}
+	if current != meta.SourceSHA256 {
+		return errors.New("project sources changed while building")
+	}
+	return delivery.Publish(root, meta, model, assets, nil, compatibility)
+}

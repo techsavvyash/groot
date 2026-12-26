@@ -5,18 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	gomodel "github.com/techsavvyash/groot/backends/go/model"
+	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/configtool"
+	"github.com/techsavvyash/groot/internal/deployment"
 	"github.com/techsavvyash/groot/internal/fullmodel"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
 type inspectOptions struct {
 	version string
+	env     string
 	json    bool
 }
 
@@ -29,6 +31,17 @@ func parseInspect(args []string) (inspectOptions, error) {
 			options.json = true
 		case arg == "--full":
 			full = true
+		case arg == "--env":
+			i++
+			if i >= len(args) || options.env != "" || strings.HasPrefix(args[i], "-") || args[i] == "" {
+				return options, errors.New("--env requires one environment")
+			}
+			options.env = args[i]
+		case strings.HasPrefix(arg, "--env="):
+			if options.env != "" || arg == "--env=" {
+				return options, errors.New("--env requires one environment")
+			}
+			options.env = strings.TrimPrefix(arg, "--env=")
 		case arg == "--ir-version":
 			i++
 			if i >= len(args) || options.version != "" {
@@ -56,15 +69,29 @@ func parseInspect(args []string) (inspectOptions, error) {
 	if options.version != "1.0" && options.version != "2.0" {
 		return options, errors.New("supported IR versions are 1.0 and 2.0")
 	}
+	if options.env != "" && options.version != "2.0" {
+		return options, errors.New("--env requires IR 2.0 inspection")
+	}
 	return options, nil
 }
 
-func inspectFull() error {
+func inspectFull(environment string) error {
 	model, err := fullModel(".")
 	if err != nil {
 		return err
 	}
-	return writeConfigJSON(model)
+	if environment == "" {
+		return writeConfigJSON(model)
+	}
+	manifest, err := project.Load(".")
+	if err != nil {
+		return err
+	}
+	report, err := deployment.Build(".", environment, manifest, model)
+	if err != nil {
+		return err
+	}
+	return writeConfigJSON(report)
 }
 
 func fullModel(dir string) (map[string]any, error) {
@@ -94,12 +121,9 @@ func inspectTypeScriptModel(dir string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("node", typeScriptScript(root, "model-cli"), dir)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	data, err := cmd.Output()
+	data, err := backendprotocol.Call(root, "model", dir)
 	if err != nil {
-		return nil, typeScriptCommandError("inspect TypeScript model", stderr.String(), err)
+		return nil, err
 	}
 	var model map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(data))

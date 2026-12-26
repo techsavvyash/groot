@@ -14,7 +14,7 @@ import (
 
 // CheckStorage validates authored logical contracts against their physical
 // implementations and verifies migration files and their declared checksums.
-func CheckStorage(dir string, model Record) error {
+func CheckStorage(dir string, model Record, selected ...string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -22,6 +22,9 @@ func CheckStorage(dir string, model Record) error {
 	defer root.Close()
 	index := Build(model)
 	for _, storage := range Rows(model, "storage") {
+		if len(selected) > 0 && Text(storage, "id") != selected[0] {
+			continue
+		}
 		if err := checkStorage(root, storage, index.Items); err != nil {
 			return fmt.Errorf("%s: %w", Text(storage, "id"), err)
 		}

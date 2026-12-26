@@ -114,3 +114,15 @@ func (workspace Workspace) Dependencies() (Graph, error) {
 	}
 	return graph, errors.Join(problems...)
 }
+
+func (workspace Workspace) Impact(name string) (Impact, error) {
+	graph := Index{Items: map[string]Record{}, Graph: Graph{Edges: []Edge{}}}
+	for _, service := range workspace.Services {
+		id := Text(service.Model, "name")
+		graph.Items[id] = service.Model
+		for _, link := range Rows(service.Model, "links") {
+			graph.Graph.Edges = append(graph.Graph.Edges, Edge{From: id, To: Text(link, "toService"), Kind: Text(link, "transport")})
+		}
+	}
+	return graph.Impact(name)
+}

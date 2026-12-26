@@ -39,19 +39,108 @@ var slug = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$`)
 
 // ValidateStep accepts only named generators and arguments intended for that generator.
 func ValidateStep(step Step) error {
+	args := step.Args
+	switch step.Kind {
+	case "module", "config":
+		if !slug.MatchString(step.Target) {
+			return errors.New("expected a lowercase feature slug")
+		}
+		if len(args) == 0 || step.Kind == "module" && validLayout(args) {
+			return nil
+		}
+		return fmt.Errorf("invalid flags for %s", step.Kind)
+	}
 	module, operation, ok := strings.Cut(step.Target, "/")
 	if !ok || !slug.MatchString(module) || !slug.MatchString(operation) {
 		return errors.New("expected feature/name using lowercase slugs")
 	}
 	switch step.Kind {
-	case "service", "http", "mcp":
-		if len(step.Args) != 0 {
-			return fmt.Errorf("%s does not accept generator flags", step.Kind)
+	case "service":
+		if len(args) == 0 {
+			return nil
+		}
+	case "port":
+		if len(args) == 1 && (args[0] == "inbound" || args[0] == "outbound") ||
+			len(args) == 3 && args[0] == "inbound" && args[1] == "--implementation" && symbolName.MatchString(args[2]) {
+			return nil
+		}
+	case "adapter":
+		if validAdapterFlags(args) {
+			return nil
+		}
+	case "http", "mcp":
+		if validTransportFlags(args) {
+			return nil
 		}
 	default:
 		return fmt.Errorf("unknown generator %q", step.Kind)
 	}
-	return nil
+	return fmt.Errorf("invalid flags for %s", step.Kind)
+}
+
+func validLayout(args []string) bool {
+	return len(args) == 2 && args[0] == "--layout" && (args[1] == "compact" || args[1] == "split")
+}
+
+var symbolName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:-[a-z][a-z0-9]*)*$`)
+
+var portName = regexp.MustCompile(`^(?:port:)?[a-zA-Z][a-zA-Z0-9_-]*(/[a-zA-Z][a-zA-Z0-9_-]*)*$`)
+
+func validPort(value string) bool { return portName.MatchString(value) }
+
+func validAdapterFlags(args []string) bool {
+	if len(args) < 2 || args[0] != "outbound" {
+		return false
+	}
+	seen := map[string]bool{}
+	for len(args) > 1 {
+		args = args[1:]
+		flag := args[0]
+		if seen[flag] {
+			return false
+		}
+		seen[flag] = true
+		switch flag {
+		case "--implements", "--family":
+			if len(args) < 2 {
+				return false
+			}
+			for _, value := range strings.Split(args[1], ",") {
+				if !validPort(value) || flag == "--family" && !slug.MatchString(value) {
+					return false
+				}
+			}
+			args = args[1:]
+		case "--bind", "--default":
+		default:
+			return false
+		}
+	}
+	return (seen["--implements"] || seen["--family"]) && (!seen["--default"] || seen["--family"])
+}
+
+func validTransportFlags(args []string) bool {
+	controller := false
+	for len(args) >= 2 {
+		flag, value := args[0], args[1]
+		args = args[2:]
+		switch flag {
+		case "--uses", "--using", "--ports":
+			for _, port := range strings.Split(value, ",") {
+				if !validPort(port) {
+					return false
+				}
+			}
+		case "--controller":
+			if controller || !symbolName.MatchString(value) {
+				return false
+			}
+			controller = true
+		default:
+			return false
+		}
+	}
+	return len(args) == 0
 }
 
 // ParseSpec converts a strict application.yaml document into generation steps.
@@ -101,6 +190,9 @@ func ParseSpec(data []byte) ([]Step, error) {
 			return nil, err
 		}
 		id := step.Kind + " " + step.Target
+		if step.Kind == "port" {
+			id += " " + step.Args[0]
+		}
 		if seen[id] {
 			return nil, errors.New("duplicate generation step")
 		}

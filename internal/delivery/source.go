@@ -1,0 +1,139 @@
+package delivery
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/techsavvyash/groot/internal/filetree"
+)
+
+// SourceDigest fingerprints build inputs without including deployment values.
+func SourceDigest(root *os.Root, language string) (string, error) {
+	sources := map[string]string{}
+	for _, name := range []string{"groot.yaml", "go.mod", "go.sum", "package.json", "package-lock.json", "tsconfig.json", ".groot.json", ".groot-generated.json"} {
+		file, err := filetree.Read(root, name)
+		if err != nil {
+			return "", err
+		}
+		if file.Exists() {
+			sources[name] = digest(file.Data)
+		}
+	}
+	bases := []string{"src"}
+	if language == "go" {
+		bases = []string{"cmd", "internal", "pkg"}
+	}
+	for _, base := range bases {
+		err := fs.WalkDir(root.FS(), base, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			name := entry.Name()
+			extension := filepath.Ext(name)
+			if name != "groot.model.yaml" && extension != ".go" && extension != ".ts" && extension != ".mts" &&
+				extension != ".cts" && extension != ".tsx" && extension != ".js" && extension != ".mjs" && extension != ".cjs" {
+				return nil
+			}
+			if strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+			file, err := filetree.Read(root, filepath.FromSlash(path))
+			if err != nil {
+				return err
+			}
+			sources[path] = digest(file.Data)
+			return nil
+		})
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	identity, err := runtimeSourceDigest(root, language)
+	if err != nil {
+		return "", err
+	}
+	sources["runtime"] = identity
+	hash := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		fmt.Fprintf(hash, "%s\x00%s\n", name, sources[name])
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func runtimeSourceDigest(root *os.Root, language string) (string, error) {
+	var base string
+	if language == "typescript" {
+		base = filepath.Join(root.Name(), "node_modules", "@groot", "typescript-runtime", "dist")
+	} else {
+		command := exec.Command("go", "list", "-m", "-json", "github.com/techsavvyash/groot/runtimes/go")
+		command.Dir = root.Name()
+		data, err := command.Output()
+		if err != nil {
+			return "", errors.New("could not identify the Go runtime build inputs")
+		}
+		var module struct {
+			Dir, Version string
+			Replace      *struct{ Dir, Version string }
+		}
+		if err := json.Unmarshal(data, &module); err != nil {
+			return "", errors.New("invalid Go runtime module metadata")
+		}
+		base = module.Dir
+		if module.Replace != nil && module.Replace.Dir != "" {
+			base = module.Replace.Dir
+		}
+		if base == "" {
+			return module.Version, nil
+		}
+	}
+	return RuntimeFilesDigest(base, language)
+}
+
+// RuntimeFilesDigest hashes native runtime source or installed Node runtime JS.
+func RuntimeFilesDigest(dir, language string) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	hash := sha256.New()
+	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		name := entry.Name()
+		if language == "go" {
+			if !strings.HasSuffix(name, ".go") && name != "go.mod" && name != "go.sum" || strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+		} else if !strings.HasSuffix(name, ".js") && !strings.HasSuffix(name, ".mjs") && !strings.HasSuffix(name, ".cjs") {
+			return nil
+		}
+		file, err := filetree.Read(root, filepath.FromSlash(path))
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%s\x00%s\n", path, digest(file.Data))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}

@@ -253,6 +253,14 @@ func preserveGraph(before, after ir.Application, steps []Step) error {
 		}
 	}
 	for _, step := range steps {
+		if step.Kind != "service" && step.Kind != "http" && step.Kind != "mcp" {
+			continue
+		}
+		if step.Kind != "service" && slices.ContainsFunc(step.Args, func(arg string) bool {
+			return arg == "--uses" || arg == "--using" || arg == "--ports"
+		}) {
+			continue
+		}
 		feature, operation, _ := strings.Cut(step.Target, "/")
 		var symbol strings.Builder
 		for _, word := range strings.Split(operation, "-") {

@@ -10,16 +10,24 @@ import (
 	"strconv"
 
 	backend "github.com/techsavvyash/groot/backends/go"
+	generators "github.com/techsavvyash/groot/backends/go/generators"
 	"github.com/techsavvyash/groot/internal/ir"
+	"github.com/techsavvyash/groot/internal/planning"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
 const usage = `Usage:
   groot new [--lang go|typescript] [--framework dir] [--module path] name
-  groot generate service|http|mcp feature/name [--dry-run [--json]]
+  groot generate service|http|mcp feature/name [--uses PORT[,PORT]] [--controller NAME]
+  groot generate module FEATURE [--layout compact|split]
+  groot generate port inbound|outbound feature/name
+  groot generate adapter outbound feature/name --implements PORT
+  groot generate config FEATURE
+  groot generate ... --dry-run [--json]
+  groot refactor module FEATURE --layout compact|split
   groot plan [--json]
   groot apply [--expect ID] [--json]
-  groot inspect [--ir-version 1.0|2.0 | --full] [--json]
+  groot inspect [--ir-version 1.0|2.0 | --full] [--env ENV] [--json]
   groot inspect service|providers|workflow|errors [ID]
   groot graph [--json|--mermaid]
   groot impact ID
@@ -33,7 +41,9 @@ const usage = `Usage:
   groot config list|schema|sync|validate|explain KEY|diff ENV ENV [--json] [--env ENV]
   groot dev
   groot run
-  groot build`
+  groot build
+  groot version [--json]
+  groot doctor [--json]`
 
 func Run(args []string) error {
 	if len(args) == 0 {
@@ -45,10 +55,16 @@ func Run(args []string) error {
 		return nil
 	case "new":
 		return newProject(args[1:])
+	case "version":
+		return runVersion(args[1:])
+	case "doctor":
+		return runDoctor(args[1:])
 	case "config":
 		return runConfig(args[1:])
 	case "generate":
 		return runGeneration(args[1:])
+	case "refactor":
+		return refactorProject(args[1:])
 	case "plan", "apply":
 		return runPlanCommand(args[0], args[1:])
 	case "graph", "impact", "context", "workspace", "storage":
@@ -64,7 +80,7 @@ func Run(args []string) error {
 			return err
 		}
 		if options.version == "2.0" {
-			return inspectFull()
+			return inspectFull(options.env)
 		}
 		app, err := inspectProject()
 		if err != nil {
@@ -110,6 +126,12 @@ func Run(args []string) error {
 			return err
 		}
 		if manifest.Language == "typescript" {
+			if args[0] == "build" {
+				if err := checkTypeScript(false); err != nil {
+					return err
+				}
+				return packageProject(manifest)
+			}
 			return runTypeScript(args[0], asJSON, manifest)
 		}
 		update := args[0] == "dev" || args[0] == "wire"
@@ -118,7 +140,7 @@ func Run(args []string) error {
 		}
 		switch args[0] {
 		case "build":
-			return backend.Build("service")
+			return packageProject(manifest)
 		case "test":
 			return runNativeCommand(".", "go", "test", "./...")
 		case "run", "dev":
@@ -131,15 +153,49 @@ func Run(args []string) error {
 	}
 }
 
-func generateProject(kind, target string) error {
+func generateProject(step planning.Step) error {
 	manifest, err := project.Load(".")
 	if err != nil {
 		return err
 	}
 	if manifest.Language == "typescript" {
-		return generateTypeScript(kind, target)
+		root, err := typeScriptFramework("")
+		if err != nil {
+			return err
+		}
+		args := append([]string{typeScriptScript(root, "scaffold")}, nativeGenerationArgs(step)...)
+		return runNativeCommand(".", "node", args...)
 	}
-	return backend.Generate(kind, target)
+	return generators.GenerateAt(".", step.Kind, step.Target, step.Args...)
+}
+
+func nativeGenerationArgs(step planning.Step) []string {
+	if step.Kind == "port" || step.Kind == "adapter" {
+		return append([]string{"generate", step.Kind, step.Args[0], step.Target}, step.Args[1:]...)
+	}
+	return append([]string{"generate", step.Kind, step.Target}, step.Args...)
+}
+
+func refactorProject(args []string) error {
+	if len(args) != 4 || args[0] != "module" || args[2] != "--layout" {
+		return errors.New(usage)
+	}
+	if err := planning.ValidateStep(planning.Step{Kind: "module", Target: args[1], Args: args[2:]}); err != nil {
+		return err
+	}
+	manifest, err := project.Load(".")
+	if err != nil {
+		return err
+	}
+	if manifest.Language == "typescript" {
+		root, err := typeScriptFramework("")
+		if err != nil {
+			return err
+		}
+		command := append([]string{typeScriptScript(root, "scaffold"), "refactor"}, args...)
+		return runNativeCommand(".", "node", command...)
+	}
+	return generators.RefactorAt(".", args[0], args[1], args[2:]...)
 }
 
 func newProject(args []string) error {

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/ir"
 	"github.com/techsavvyash/groot/internal/project"
 )
@@ -74,12 +74,9 @@ func inspectTypeScript() (ir.Application, error) {
 	if err != nil {
 		return app, err
 	}
-	cmd := exec.Command("node", typeScriptScript(root, "cli"), ".")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	data, err := cmd.Output()
+	data, err := backendprotocol.Call(root, "inspect", ".")
 	if err != nil {
-		return app, typeScriptCommandError("inspect TypeScript declarations", stderr.String(), err)
+		return app, err
 	}
 	if err := json.Unmarshal(data, &app); err != nil {
 		return app, fmt.Errorf("decode TypeScript IR: %w", err)
@@ -142,26 +139,21 @@ func checkTypeScript(asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		cmd := exec.Command("node", typeScriptScript(root, "check-cli"), ".")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		data, runErr := cmd.Output()
-		if len(data) > 0 {
-			if err := json.Unmarshal(data, &diagnostics); err != nil {
-				return fmt.Errorf("decode TypeScript diagnostics: %w", err)
-			}
-		} else if runErr != nil {
-			return typeScriptCommandError("analyze TypeScript project", stderr.String(), runErr)
+		data, err := backendprotocol.Call(root, "check", ".")
+		if err != nil {
+			return err
 		}
-		if runErr != nil && len(diagnostics) == 0 {
-			return typeScriptCommandError("analyze TypeScript project", stderr.String(), runErr)
-		}
-		if len(diagnostics) == 0 {
-			if data, err := exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput(); err != nil {
-				diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT100", Remediation: typeScriptCommandError("typecheck TypeScript project", string(data), err).Error()})
-			}
+		if err := json.Unmarshal(data, &diagnostics); err != nil {
+			return fmt.Errorf("decode TypeScript diagnostics: %w", err)
 		}
 	}
+	if len(diagnostics) == 0 {
+		data, err := exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput()
+		if err != nil {
+			diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT100", Message: "TypeScript source failed native typechecking", Remediation: typeScriptCommandError("typecheck TypeScript", string(data), err).Error()})
+		}
+	}
+
 	if asJSON {
 		if err := json.NewEncoder(os.Stdout).Encode(diagnostics); err != nil {
 			return err

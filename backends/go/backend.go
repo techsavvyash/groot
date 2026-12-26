@@ -23,6 +23,16 @@ func Generate(kind, target string) error {
 	return scaffold.Generate(kind, target)
 }
 
+// GenerateAt writes source for a Go project at root.
+func GenerateAt(root, kind, target string, args ...string) error {
+	return scaffold.GenerateAt(root, kind, target, args...)
+}
+
+// RefactorAt moves Go module declarations between layouts.
+func RefactorAt(root, kind, target string, args ...string) error {
+	return scaffold.RefactorAt(root, kind, target, args...)
+}
+
 func Verify(update bool) []check.Diagnostic {
 	diagnostics, err := check.Scan(".")
 	if err != nil {

@@ -39,7 +39,7 @@ type Provider = Entry & {
   readonly acquire: Effect.Effect<unknown, unknown, unknown>
   readonly ports: Ports
 }
-type Services = readonly [Provider, ...Provider[]]
+type Services = readonly Provider[]
 
 /** List dependencies before their consumers. */
 export function services<const S extends Services>(...providers: S) {
@@ -62,10 +62,11 @@ type Composed<T extends readonly Entry[]> = Layer.Layer<
   Inputs<T>
 >
 
-function compose<T extends readonly [Entry, ...Entry[]]>(
+function compose<T extends readonly Entry[]>(
   entries: T,
 ): Composed<T> {
-  let result = entries[0].layer
+  if (!entries.length) return Layer.empty as unknown as Composed<T>
+  let result = entries[0]!.layer
   for (const next of entries.slice(1))
     result = Layer.provideMerge(next.layer, result)
   // Validate every selector before opening any resource in the graph.

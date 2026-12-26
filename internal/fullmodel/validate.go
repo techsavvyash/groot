@@ -190,8 +190,13 @@ func (refs references) check(fields row) error {
 		if refs.config[key] == nil {
 			return fmt.Errorf("unknown configuration key %s", key)
 		}
-		if text(fields, "kind") == "config" && refs.config[key]["sensitive"] == true {
-			return fmt.Errorf("configuration expression uses sensitive key %s", key)
+		if text(fields, "kind") == "config" {
+			if refs.config[key]["sensitive"] == true {
+				return fmt.Errorf("configuration expression uses sensitive key %s", key)
+			}
+			if text(refs.config[key], "lifecycle") != "startup" {
+				return fmt.Errorf("configuration expression requires a startup key: %s", key)
+			}
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(fields)) {

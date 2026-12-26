@@ -209,3 +209,76 @@ func Mermaid(graph Graph) string {
 	}
 	return output.String()
 }
+
+// Resolve accepts a semantic ID or a short name in the requested section.
+func (index Index) Resolve(kind, name string) (string, error) {
+	if index.Items[name] != nil {
+		return name, nil
+	}
+	if index.Items[kind+":"+name] != nil {
+		return kind + ":" + name, nil
+	}
+	wanted := normalizeName(name)
+	var match string
+	for _, node := range index.Graph.Nodes {
+		prefix, tail, ok := strings.Cut(node.ID, ":")
+		if !ok || prefix != kind {
+			continue
+		}
+		if prefix == "port" {
+			parts := strings.Split(tail, "/")
+			if len(parts) == 3 {
+				tail = parts[0] + "/" + parts[2]
+			}
+		}
+		if normalizeName(tail) != wanted {
+			continue
+		}
+		if match != "" {
+			return "", fmt.Errorf("ambiguous identifier %s", name)
+		}
+		match = node.ID
+	}
+	if match == "" {
+		return "", fmt.Errorf("unknown identifier %s", name)
+	}
+	return match, nil
+}
+
+func normalizeName(name string) string {
+	return strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(name))
+}
+
+func WorkflowGraph(workflow Record) Graph {
+	graph := Graph{Nodes: []Node{}, Edges: []Edge{}}
+	for _, step := range Rows(workflow, "steps") {
+		graph.Nodes = append(graph.Nodes, Node{ID: Text(step, "id"), Section: Text(step, "kind")})
+	}
+	for _, edge := range Rows(workflow, "edges") {
+		graph.Edges = append(graph.Edges, Edge{From: Text(edge, "from"), To: Text(edge, "to"), Kind: Text(edge, "on")})
+	}
+	return graph
+}
+
+func SelectStorage(model Record, name string) (string, error) {
+	index := Build(model)
+	id, err := index.Resolve("storage", name)
+	if err != nil {
+		port, portErr := index.Resolve("port", name)
+		if portErr != nil {
+			return "", err
+		}
+		for _, record := range Rows(model, "storage") {
+			if Text(record, "portId") == port {
+				if id != "" {
+					return "", fmt.Errorf("ambiguous storage for %s", port)
+				}
+				id = Text(record, "id")
+			}
+		}
+		if id == "" {
+			return "", err
+		}
+	}
+	return id, nil
+}

@@ -55,11 +55,14 @@ test("wire composes module settings and startup validates before acquisition", a
     )
     const moduleDir = path.join(project, "src/modules/payments")
     const moduleFile = path.join(moduleDir, "module.ts")
-    fs.writeFileSync(moduleFile, `import { Groot, Config } from "@groot/typescript-runtime"; import * as Context from "effect/Context"; import * as Effect from "effect/Effect"; import { Settings } from "../../settings.js"; import { CreateService } from "./app/create.js"; import { Create } from "./ports/inbound/create.js";
+    fs.writeFileSync(
+      moduleFile,
+      `import { Groot, Config } from "@groot/typescript-runtime"; import * as Context from "effect/Context"; import * as Effect from "effect/Effect"; import { Settings } from "../../settings.js"; import { CreateService } from "./app/create.js"; import { Create } from "./ports/inbound/create.js";
 class Store extends Context.Service<Store, { read(): string }>()("Store") {}
 const selector = Config.selector(Settings, "backend", "payments.backend") as Effect.Effect<"memory", Config.ConfigError, Settings>;
 const Repository = Groot.family("repository").as(Store).providers(Groot.provide(Effect.succeed({ read: () => "memory" })).named("memory")).select(selector);
-export const Module = Groot.module({ name: "payments", services: Groot.services(Groot.provide(CreateService).as(Create), Repository) }); // retained edit\n`)
+export const Module = Groot.module({ name: "payments", services: Groot.services(Groot.provide(CreateService).as(Create), Repository) }); // retained edit\n`,
+    )
 
     fs.writeFileSync(
       path.join(moduleDir, "app/create.ts"),
@@ -91,7 +94,12 @@ export const Module = Groot.module({ name: "payments", services: Groot.services(
     assert.notEqual(result.status, 0)
     assert.match(result.stderr + result.stdout, /payments.limit/)
     assert.equal(fs.existsSync(path.join(project, "acquired")), false)
-    result = spawnSync(process.execPath, ["dist/index.js"], { cwd: project, encoding: "utf8", env: { ...process.env, GROOT_PAYMENTS__LIMIT: "10" }, timeout: 5000 })
+    result = spawnSync(process.execPath, ["dist/index.js"], {
+      cwd: project,
+      encoding: "utf8",
+      env: { ...process.env, GROOT_PAYMENTS__LIMIT: "10" },
+      timeout: 5000,
+    })
     assert.notEqual(result.status, 0)
     assert.match(result.stderr + result.stdout, /Unknown provider/)
     assert.equal(fs.existsSync(path.join(project, "acquired")), false)
@@ -116,6 +124,45 @@ export const Module = Groot.module({ name: "payments", services: Groot.services(
     } finally {
       child.kill("SIGTERM")
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("module, config, ports and layout refactor preserve handwritten files", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-module-gen-"))
+  const run = (cwd: string, ...args: string[]) =>
+    spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    assert.equal(
+      run(project, "generate", "module", "payments", "--layout", "split")
+        .status,
+      0,
+    )
+    assert.equal(run(project, "generate", "config", "payments").status, 0)
+    assert.equal(run(project, "generate", "service", "payments/create").status, 0)
+    assert.equal(run(project, "refactor", "module", "payments", "--layout", "split").status, 0)
+    assert.match(fs.readFileSync(path.join(project, "src/modules/payments/services.ts"), "utf8"), /CreateService/)
+
+    assert.equal(
+      run(project, "generate", "port", "outbound", "payments/store").status,
+      0,
+    )
+    assert.equal(
+      run(project, "refactor", "module", "payments", "--layout", "compact")
+        .status,
+      0,
+    )
+    const module = path.join(project, "src/modules/payments/module.ts")
+    fs.appendFileSync(module, "// user edit\n")
+    assert.notEqual(
+      run(project, "refactor", "module", "payments", "--layout", "split")
+        .status,
+      0,
+    )
+    assert.match(fs.readFileSync(module, "utf8"), /user edit/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

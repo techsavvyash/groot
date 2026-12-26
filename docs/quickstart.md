@@ -59,6 +59,8 @@ The last command returns `{"result":"parcel"}`. Connect a Streamable HTTP MCP cl
 | Check and build | `groot check` then `groot build` | `groot check` then `groot build` |
 | Run compiled output | `./service` | `node dist/index.js` with installed dependencies |
 
+See [Generate a feature and ship it](generation.md) for split declarations, grouped controllers, standalone handlers and a portable build under `dist/app`.
+
 ## Configuration and tests
 
 `groot.yaml` records project preferences. `config/default.yaml` holds shared deployment defaults. Keep `config/local.yaml` private. Add [typed keys](configuration.md) in the module, then run these from the service root.
