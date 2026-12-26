@@ -77,3 +77,27 @@ test("retries inside one operation produce one observation with exporters disabl
   assert.equal(attempts, 3); assert.equal(metric.count, 1)
   assert.ok(!JSON.stringify([...registry]).includes("private-retry"))
 })
+
+test("interrupted operation finalizes exactly one bounded observation", async () => {
+  const registry = new Map()
+  const fault = { code: "private-value", message: "private-value", status: 500, outcome: "failed" as const }
+  const program = Effect.gen(function* () {
+    yield* Effect.exit(Effect.timeout(observe("operation:shipping/quote", "http", Effect.never, () => fault), 25))
+    return yield* Metric.value(Metric.withAttributes(duration, { "operation.id": "operation:shipping/quote", transport: "http", outcome: "failed", "error.code": "groot.internal", "error.type": "groot.internal" }))
+  })
+  const count = await Effect.runPromise(Effect.provideService(program, Metric.MetricRegistry, registry))
+  assert.equal(count.count, 1); assert.ok(!JSON.stringify([...registry]).includes("private-value"))
+})
+
+test("interrupted operation ends its span exactly once", async () => {
+  const NodeSdk = await import("@effect/opentelemetry/NodeSdk")
+  const { InMemorySpanExporter, SimpleSpanProcessor } = await import("@opentelemetry/sdk-trace")
+  const exporter = new InMemorySpanExporter()
+  const layer = NodeSdk.layer(() => ({resource:{serviceName:"cancel-test"},spanProcessor:new SimpleSpanProcessor({exporter})}))
+  const program = Effect.gen(function* () {
+    yield* Effect.exit(Effect.timeout(observe("operation:shipping/quote", "mcp", Effect.never, () => ({code:"secret",message:"secret",status:500,outcome:"failed"})), 25))
+    return exporter.getFinishedSpans().map(span => ({name:span.name,attributes:span.attributes,status:span.status}))
+  })
+  const spans = await Effect.runPromise(Effect.provide(program, layer))
+  assert.equal(spans.length,1); assert.equal(spans[0]?.name,"groot.operation"); assert.equal(spans[0]?.attributes["error.type"],"groot.internal"); assert.doesNotMatch(JSON.stringify(spans),/secret/)
+})

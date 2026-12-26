@@ -204,3 +204,14 @@ test("shutdown drains an active operation before releasing its scope", { timeout
   assert.deepEqual(await (await response).json(), {result:"saved"})
   assert.deepEqual(await exit, [0, null], output)
 })
+
+test("shutdown bounds draining of an operation that never completes", { timeout: 10000 }, async t => {
+  const host = new URL("../src/host.ts", import.meta.url).href
+  const child = spawn(process.execPath,["--input-type=module","--eval",`import { Effect } from "effect"; import { run } from ${JSON.stringify(host)}; run([{feature:"shipping",name:"slow",http:true,mcp:false,execute:()=>Effect.andThen(Effect.sync(()=>console.log("started")),Effect.never)}], {limits:{drainTimeoutMs:150,requestTimeoutMs:30000}})`],{env:{...process.env,GROOT_ADDR:"127.0.0.1:0"},stdio:["ignore","pipe","pipe"]})
+  const exit=once(child,"exit"); t.after(async()=>{if(child.exitCode===null && child.signalCode===null) child.kill("SIGKILL"); await exit})
+  let logs=""; child.stdout.on("data",chunk=>logs+=chunk); child.stderr.on("data",chunk=>logs+=chunk); let address:string|undefined
+  for(let i=0;i<80;i++){address=/Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs)?.[1];if(address)break;await setTimeout(50)} assert.ok(address,logs)
+  const request=fetch(address+"/v1/shipping/slow",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value:"x"})}).catch(()=>undefined)
+  for(let i=0;i<80&&!logs.includes("started");i++)await setTimeout(25); assert.match(logs,/started/)
+  const start=Date.now(); child.kill("SIGTERM"); assert.deepEqual(await exit,[0,null],logs); assert.ok(Date.now()-start<2000,logs); await request
+})

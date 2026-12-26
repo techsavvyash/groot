@@ -105,7 +105,12 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy) {
           const principal = yield* Effect.serviceOption(Access.Current)
           if (Option.isNone(principal)) return HttpServerResponse.jsonUnsafe({ code: "groot.unauthenticated", message: "Authentication required" }, { status: 401 })
           const decision = yield* Access.authorize(policy, principal.value, [`operation:${operation.feature}/${operation.name}`, ...(operation.dependencies ?? [])])
-          if (!decision.allowed) return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
+          if (!decision.allowed) {
+            marker.ran = true
+            const fault = { code: decision.code, message: decision.message, status: decision.status, outcome: decision.status === 503 ? "failed" as const : "rejected" as const }
+            yield* Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "http", Effect.fail(decision.code), () => fault))
+            return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
+          }
         }
         return yield* effect
       })
@@ -155,7 +160,19 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
     Layer.provide(visibility.layer),
     Layer.provide(observation.layer),
     Layer.provide(toolkit.toLayer({
-      [name]: (payload) => Effect.flatMap(Effect.serviceOption(McpDecision), decision => Option.isSome(decision) && !decision.value.allowed ? Effect.fail({ code: decision.value.code, message: decision.value.message }) : execute(operation, operation.contract ? payload : (payload as { value: string }).value, "mcp", fault => fault.status === 500 ? "Internal error" as const : { code: fault.code, message: fault.message }))
+      [name]: (payload) => Effect.flatMap(Effect.serviceOption(McpDecision), decision => {
+        if (Option.isSome(decision) && !decision.value.allowed) {
+          const denied = decision.value
+          const fault = { code: denied.code, message: denied.message, status: denied.status, outcome: denied.status === 503 ? "failed" as const : "rejected" as const }
+          return Effect.gen(function* () {
+            const marker = yield* Effect.serviceOption(RequestMarker)
+            if (Option.isSome(marker)) marker.value.ran = true
+            yield* Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "mcp", Effect.fail(denied.code), () => fault))
+            return yield* Effect.fail({ code: denied.code, message: denied.message })
+          })
+        }
+        return execute(operation, operation.contract ? payload : (payload as { value: string }).value, "mcp", fault => fault.status === 500 ? "Internal error" as const : { code: fault.code, message: fault.message })
+      })
     }))
   )
 }
@@ -172,13 +189,16 @@ function localHost(host: string): boolean {
   return clean === "localhost" || clean === "::1" || /^127(?:\.\d{1,3}){3}$/.test(clean)
 }
 
-type RuntimeState = { inflight: number; draining: boolean; bodyBytes: number; concurrent: number; requestTimeoutMs: number; drainTimeoutMs: number }
+type RuntimeState = { inflight: number; draining: boolean; bodyBytes: number; concurrent: number; requestTimeoutMs: number; drainTimeoutMs: number; shutdown: Promise<void>; cancel: () => void }
 function admission(policy: Access.Policy | undefined, state: RuntimeState) {
   return HttpRouter.middleware<{ provides: Access.Current }>()(effect => Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
-    if (request.url === "/healthz" || request.url === "/readyz") return yield* Effect.provideService(effect, Access.Current, { subject: "health", workspace: "" })
+    // These reserved routes never consume Access.Current; no synthetic principal is installed.
+    if (request.method === "GET" && (request.url === "/healthz" || request.url === "/readyz")) return yield* (effect as Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, never>)
     if (state.draining) return HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 })
     if (state.inflight >= state.concurrent) return HttpServerResponse.jsonUnsafe({ code: "groot.busy", message: "Too many requests" }, { status: 429 })
+    state.inflight++
+    const admitted = Effect.gen(function* () {
     const headers = request.headers, peer = Option.getOrUndefined(request.peerAddress) ?? ""
     const proxied = Object.keys(headers).some(key => key === "forwarded" || key === "via" || key === "x-real-ip" || key.startsWith("x-forwarded-"))
     const length = Number(headers["content-length"] ?? 0)
@@ -195,9 +215,10 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState) {
       if (!decision.allowed) return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
       principal = decision.principal
     }
-    state.inflight++
-    const admitted = Effect.provideService(Effect.provideService(effect, HttpIncomingMessage.MaxBodySize, ByteSize.bytes(state.bodyBytes)), Access.Current, principal)
-    const timed = Effect.timeoutOrElse(admitted, { duration: state.requestTimeoutMs, orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })) })
+    return yield* Effect.provideService(Effect.provideService(effect, HttpIncomingMessage.MaxBodySize, ByteSize.bytes(state.bodyBytes)), Access.Current, principal)
+    })
+    const draining = Effect.as(Effect.promise(() => state.shutdown), HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 }))
+    const timed = Effect.timeoutOrElse(Effect.raceFirst(Effect.interruptible(admitted), draining), { duration: state.requestTimeoutMs, orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })) })
     return yield* Effect.ensuring(timed, Effect.sync(() => { state.inflight-- }))
   }), { global: true })
 }
@@ -217,9 +238,13 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     const stdio = stdioEnabled()
     const address = listenAddress(stdio ? "127.0.0.1:0" : process.env.GROOT_ADDR || "127.0.0.1:8080")
     const limit = (value: number | undefined, fallback: number) => { const result = value ?? fallback; if (!Number.isSafeInteger(result) || result <= 0) throw new Error("invalid runtime limit"); return result }
-    const state: RuntimeState = { inflight: 0, draining: false, bodyBytes: limit(options.limits?.bodyBytes, 1048576), concurrent: limit(options.limits?.concurrent, 128), requestTimeoutMs: limit(options.limits?.requestTimeoutMs, 30000), drainTimeoutMs: limit(options.limits?.drainTimeoutMs, 10000) }
+    let cancel = () => {}
+    const shutdown = new Promise<void>(resolve => { cancel = resolve })
+    const state: RuntimeState = { shutdown, cancel, inflight: 0, draining: false, bodyBytes: limit(options.limits?.bodyBytes, 1048576), concurrent: limit(options.limits?.concurrent, 128), requestTimeoutMs: limit(options.limits?.requestTimeoutMs, 30000), drainTimeoutMs: limit(options.limits?.drainTimeoutMs, 10000) }
     const readyTimeoutMs = limit(options.limits?.readyTimeoutMs, 1000)
-    if (!stdio && !options.access && address.host && !localHost(address.host)) return yield* Effect.fail(new Error("non-loopback listener requires an access policy"))
+    if (!stdio && !options.access && (!address.host || !localHost(address.host))) return yield* Effect.fail(new Error("non-loopback listener requires an access policy"))
+    const reserved = (route: string) => ["/healthz", "/readyz", "/openapi.json", "/docs", "/mcp"].some(path => route === path || route.startsWith(path + "/"))
+    if (options.custom?.some(entry => entry.routes?.some(route => reserved(route.path)))) return yield* Effect.fail(new Error("reserved management path"))
     if (options.access && options.custom?.some(entry => entry.layer)) return yield* Effect.fail(new Error("custom transports require an integrated access policy"))
     if (options.access && (typeof options.access.authenticate !== "function" || typeof options.access.authorize !== "function")) return yield* Effect.fail(new Error("invalid access policy"))
     const started = Effect.isEffect(operations) ? yield* operations : operations
@@ -231,6 +256,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       const id = `${operation.feature}/${operation.name}/${operation.http ? "http" : ""}/${operation.mcp ? "mcp" : ""}`
       if (operationIds.has(id)) throw new Error("duplicate operation registration")
       operationIds.add(id)
+      if (operation.http && operation.contract?.path && reserved(operation.contract.path)) throw new Error("reserved management path")
       Fault.declare(operation.faults ?? [], operation.declaredErrors ?? [])
     }
     if (stdio) {
@@ -265,15 +291,26 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
         return yield* Effect.catchCause(route.handler, () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.internal", message: "Internal error" }, { status: 500 })))
       })))
     })
+    const nativeServer = createServer()
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    const beginDrain = () => {
+      state.draining = true
+      drainTimer ??= setTimeout(() => { state.cancel(); nativeServer.closeAllConnections() }, state.drainTimeoutMs)
+      drainTimer.unref()
+    }
+    process.once("SIGTERM", beginDrain)
+    process.once("SIGINT", beginDrain)
+    yield* Effect.addFinalizer(() => Effect.sync(() => { process.off("SIGTERM", beginDrain); process.off("SIGINT", beginDrain); if (drainTimer) clearTimeout(drainTimer) }))
     const server = HttpRouter.serve(
       Layer.mergeAll(health, ready, admission(options.access, state), profile.http ? httpRoutes(entries, options.access) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
       { disableLogger: true }
-    ).pipe(Layer.provide(NodeHttpServer.layer(createServer, address)))
+    ).pipe(Layer.provide(NodeHttpServer.layer(() => nativeServer, { ...address, disablePreemptiveShutdown: true })))
     yield* Layer.build(server)
     yield* Effect.addFinalizer(() => Effect.gen(function* () {
       state.draining = true
       const deadline = Date.now() + state.drainTimeoutMs
       while (state.inflight > 0 && Date.now() < deadline) yield* Effect.sleep(10)
+      if (state.inflight > 0) nativeServer.closeAllConnections()
     }))
     return yield* Effect.never
   }))

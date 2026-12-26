@@ -21,11 +21,11 @@ function emit(observation: Observation): void {
 }
 /** One bounded observation around the final result of an inbound operation. */
 export function observe<A, E, R>(operation: string, transport: Transport, effect: Effect.Effect<A, E, R>, classify: (cause: Cause.Cause<E>) => Fault.PublicFault): Effect.Effect<A, E, R> {
-  return Effect.gen(function* () {
+  return Effect.uninterruptibleMask(restore => Effect.gen(function* () {
     const started = performance.now()
     const span = yield* Effect.makeSpan("groot.operation", { attributes: { "operation.id": operation, transport } })
-    const result = yield* Effect.exit(Effect.withParentSpan(effect, span))
-    const fault = Exit.isFailure(result) ? classify(result.cause) : undefined
+    const result = yield* Effect.exit(restore(Effect.interruptible(Effect.withParentSpan(effect, span))))
+    const fault = Exit.isFailure(result) ? Cause.hasInterruptsOnly(result.cause) ? { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const } : classify(result.cause) : undefined
     const outcome = fault?.outcome ?? "success", seconds = Math.max(0, (performance.now() - started) / 1000)
     const observation: Observation = { operation, transport, outcome, ...(fault ? { code: fault.code } : {}), durationSeconds: seconds }
     const attributes: Record<string, string> = { "operation.id": operation, transport, outcome }
@@ -36,7 +36,7 @@ export function observe<A, E, R>(operation: string, transport: Transport, effect
     const now = yield* Clock.currentTimeNanos
     span.end(now, fault?.outcome === "failed" ? Exit.fail(new Error(fault.code)) : Exit.succeed(undefined))
     return yield* Exit.isSuccess(result) ? Effect.succeed(result.value) : Effect.failCause(result.cause)
-  })
+  }))
 }
 
 export function classifyCause<E>(cause: Cause.Cause<E>, definitions: readonly Fault.Definition[], declared: readonly string[]): Fault.PublicFault {

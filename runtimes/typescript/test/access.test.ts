@@ -10,15 +10,17 @@ test("policy authenticates HTTP and filters MCP discovery without leaking errors
     import { Effect } from "effect"; import { HttpServerResponse } from "effect/http"; import { run } from ${JSON.stringify(host)}; import { Unauthenticated } from ${JSON.stringify(access)}; import { Custom } from ${JSON.stringify(transports)};
     const access = { authenticate: c => c.bearer === "outage" ? Effect.fail(new Error("private-auth-diagnostic")) : ["reader","editor"].includes(c.bearer) ? Effect.succeed({subject:c.bearer,workspace:"verified"}) : Effect.fail(new Unauthenticated()), authorize: (p,id) => Effect.succeed(id !== "operation:shipping/tax" || p.subject === "editor") };
     run([{feature:"shipping",name:"quote",http:true,mcp:true,execute:Effect.succeed},{feature:"shipping",name:"compare",http:true,mcp:true,dependencies:["operation:shipping/quote","operation:shipping/tax"],execute:Effect.succeed}], {access, custom:[Custom.authorized("events", [{method:"GET",path:"/custom",operation:"operation:shipping/tax",handler:Effect.succeed(HttpServerResponse.text("allowed"))}])]});
-  `], { env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] })
+  `], { env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", NO_COLOR: "1", GROOT_LIVE_FD: "3", GROOT_ENV: "development" }, stdio: ["ignore", "pipe", "pipe", "pipe"] })
   const exit = once(child, "exit"); t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit })
-  let output = ""; child.stdout!.on("data", chunk => { output += chunk }); child.stderr!.on("data", chunk => { output += chunk })
+  let output = "", events = ""; child.stdout!.on("data", chunk => { output += chunk }); child.stderr!.on("data", chunk => { output += chunk }); child.stdio[3]!.on("data", chunk => { events += chunk })
   let address: string | undefined
   for (let i = 0; i < 80; i++) { address = /Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]; if (address) break; await setTimeout(50) }
   assert.ok(address, output)
   const request = (route: string, token = "", payload: unknown = {value:"x"}, headers: Record<string,string> = {}) => fetch(address + route, { method: "POST", headers: { "content-type":"application/json", ...(token ? {authorization:`Bearer ${token}`} : {}), ...headers }, body: JSON.stringify(payload) })
   assert.equal((await fetch(address + "/healthz")).status, 200)
   assert.equal((await fetch(address + "/readyz")).status, 200)
+  assert.notEqual((await request("/healthz")).status, 200)
+  assert.notEqual((await request("/readyz")).status, 200)
   assert.equal((await request("/v1/shipping/quote")).status, 401)
   assert.equal((await request("/v1/shipping/quote", "outage")).status, 503)
   assert.equal((await request("/v1/shipping/quote", "reader")).status, 200)
@@ -37,5 +39,35 @@ test("policy authenticates HTTP and filters MCP discovery without leaking errors
   const denied = await (await request("/mcp", "reader", {jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"shipping_compare",arguments:{value:"x"}}}, headers)).json() as {result?:{isError?:boolean};error?:unknown}
   assert.equal(denied.result?.isError, true, JSON.stringify(denied))
 
-  assert.doesNotMatch(output, /private-auth-diagnostic/)
+  child.kill("SIGTERM"); assert.deepEqual(await exit, [0, null])
+  const deniedEvents = events.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(event => event.code === "groot.forbidden")
+  assert.equal(deniedEvents.length, 2, events); assert.deepEqual(deniedEvents.map(event => event.transport).sort(), ["http", "mcp"])
+  assert.doesNotMatch(output + events, /private-auth-diagnostic/)
+})
+
+
+test("authentication occupies admission slot and is covered by deadline", { timeout: 15000 }, async t => {
+  const host = new URL("../src/host.ts", import.meta.url).href
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { Effect } from "effect"; import { run } from ${JSON.stringify(host)}; const access = { authenticate: c => c.bearer === "slow" ? Effect.andThen(Effect.sync(() => console.log("auth-started")), Effect.never) : Effect.succeed({subject:"ok",workspace:""}), authorize: () => Effect.succeed(true) }; run([{feature:"shipping",name:"quote",http:true,mcp:false,execute:Effect.succeed}], {access,limits:{concurrent:1,requestTimeoutMs:500}})`], {env:{...process.env,GROOT_ADDR:"127.0.0.1:0",NO_COLOR:"1"},stdio:["ignore","pipe","pipe"]})
+  const exit = once(child,"exit"); t.after(async()=>{if(child.exitCode===null && child.signalCode===null) child.kill("SIGKILL"); await exit})
+  let logs=""; child.stdout.on("data",chunk=>logs+=chunk); child.stderr.on("data",chunk=>logs+=chunk)
+  let address: string | undefined; for(let i=0;i<80;i++){address=/Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs)?.[1]; if(address)break; await setTimeout(50)} assert.ok(address,logs)
+  const request = (token:string) => fetch(address + "/v1/shipping/quote",{method:"POST",headers:{"content-type":"application/json",authorization:`Bearer ${token}`},body:JSON.stringify({value:"x"})})
+  const slow=request("slow"); for(let i=0;i<80&&!logs.includes("auth-started");i++) await setTimeout(10); assert.match(logs,/auth-started/)
+  assert.equal((await request("ok")).status,429); assert.equal((await slow).status,504); assert.equal((await request("ok")).status,200)
+  child.kill("SIGTERM"); assert.deepEqual(await exit,[0,null],logs)
+})
+
+test("wildcard listener and reserved management routes fail before acquisition", { timeout: 15000 }, async () => {
+  const host = new URL("../src/host.ts", import.meta.url).href, transports = new URL("../src/transports.ts", import.meta.url).href
+  const { spawnSync } = await import("node:child_process")
+  const scripts = [
+    { addr:":0", code:`run([])` },
+    { addr:"127.0.0.1:0", code:`run([], {custom:[Custom.authorized("custom",[{method:"POST",path:"/healthz",operation:"operation:shipping/quote",handler:Effect.succeed(HttpServerResponse.text("bad"))}])]})` },
+    { addr:"127.0.0.1:0", code:`run([{feature:"shipping",name:"quote",http:true,mcp:false,contract:{input:Schema.String,output:Schema.String,path:"/readyz"},execute:Effect.succeed}])` },
+  ]
+  for (const item of scripts) {
+    const result=spawnSync(process.execPath,["--input-type=module","--eval",`import { Effect, Schema } from "effect"; import { HttpServerResponse } from "effect/http"; import { run } from ${JSON.stringify(host)}; import { Custom } from ${JSON.stringify(transports)}; ${item.code}`],{env:{...process.env,GROOT_ADDR:item.addr},encoding:"utf8",timeout:5000})
+    assert.notEqual(result.status,0); assert.match(result.stderr+result.stdout,/non-loopback listener|reserved management path/)
+  }
 })
