@@ -12,6 +12,8 @@ type Module struct {
 	Name     string
 	Services []Provider
 	Families []ProviderFamily
+	Imports  []string
+	Exports  []PortRef
 }
 
 // Provider describes one constructor, even when it exposes several ports.

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/techsavvyash/groot/backends/go/source"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
@@ -41,9 +42,9 @@ func ReadConfig(dir string) ([]config.Definition, error) {
 	if err != nil || len(patterns) == 0 {
 		return []config.Definition{}, err
 	}
-	pkgs, err := packages.Load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, patterns...)
+	pkgs, err := source.Load(root, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("load Go configuration packages")
+		return nil, err
 	}
 	slices.SortFunc(pkgs, func(left, right *packages.Package) int { return strings.Compare(left.PkgPath, right.PkgPath) })
 	var results []config.Definition
@@ -51,7 +52,10 @@ func ReadConfig(dir string) ([]config.Definition, error) {
 	var families []Family
 	for _, pkg := range pkgs {
 		if len(pkg.Errors) != 0 {
-			return nil, fmt.Errorf("%s: Go configuration package does not type-check", pkg.Errors[0].Pos)
+			return nil, fmt.Errorf("%s: Go configuration package does not type-check; check go.mod and run go mod tidy", pkg.Errors[0].Pos)
+		}
+		if err := source.Ready(pkg); err != nil {
+			return nil, err
 		}
 		obj := pkg.Types.Scope().Lookup("Config")
 		if obj == nil || filepath.Base(pkg.Fset.PositionFor(obj.Pos(), false).Filename) != "config.go" {
@@ -185,11 +189,14 @@ func resolveFamilyConfig(root string, definitions []config.Definition, groups ma
 }
 
 func loadCandidateConfig(root string, ref configGroupRef) ([]config.Definition, error) {
-	pkgs, err := packages.Load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, ref.pkg)
+	pkgs, err := source.Load(root, ref.pkg)
 	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) != 0 {
-		return nil, fmt.Errorf("candidate configuration package could not be loaded")
+		return nil, fmt.Errorf("candidate configuration package could not be loaded; check go.mod and run go mod tidy")
 	}
 	pkg := pkgs[0]
+	if err := source.Ready(pkg); err != nil {
+		return nil, err
+	}
 	obj := pkg.Types.Scope().Lookup(ref.name)
 	if obj == nil {
 		return nil, fmt.Errorf("candidate configuration group could not be found")

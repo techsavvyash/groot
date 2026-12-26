@@ -81,3 +81,32 @@ var Timeout = config.Duration("timeout", config.Default(10*time.Second), config.
 		})
 	}
 }
+
+func TestReadRejectsMissingModuleDependencies(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "-mod=readonly")
+	write := func(name, content string) {
+		t.Helper()
+		target := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("go.mod", fmt.Sprintf("module example.com/broken\n\ngo 1.25.0\n\nreplace %s => %q\n", runtimePath, filepath.Join(root, "runtimes/go")))
+	write("internal/broken/module.go", "package broken\nimport groot "+fmt.Sprintf("%q", runtimePath)+"\nvar Module = groot.Module{Name:\"broken\"}")
+	write("internal/broken/config.go", "package broken\nimport c "+fmt.Sprintf("%q", configPackage)+"\nvar Config = c.Group(\"broken\")")
+	if modules, err := Read(dir); err == nil || !strings.Contains(err.Error(), "go mod tidy") {
+		t.Errorf("Read returned %v and %v, wanted incomplete package error", modules, err)
+	}
+	if definitions, err := ReadConfig(dir); err == nil || !strings.Contains(err.Error(), "go mod tidy") {
+		t.Errorf("ReadConfig returned %v and %v, wanted incomplete package error", definitions, err)
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/backends/go/source"
+
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -86,8 +88,7 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	if len(services) == 0 {
 		return nil, nil
 	}
-	cfg := &packages.Config{Dir: root, Mode: packages.LoadSyntax}
-	pkgs, err := packages.Load(cfg, slices.Sorted(maps.Keys(services))...)
+	pkgs, err := source.Load(root, slices.Sorted(maps.Keys(services))...)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +97,10 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	seen := map[registration]string{}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			return nil, fmt.Errorf("checking registrations in %s: %s", p.PkgPath, p.Errors[0])
+			return nil, fmt.Errorf("checking registrations in %s: %s; check go.mod and run go mod tidy", p.PkgPath, p.Errors[0])
+		}
+		if err := source.Ready(p); err != nil {
+			return nil, err
 		}
 		visitRegistrations(p, func(pos token.Position, host types.Object, rule, kind, value string) {
 			if value == "" {

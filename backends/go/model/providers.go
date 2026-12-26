@@ -149,6 +149,10 @@ func (r *reader) constructorRequirements(consumer string, provider declarations.
 		if pkgPath == goRuntime+"/config" && name == "Snapshot" || pkgPath == goRuntime && name == "Config" {
 			continue
 		}
+		if !types.IsInterface(named) {
+			r.incomplete["requirements"] = true
+			continue
+		}
 		id := r.port(pkgPath, name)
 		if id == "" {
 			r.incomplete["requirements"] = true
@@ -161,11 +165,12 @@ func (r *reader) constructorRequirements(consumer string, provider declarations.
 
 func (r *reader) requirement(consumer, port string, ordinal int, source row) {
 	_, suffix, _ := strings.Cut(consumer, ":")
-	id := "requirement:" + suffix + "/" + strings.TrimPrefix(port, "port:")
+	name := port[strings.LastIndex(port, "/")+1:]
+	id := "requirement:" + suffix + "/" + name
 	// A route, tool and provider may share the same semantic suffix.
 	if strings.HasPrefix(consumer, "route:") || strings.HasPrefix(consumer, "tool:") {
 		host, _, _ := strings.Cut(consumer, ":")
-		id = "requirement:" + suffix + "/" + host + "/" + strings.TrimPrefix(port, "port:")
+		id = "requirement:" + suffix + "/" + host + "/" + name
 	}
 	if ordinal > 1 {
 		id += "/" + strconv.Itoa(ordinal)

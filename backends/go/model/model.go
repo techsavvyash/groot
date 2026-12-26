@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
+	"github.com/techsavvyash/groot/backends/go/source"
 	frameworkConfig "github.com/techsavvyash/groot/runtimes/go/config"
 	"golang.org/x/tools/go/packages"
 )
@@ -54,7 +55,7 @@ func Inspect(root string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pkgs, err := packages.Load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, "./...")
+	pkgs, err := source.Load(root, "./...")
 	if err != nil {
 		return nil, fmt.Errorf("load Go project sources: %w", err)
 	}
@@ -76,7 +77,10 @@ func Inspect(root string) (map[string]any, error) {
 	}
 	for _, pkg := range pkgs {
 		if len(pkg.Errors) > 0 {
-			return nil, fmt.Errorf("%s: Go application source does not type-check", pkg.Errors[0].Pos)
+			return nil, fmt.Errorf("%s: Go application source does not type-check; check go.mod and run go mod tidy", pkg.Errors[0].Pos)
+		}
+		if err := source.Ready(pkg); err != nil {
+			return nil, err
 		}
 		r.packages[pkg.PkgPath] = pkg
 		for _, init := range pkg.TypesInfo.InitOrder {
@@ -91,6 +95,7 @@ func Inspect(root string) (map[string]any, error) {
 	for _, pkg := range pkgs {
 		r.discoverPorts(pkg)
 	}
+	r.moduleExports(modules)
 	for _, module := range modules {
 		r.declareProviders(module)
 	}
@@ -151,8 +156,15 @@ func (r *reader) source(pkg *packages.Package, pos token.Pos) row {
 }
 
 func (r *reader) location(position token.Position) row {
-	file, err := filepath.Rel(r.root, position.Filename)
-	if err != nil || !filepath.IsLocal(file) || position.Line < 1 {
+	file := position.Filename
+	if filepath.IsAbs(file) {
+		relative, err := filepath.Rel(r.root, file)
+		if err != nil {
+			return nil
+		}
+		file = relative
+	}
+	if !filepath.IsLocal(file) || position.Line < 1 {
 		return nil
 	}
 	location := row{"file": filepath.ToSlash(file), "line": position.Line}
@@ -206,14 +218,23 @@ func (r *reader) module(name string, source row, declared bool) row {
 }
 
 func (r *reader) readModule(module declarations.Module) {
-	pkg := r.packages[module.Path]
-	var source row
-	if pkg != nil {
-		if object := pkg.Types.Scope().Lookup("Module"); object != nil {
-			source = r.source(pkg, object.Pos())
+	entity := r.module(module.Name, r.location(module.Source), true)
+	imports := make([]string, 0, len(module.Imports))
+	for _, target := range module.Imports {
+		imports = append(imports, "module:"+target)
+	}
+	entity["imports"] = imports
+}
+
+// Mark exports after all explicit module records exist.
+func (r *reader) moduleExports(modules []declarations.Module) {
+	for _, module := range modules {
+		exports := r.providerPorts(module.Exports)
+		r.modules["module:"+module.Name]["exports"] = exports
+		for _, id := range exports {
+			r.ports[id]["visibility"] = "exported"
 		}
 	}
-	r.module(module.Name, source, true)
 }
 
 func portID(pkg, name string) (id, module, direction string) {

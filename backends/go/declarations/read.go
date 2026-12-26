@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/backends/go/source"
+
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -24,6 +26,9 @@ type Module struct {
 	Name, Path string
 	Providers  []Provider
 	Families   []Family
+	Imports    []string
+	Exports    []Port
+	Source     token.Position
 }
 
 type Provider struct {
@@ -76,7 +81,7 @@ func Read(dir string) ([]Module, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
-	pkgs, err := packages.Load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, patterns...)
+	pkgs, err := source.Load(root, patterns...)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +90,10 @@ func Read(dir string) ([]Module, error) {
 	seen := map[string]string{}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			return nil, fmt.Errorf("%s", p.Errors[0])
+			return nil, fmt.Errorf("%s; check go.mod and run go mod tidy", p.Errors[0])
+		}
+		if err := source.Ready(p); err != nil {
+			return nil, err
 		}
 		obj := p.Types.Scope().Lookup("Module")
 		if obj == nil || filepath.Base(p.Fset.PositionFor(obj.Pos(), false).Filename) != "module.go" {
@@ -108,6 +116,9 @@ func Read(dir string) ([]Module, error) {
 		modules = append(modules, m)
 	}
 	if _, err := Graph(modules); err != nil {
+		return nil, err
+	}
+	if err := validateImports(modules); err != nil {
 		return nil, err
 	}
 	return modules, nil
@@ -165,7 +176,8 @@ func (r reader) module(obj types.Object) (Module, error) {
 	if !ok {
 		return m, fmt.Errorf("internal/%s/module.go: expected a static groot.Module literal", path.Base(m.Path))
 	}
-	var services, families ast.Expr
+	m.Source = r.pos(lit)
+	var services, families, imports, exports ast.Expr
 	for _, elem := range lit.Elts {
 		kv, ok := elem.(*ast.KeyValueExpr)
 		if !ok {
@@ -181,6 +193,10 @@ func (r reader) module(obj types.Object) (Module, error) {
 			services = kv.Value
 		case "Families":
 			families = kv.Value
+		case "Imports":
+			imports = kv.Value
+		case "Exports":
+			exports = kv.Value
 		}
 	}
 	if m.Name != path.Base(m.Path) {
@@ -204,6 +220,19 @@ func (r reader) module(obj types.Object) (Module, error) {
 		m.Families, err = r.families(families)
 		if err != nil {
 			return m, err
+		}
+	}
+	if err := r.boundaries(&m, imports, exports); err != nil {
+		return m, err
+	}
+	if err := validatePortOwner(m, m.Providers); err != nil {
+		return m, err
+	}
+	for _, family := range m.Families {
+		for _, candidate := range family.Candidates {
+			if err := validatePortOwner(m, []Provider{candidate.Provider}); err != nil {
+				return m, err
+			}
 		}
 	}
 	return m, nil
@@ -291,25 +320,33 @@ func (r reader) ports(expressions []ast.Expr) ([]Port, []*types.Named, error) {
 	var ports []Port
 	var contracts []*types.Named
 	for _, port := range expressions {
-		c, err := r.call(port, "Port")
+		t, err := r.portType(port)
 		if err != nil {
 			return nil, nil, err
 		}
-		index, ok := c.Fun.(*ast.IndexExpr)
-		if !ok {
-			return nil, nil, r.fail(c, "expected groot.Port[T]()")
-		}
-		t, ok := r.TypesInfo.TypeOf(index.Index).(*types.Named)
-		if !ok || !types.IsInterface(t) || t.Obj().Pkg() == nil || !t.Obj().Exported() || t.TypeArgs().Len() != 0 {
-			return nil, nil, r.fail(c, "expected an exported named interface port")
-		}
-		if err := r.unique(c, "port", t.String()); err != nil {
+		if err := r.unique(port, "port", t.String()); err != nil {
 			return nil, nil, err
 		}
 		ports = append(ports, Port{t.Obj().Name(), t.Obj().Pkg().Path()})
 		contracts = append(contracts, t)
 	}
 	return ports, contracts, nil
+}
+
+func (r reader) portType(expr ast.Expr) (*types.Named, error) {
+	call, err := r.call(expr, "Port")
+	if err != nil {
+		return nil, err
+	}
+	index, ok := call.Fun.(*ast.IndexExpr)
+	if !ok {
+		return nil, r.fail(call, "expected groot.Port[T]()")
+	}
+	t, ok := types.Unalias(r.TypesInfo.TypeOf(index.Index)).(*types.Named)
+	if !ok || !types.IsInterface(t) || t.Obj().Pkg() == nil || !t.Obj().Exported() || t.TypeArgs().Len() != 0 {
+		return nil, r.fail(call, "expected an exported named interface port")
+	}
+	return t, nil
 }
 
 func validResults(res *types.Tuple) bool {

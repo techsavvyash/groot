@@ -1,0 +1,166 @@
+package model_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/techsavvyash/groot/backends/go/declarations"
+	"github.com/techsavvyash/groot/backends/go/model"
+	"github.com/techsavvyash/groot/internal/fullmodel"
+)
+
+func TestInspectTypedGoApplication(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	application := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	write := func(path, data string) {
+		t.Helper()
+		path = filepath.Join(application, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const groot = "github.com/techsavvyash/groot/runtimes/go"
+	write("go.mod", fmt.Sprintf("module example.org/shop\n\ngo 1.25.0\n\nrequire %s v0.0.0\n\nreplace %s => %q\n", groot, groot, filepath.Join(root, "runtimes/go")))
+	write("groot.yaml", "version: 1\nname: shop\nlanguage: go\ntransports: {http: {enabled: true}, mcp: {enabled: false}}\n")
+	const payments = "example.org/shop/internal/payments/"
+	write("internal/payments/ports/inbound/charge.go", `package inbound
+import "context"
+type Charge interface { Execute(context.Context,int64)(int64,error) }
+`)
+	write("internal/payments/ports/outbound/journal.go", `package outbound
+type Journal interface { Record(int64) }
+type ReadJournal interface { Count() int64 }
+`)
+	write("internal/payments/config.go", `package payments
+import c "`+groot+`/config"
+var Choice=c.Provider[any]("storage.provider",c.Values("memory","postgres"),c.Default("memory"))
+var Prefix=c.String("route_prefix",c.Default("/v1"))
+var Password=c.Secret("dsn",c.RequiredWhen(Choice,"postgres"))
+var Config=c.Group("payments", Choice, Prefix,Password)
+`)
+	write("internal/payments/module.go", `package payments
+import (
+ "context"
+ groot "`+groot+`"
+ "`+payments+`ports/inbound"
+ "`+payments+`ports/outbound"
+)
+var Module=groot.Module{Name:"payments",Exports:[]groot.PortRef{groot.Port[inbound.Charge]()},
+ Services:groot.Services(groot.Provide(NewCharger).As(groot.Port[inbound.Charge]())),
+ Families:[]groot.ProviderFamily{groot.Family("journal").As(groot.Port[outbound.Journal](),groot.Port[outbound.ReadJournal]()).Providers(
+ groot.Provide(NewMemory).Named("memory"),groot.Provide(NewPostgres).Named("postgres"),
+ ).Select(Choice)},
+}
+type Charger struct{ journal outbound.Journal }
+func NewCharger(journal outbound.Journal)*Charger{ panic("do not construct during analysis") }
+func (*Charger)Execute(_ context.Context,n int64)(int64,error){return n,nil}
+type Memory struct{}
+func NewMemory()*Memory{panic("do not construct during analysis")}
+func (*Memory) Record(int64){}
+func (*Memory) Count()int64{return 1}
+type Postgres struct{}
+func NewPostgres()(*Postgres,func(),error){panic("do not construct during analysis")}
+func (*Postgres)Record(int64){}
+func (*Postgres)Count()int64{return 2}
+func init(){panic("do not run package initializers")}
+`)
+	write("internal/payments/adapters/inbound/httpapi/charge.go", `package httpapi
+import (
+ "context"
+ "net/http"
+ "github.com/danielgtaylor/huma/v2"
+ root "example.org/shop/internal/payments"
+ "`+payments+`ports/inbound"
+ "`+groot+`/config"
+)
+type ChargeInput struct{Body struct{Amount string `+"`json:\"amount\"`"+`}}
+type ChargeOutput struct{Body struct{Amount int64 `+"`json:\"amount\"`"+`}}
+func RegisterCharge(api huma.API, charge inbound.Charge, settings config.Snapshot){
+ huma.Register(api,huma.Operation{OperationID:"payments_charge",Method:http.MethodPost,Path:root.Prefix.Get(settings)+"/payments"},
+ func(ctx context.Context,in *ChargeInput)(*ChargeOutput,error){
+  _,err:=charge.Execute(ctx,0)
+  return nil,err
+ })
+}
+`)
+	write("internal/payments/adapters/inbound/mcp/charge.go", `package tools
+import (
+ "context"
+ "github.com/modelcontextprotocol/go-sdk/mcp"
+ "`+payments+`ports/inbound"
+)
+type Request struct{ Amount int64 `+"`json:\"amount\"`"+` }
+type Response struct{ Result int64 `+"`json:\"result\"`"+` }
+func RegisterCharge(server *mcp.Server,charge inbound.Charge){
+ mcp.AddTool(server,&mcp.Tool{Name:"payments_charge"},func(ctx context.Context,_ *mcp.CallToolRequest,value Request)(*mcp.CallToolResult, Response,error){
+  result,err:=charge.Execute(ctx,value.Amount)
+  return nil,Response{result},err
+ })
+}
+`)
+	cmd := exec.CommandContext(t.Context(), "go", "mod", "tidy")
+	cmd.Dir = application
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go mod tidy failed: %v\n%s", err, output)
+	}
+	native, err := model.Inspect(application)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, err := declarations.ReadConfig(application)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := fullmodel.Build(application, "shop", "go", native, definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(section, id string) map[string]any {
+		t.Helper()
+		for _, value := range document[section].([]any) {
+			item := value.(map[string]any)
+			if item["id"] == id {
+				return item
+			}
+		}
+		t.Fatalf("%s is missing %s", section, id)
+		return nil
+	}
+	route := find("routes", "route:payments/charge")
+	raw, _ := json.Marshal(route["path"])
+	want := `{"kind":"concat","parts":[{"key":"payments.route_prefix","kind":"config"},{"kind":"literal","value":"/payments"}]}`
+	if string(raw) != want || route["method"] != "POST" {
+		t.Errorf("symbolic route = %s", raw)
+	}
+	tool := find("tools", "tool:payments/charge")
+	if tool["operationId"] != route["operationId"] {
+		t.Fatal("transports do not share the operation")
+	}
+	if got := find("hosts", "host:mcp")["enabled"]; got != false {
+		t.Errorf("MCP enabled = %v", got)
+	}
+	find("families", "family:payments/journal")
+	find("requirements", "requirement:payments/Charger/Journal")
+	encoded, _ := json.Marshal(document["bindings"])
+	if !strings.Contains(string(encoded), `{"requirementId":"requirement:payments/Charger/Journal","targetId":"family:payments/journal"}`) {
+		t.Errorf("missing family binding: %s", encoded)
+	}
+	if item := find("ports", "port:payments/inbound/Charge"); item["visibility"] != "exported" {
+		t.Errorf("exported port lost visibility: %v", item)
+	}
+	if len(document["diagnostics"].([]any)) != 0 {
+		t.Fatalf("unexpected diagnostics: %v", document["diagnostics"])
+	}
+}

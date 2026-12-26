@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+
+	"github.com/techsavvyash/groot/backends/go/declarations"
 )
 
 type Diagnostic struct {
@@ -29,7 +32,7 @@ func (d Diagnostic) String() string {
 }
 
 type pkg struct {
-	Dir, ImportPath            string
+	Dir, ImportPath, Name      string
 	Imports, GoFiles, CgoFiles []string
 	Module                     *struct {
 		Path string
@@ -152,13 +155,13 @@ func Scan(dir string) ([]Diagnostic, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("go", "list", "-deps", "-json=Dir,ImportPath,Imports,GoFiles,CgoFiles,Module", "./...")
+	cmd := exec.Command("go", "list", "-deps", "-json=Dir,ImportPath,Name,Imports,GoFiles,CgoFiles,Module", "./...")
 	cmd.Dir = root
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	data, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("load package graph: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("load package graph: %w: %s; check go.mod and run go mod tidy", err, strings.TrimSpace(stderr.String()))
 	}
 	graph := map[string]pkg{}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -169,7 +172,21 @@ func Scan(dir string) ([]Diagnostic, error) {
 		}
 		graph[p.ImportPath] = p
 	}
+	if len(graph) == 0 {
+		return nil, fmt.Errorf("no Go packages loaded; check go.mod and run go mod tidy")
+	}
 	result := []Diagnostic{}
+	readModules := sync.OnceValues(func() (map[string]declarations.Module, error) {
+		modules, err := declarations.Read(root)
+		if err != nil {
+			return nil, err
+		}
+		rules := make(map[string]declarations.Module, len(modules))
+		for _, module := range modules {
+			rules[module.Path] = module
+		}
+		return rules, nil
+	})
 	for _, path := range slices.Sorted(maps.Keys(graph)) {
 		p := graph[path]
 		l := p.layer()
@@ -194,6 +211,22 @@ func Scan(dir string) ([]Diagnostic, error) {
 				}
 				if l.allows(path, graph[path]) {
 					continue
+				}
+				target := graph[path]
+				if destination := target.layer(); l.name == "app" && l.feature != destination.feature && strings.HasPrefix(destination.name, "ports/") {
+					modules, err := readModules()
+					if err != nil {
+						return nil, err
+					}
+					exports := permittedExports(modules, p.Module.Path, l, destination, path)
+					if len(exports) > 0 {
+						diagnostics, err := checkExportReferences(filename, filepath.ToSlash(rel), target, exports)
+						if err != nil {
+							return nil, err
+						}
+						result = append(result, diagnostics...)
+						continue
+					}
 				}
 				pos := fset.PositionFor(imp.Pos(), false)
 				result = append(result, Diagnostic{"GRT101", filepath.ToSlash(rel), pos.Line, pos.Column, l.chain(path, graph), fixes[l.name]})

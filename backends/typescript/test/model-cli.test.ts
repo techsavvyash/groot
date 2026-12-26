@@ -24,3 +24,20 @@ export const Module = Groot.module({name:"payments", services:Groot.services(Gro
     assert.ok(v2.incomplete.includes("requirements"))
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test("uses the project TypeScript checker for Effect context requirements", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-model-types-"))
+  try {
+    fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(root, "node_modules"), "dir")
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }))
+    fs.writeFileSync(path.join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2023", module: "NodeNext", strict: true, skipLibCheck: true }, include: ["src"] }))
+    const dir = path.join(root, "src/modules/payments"); fs.mkdirSync(path.join(dir, "ports/outbound"), { recursive: true }); fs.mkdirSync(path.join(dir, "ports/inbound"), { recursive: true })
+    fs.writeFileSync(path.join(dir, "ports/outbound/store.ts"), `import * as Context from "effect/Context"; export class Store extends Context.Service<Store, { value: string }>()("Store") {}`)
+    fs.writeFileSync(path.join(dir, "ports/inbound/creator.ts"), `import * as Context from "effect/Context"; export class Creator extends Context.Service<Creator, { create(): string }>()("Creator") {}`)
+    fs.writeFileSync(path.join(dir, "service.ts"), `import * as Effect from "effect/Effect"; import { Store } from "./ports/outbound/store.js"; export const PaymentService = Effect.gen(function*(){ const store = yield* Store; return { create: () => store.value } }); export const StoreService = Effect.succeed({value: "x"})`)
+    fs.writeFileSync(path.join(dir, "module.ts"), `import { Groot } from "@groot/typescript-runtime"; import { Store } from "./ports/outbound/store.js"; import { Creator } from "./ports/inbound/creator.js"; import { PaymentService, StoreService } from "./service.js"; export const Module = Groot.module({name:"payments",services:Groot.services(Groot.provide(StoreService).as(Store),Groot.provide(PaymentService).as(Creator))})`)
+    const result = model(root)
+    assert.ok(result.requirements.some(r => r.consumerId === "provider:payments/PaymentService" && r.portId === "port:payments/outbound/Store"))
+    assert.ok(result.bindings.some(b => b.targetId === "provider:payments/StoreService"))
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})

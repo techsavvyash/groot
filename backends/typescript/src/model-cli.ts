@@ -463,6 +463,110 @@ export function model(root: string) {
   operations.sort((a, b) =>
     String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0,
   )
+  const diagnostics: Record<string, unknown>[] = []
+  const configFile = path.join(root, "tsconfig.json")
+  if (fs.existsSync(configFile)) {
+    const read = ts.readConfigFile(configFile, ts.sys.readFile)
+    if (read.error) throw new Error("invalid TypeScript project configuration")
+    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, root)
+    if (parsed.errors.length)
+      throw new Error("invalid TypeScript project configuration")
+    const program = ts.createProgram(parsed.fileNames, {
+      ...parsed.options,
+      noEmit: true,
+    })
+    const checker = program.getTypeChecker()
+    for (const provider of providers) {
+      const constructor = String(provider.constructor),
+        source = provider.source as { file: string; line: number }
+      const sourceFile = program.getSourceFile(path.join(root, source.file))
+      if (!sourceFile) continue
+      let identifier: ts.Identifier | undefined
+      const find = (node: ts.Node): void => {
+        if (!identifier && ts.isIdentifier(node) && node.text === constructor)
+          identifier = node
+        if (!identifier) ts.forEachChild(node, find)
+      }
+      find(sourceFile)
+      if (!identifier) continue
+      const effect = checker.getTypeAtLocation(identifier) as ts.TypeReference
+      const args = effect.typeArguments
+      if (
+        effect.symbol?.name !== "Effect" ||
+        !args ||
+        args.length < 3 ||
+        !effect.symbol.declarations?.some((d) =>
+          d.getSourceFile().fileName.includes("/effect/"),
+        )
+      )
+        continue
+      const requirementsType = args[2]!
+      const dependencies = requirementsType.isUnion()
+        ? requirementsType.types
+        : [requirementsType]
+      for (const dependency of dependencies) {
+        if (dependency.flags & ts.TypeFlags.Never) continue
+        const symbol = dependency.aliasSymbol ?? dependency.symbol
+        const name = symbol?.getName()
+        if (!name || name === "Scope") continue
+        const matches = ports.filter(
+          (p) => String(p.id).split("/").at(-1) === name,
+        )
+        if (matches.length !== 1) {
+          diagnostics.push({
+            rule: "groot.requirement.unresolved",
+            severity: "error",
+            message: `Cannot resolve required port ${name}`,
+            entityId: provider.id,
+            source,
+          })
+          continue
+        }
+        const portId = String(matches[0]!.id)
+        const requirementId = `requirement:${String(provider.id).slice(9)}/provider/${portId.slice(5)}`
+        requirements.push({
+          id: requirementId,
+          consumerId: provider.id,
+          portId,
+          source,
+          evidence: "native",
+        })
+        const targets = [
+          ...providers
+            .filter(
+              (p) =>
+                p.kind !== "candidate" &&
+                Array.isArray(p.portIds) &&
+                p.portIds.includes(portId),
+            )
+            .map((p) => String(p.id)),
+          ...families
+            .filter(
+              (f) => Array.isArray(f.portIds) && f.portIds.includes(portId),
+            )
+            .map((f) => String(f.id)),
+        ]
+        if (targets.length === 1)
+          bindings.push({ requirementId, targetId: targets[0], source })
+        else
+          diagnostics.push({
+            rule: "groot.binding.unresolved",
+            severity: "error",
+            message: `Required port ${name} has ${targets.length} bindings`,
+            entityId: provider.id,
+            source,
+          })
+      }
+    }
+  }
+  const sortById = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+    String(a.id ?? a.requirementId) < String(b.id ?? b.requirementId)
+      ? -1
+      : String(a.id ?? a.requirementId) > String(b.id ?? b.requirementId)
+        ? 1
+        : 0
+  requirements.sort(sortById)
+  bindings.sort(sortById)
   // Uninspected sections are never presented as complete, even when empty.
   const incomplete = [
     "modules",
@@ -503,7 +607,7 @@ export function model(root: string) {
     storage: [],
     links: [],
     telemetry: [],
-    diagnostics: [],
+    diagnostics,
   }
 }
 if (
