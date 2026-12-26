@@ -22,6 +22,8 @@ type Queue interface {
 }
 
 // Publisher returns nil only after a durable downstream acknowledgement.
+// It should honor cancellation and return promptly. Relay records a deadline
+// before waiting for publisher cleanup, but cannot stop arbitrary external I/O.
 type Publisher interface {
 	Publish(context.Context, Event) error
 }
@@ -65,6 +67,8 @@ func (p RetryPolicy) delay(attempt int) time.Duration {
 
 // Relay acquires a bounded batch, releases the claim transaction and publishes
 // outside that transaction. Acknowledgement remains fenced by each lease.
+// Loss of the worker before a durable transition still permits reclaim, so
+// downstream delivery must tolerate at-least-once execution.
 type Relay struct {
 	Queue         Queue
 	Publisher     Publisher
@@ -93,33 +97,23 @@ func (r Relay) RunOnce(ctx context.Context) (RelayReport, error) {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		// The database owns the fencing time. A conservative local deadline
-		// avoids comparing timestamps from two hosts with different clocks.
-		deadline := claimStarted.Add(r.LeaseDuration)
-		if !deadline.After(time.Now()) {
+		// Leave part of the local lease budget to persist the outcome.
+		// The database owns the fence; local monotonic time is conservative.
+		leaseDeadline := claimStarted.Add(r.LeaseDuration)
+		publishDeadline := leaseDeadline.Add(-min(r.LeaseDuration/4, time.Second))
+		if !publishDeadline.After(time.Now()) {
 			report.LeaseLost++
 			continue
 		}
-		attempt, cancel := context.WithDeadline(ctx, deadline)
-		published := r.Publisher.Publish(attempt, lease.Event)
-		cancel()
-		if err := ctx.Err(); err != nil {
-			return report, err
-		}
-		if published == nil {
-			err = r.Queue.Acknowledge(ctx, lease)
-			if err == nil {
+		failure, err := r.deliver(ctx, lease, publishDeadline, leaseDeadline)
+		if err == nil {
+			switch {
+			case failure.Code == "":
 				report.Published++
-			}
-		} else {
-			failure := r.classify(lease, published)
-			err = r.Queue.Fail(ctx, lease, failure)
-			if err == nil {
-				if failure.Quarantine {
-					report.Quarantined++
-				} else {
-					report.Retrying++
-				}
+			case failure.Quarantine:
+				report.Quarantined++
+			default:
+				report.Retrying++
 			}
 		}
 		if errors.Is(err, ErrLeaseLost) {
@@ -133,11 +127,47 @@ func (r Relay) RunOnce(ctx context.Context) (RelayReport, error) {
 	return report, nil
 }
 
+func (r Relay) deliver(ctx context.Context, lease Lease, publishDeadline, leaseDeadline time.Time) (Failure, error) {
+	attempt, cancel := context.WithDeadline(ctx, publishDeadline)
+	defer cancel()
+	transition, finish := context.WithDeadline(ctx, leaseDeadline)
+	defer finish()
+
+	uncertain := Failure{Code: "delivery.uncertain", Quarantine: true}
+	timedOut := make(chan error, 1)
+	stop := context.AfterFunc(attempt, func() {
+		if err := ctx.Err(); err != nil {
+			timedOut <- err
+			return
+		}
+		timedOut <- r.Queue.Fail(transition, lease, uncertain)
+	})
+	defer stop()
+
+	published := r.Publisher.Publish(attempt, lease.Event)
+	if !stop() {
+		// The deadline handler owns the durable transition. It can record
+		// uncertainty even when the publisher has lengthy cancellation cleanup.
+		return uncertain, <-timedOut
+	}
+	if err := ctx.Err(); err != nil {
+		return Failure{}, err
+	}
+	if errors.Is(attempt.Err(), context.DeadlineExceeded) {
+		return uncertain, r.Queue.Fail(transition, lease, uncertain)
+	}
+	if published == nil {
+		return Failure{}, r.Queue.Acknowledge(transition, lease)
+	}
+	failure := r.classify(lease, published)
+	return failure, r.Queue.Fail(transition, lease, failure)
+}
+
 func (r Relay) classify(lease Lease, err error) Failure {
 	switch {
 	case errors.Is(err, ErrInvalidEvent):
 		return Failure{Code: "delivery.invalid", Quarantine: true}
-	case errors.Is(err, ErrUncertainEffect):
+	case errors.Is(err, ErrUncertainEffect), errors.Is(err, context.DeadlineExceeded):
 		return Failure{Code: "delivery.uncertain", Quarantine: true}
 	case lease.Attempts >= r.Retry.MaxAttempts:
 		return Failure{Code: "delivery.exhausted", Quarantine: true}

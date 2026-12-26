@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { PgClient } from "@effect/sql-pg"
@@ -76,6 +77,26 @@ test("PostgreSQL delivery fences leases, audits reconciliation and consumes exac
         SELECT (SELECT count(*)::int FROM groot_reconciliation_audit) AS decisions,
           (SELECT count(*)::int FROM groot_replay_audit) AS replays`
       assert.deepEqual(audit, { decisions: 2, replays: 1 })
+      const slow = { ...second, id: "slow-deadline" }
+      yield* enqueue(sql, slow)
+      const slowSettings = { ...settings, leaseMilliseconds: 2000 }
+      const deadline = yield* relayOnce(slowSettings, () => Effect.uninterruptible(Effect.sleep(2300)))
+      assert.equal(deadline.quarantined, 1)
+      assert.equal(deadline.leaseLost, 0)
+      assert.equal(deadline.retrying, 0)
+      const assertUncertain = (id: string) => Effect.gen(function* () {
+        const [decision] = yield* sql`
+          SELECT failure_code,quarantined_at IS NOT NULL AS quarantined,lease_token IS NULL AS released
+          FROM groot_outbox WHERE event_id=${id}`
+        assert.deepEqual(decision, { failure_code: "delivery.uncertain", quarantined: true, released: true })
+        assert.deepEqual(yield* queue.claim(1, 2000), [])
+      })
+      yield* assertUncertain(slow.id)
+      const downstream = { ...second, id: "downstream-deadline" }
+      yield* enqueue(sql, downstream)
+      const downstreamReport = yield* relayOnce(slowSettings, () => Effect.fail(new Cause.TimeoutError()))
+      assert.equal(downstreamReport.quarantined, 1)
+      yield* assertUncertain(downstream.id)
       const projection = (version: number, available: number) => ({
         ...second, id: "projected-" + version, payload: { sku: "red", available, version },
       })

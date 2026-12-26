@@ -268,3 +268,48 @@ func TestRelayRedeliversStableEventAfterLostAcknowledgement(t *testing.T) {
 		t.Fatalf("duplicate delivery duplicated effects: %d %d %v", processed, version, err)
 	}
 }
+
+func TestRelayQuarantinesDeadlineBeforeSlowPublisherReturns(t *testing.T) {
+	db := testDatabase(t, nil)
+	queue := storage.NewOutbox(db)
+	const leaseDuration = 2 * time.Second
+	event := outboxEvent("slow-deadline", "north", 1)
+	enqueue(t, db, event)
+	relay := storage.Relay{
+		Queue: queue, BatchSize: 1, LeaseDuration: leaseDuration,
+		Retry: storage.RetryPolicy{Base: time.Second, Max: time.Second, MaxAttempts: 3},
+		Publisher: storage.PublishFunc(func(ctx context.Context, _ storage.Event) error {
+			<-ctx.Done()
+			// Simulate downstream work that delays returning beyond the full
+			// lease even after the request context expires.
+			time.Sleep(700 * time.Millisecond)
+			return ctx.Err()
+		}),
+	}
+	report, err := relay.RunOnce(t.Context())
+	if err != nil || report.Quarantined != 1 || report.LeaseLost != 0 || report.Retrying != 0 {
+		t.Fatalf("deadline report = %+v, %v", report, err)
+	}
+	assertUncertain := func(id string) {
+		t.Helper()
+		var code string
+		var quarantined, released bool
+		err := db.QueryRowContext(t.Context(), `SELECT failure_code,
+			quarantined_at IS NOT NULL, lease_token IS NULL FROM groot_outbox WHERE event_id=$1`, id).
+			Scan(&code, &quarantined, &released)
+		if err != nil || code != "delivery.uncertain" || !quarantined || !released {
+			t.Fatalf("durable deadline decision = %q,%t,%t: %v", code, quarantined, released, err)
+		}
+		if claims, err := queue.Claim(t.Context(), 1, leaseDuration); err != nil || len(claims) != 0 {
+			t.Fatalf("ambiguous delivery was automatically retried: %+v, %v", claims, err)
+		}
+	}
+	assertUncertain(event.ID)
+	event = outboxEvent("downstream-deadline", "north", 1)
+	enqueue(t, db, event)
+	relay.Publisher = storage.PublishFunc(func(context.Context, storage.Event) error { return context.DeadlineExceeded })
+	if report, err := relay.RunOnce(t.Context()); err != nil || report.Quarantined != 1 {
+		t.Fatalf("downstream deadline = %+v, %v", report, err)
+	}
+	assertUncertain(event.ID)
+}
