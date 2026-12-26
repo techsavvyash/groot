@@ -184,13 +184,13 @@ function nativeTransports(root: string): { file: string; source: ts.SourceFile; 
   const init = declarations[0]!.initializer
   if (!init || !ts.isCallExpression(init) || !ts.isPropertyAccessExpression(init.expression) || !ts.isIdentifier(init.expression.expression) || runtimeImports.get(init.expression.expression.text) !== "Groot" || init.expression.name.text !== "transports") throw new Error("unsupported native Transports declaration")
   for (const node of init.arguments) {
-    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression) || node.expression.name.text !== "transport") throw new Error("unsupported native transport declaration")
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression)) throw new Error("unsupported native transport declaration")
     const exported = runtimeImports.get(node.expression.expression.text)
     if (exported === "Custom") {
-      if (node.arguments.length !== 2 || !ts.isStringLiteral(node.arguments[0]!) || !slug.test(node.arguments[0]!.text) || !ts.isIdentifier(node.arguments[1]!)) throw new Error("unsupported custom transport declaration")
+      if (!["transport", "authorized"].includes(node.expression.name.text) || node.arguments.length !== 2 || !ts.isStringLiteral(node.arguments[0]!) || !slug.test(node.arguments[0]!.text) || !ts.isIdentifier(node.arguments[1]!)) throw new Error("unsupported custom transport declaration")
       continue
     }
-    if (exported !== "Http" && exported !== "Mcp") throw new Error("unsupported native transport provider")
+    if ((exported !== "Http" && exported !== "Mcp") || node.expression.name.text !== "transport") throw new Error("unsupported native transport provider")
     const transport = exported.toLowerCase() as "http" | "mcp"
     if (arrays.has(transport) || node.arguments.length !== 1 || !ts.isArrayLiteralExpression(node.arguments[0]!)) throw new Error("unsupported native transport declaration")
     const array = node.arguments[0]!; arrays.set(transport, array); parseEntries(array.elements, transport)
@@ -258,6 +258,7 @@ function applicationModules(root: string, requested: readonly string[], update: 
     for (const prop of initializer.arguments[0]!.properties) {
       if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports", "access", "limits", "readiness"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
       seenProperties.add(prop.name.text)
+      if (prop.name.text === "name" && (!ts.isStringLiteral(prop.initializer) || !slug.test(prop.initializer.text))) throw new Error("invalid application name")
       if (prop.name.text === "modules" && ts.isArrayLiteralExpression(prop.initializer)) modules = prop.initializer
       if (prop.name.text === "transports") transports = prop.initializer
     }
@@ -727,7 +728,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
     })
     .join(",\n")
   const compositionFile = path.join(root, nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts")
-  if (nativeBootstrap && !fs.existsSync(path.join(root, "src/index.ts")) && !checkingWire) write(path.join(root, "src/index.ts"), `import "./bootstrap/composition.generated.js"\n`)
+  if (nativeBootstrap && !fs.existsSync(path.join(root, "src/index.ts")) && !checkingWire) write(path.join(root, "src/index.ts"), `if (process.env.GROOT_MCP_STDIO === "1" || /^[tT](?:rue|RUE)?$/.test(process.env.GROOT_MCP_STDIO ?? "") || (!process.env.GROOT_MCP_STDIO && process.env.GROOT_MCP_TRANSPORT === "stdio")) console.log = (...values: unknown[]) => console.error(...values)\nawait import("./bootstrap/composition.generated.js")\n`)
   const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { access: Application.access, limits: Application.limits, readiness: Application.readiness, custom: Application.transports.custom }" : ""})\n`
   const adjusted = nativeBootstrap ? entrySource.replaceAll('"./modules/', '"../modules/').replaceAll('"./settings.js"', '"../settings.js"').replace('const options = yield* Effect.sync(() => startupOptions())', 'const rawOptions = yield* Effect.sync(() => startupOptions())\n  const options = { ...rawOptions, http: rawOptions.http && Application.transports.http, mcp: rawOptions.mcp && Application.transports.mcp }') : entrySource
   generatedWrite(root, compositionFile, nativeBootstrap ? `import { Application } from "./application.js"\n${adjusted}` : adjusted)

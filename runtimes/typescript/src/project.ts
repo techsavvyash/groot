@@ -7,6 +7,14 @@ export interface StartupOptions {
   readonly mcp: boolean
   readonly configDirectory: string
 }
+/** Select MCP stdio using the same boolean flag as the Go runtime. */
+export function stdioEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  const value = env.GROOT_MCP_STDIO
+  if (value === undefined || value === "") return env.GROOT_MCP_TRANSPORT === "stdio"
+  if (["1", "t", "T", "true", "TRUE", "True"].includes(value)) return true
+  if (["0", "f", "F", "false", "FALSE", "False"].includes(value)) return false
+  throw new Error("invalid GROOT_MCP_STDIO")
+}
 /** Read project profile before building the application graph. */
 export function startupOptions(
   file = "groot.yaml",
@@ -41,9 +49,12 @@ export function startupOptions(
     configDirectory.split(/[\\/]/).some((part: string) => part === "..")
   )
     throw new Error("invalid configuration directory")
+  const stdio = stdioEnabled(env)
+  const mcp = flag("mcp", project.transports?.mcp?.enabled)
+  if (stdio && !mcp) throw new Error("MCP transport is disabled")
   return Object.freeze({
-    http: flag("http", project.transports?.http?.enabled),
-    mcp: flag("mcp", project.transports?.mcp?.enabled),
+    http: stdio ? false : flag("http", project.transports?.http?.enabled),
+    mcp,
     configDirectory,
   })
 }

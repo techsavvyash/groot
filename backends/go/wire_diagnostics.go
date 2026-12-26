@@ -1,6 +1,10 @@
 package golang
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -8,6 +12,7 @@ import (
 	"strings"
 
 	check "github.com/techsavvyash/groot/backends/go/analysis"
+	"golang.org/x/mod/modfile"
 )
 
 // The pinned Wire tool emits multiline graph reports. Decode only its graph
@@ -51,7 +56,13 @@ func wireGraphDiagnostics(root, output string) []check.Diagnostic {
 				row = strings.TrimSpace(row)
 				label, link := strings.CutSuffix(row, " ->")
 				if link {
-					label, _, _ = strings.Cut(label, " (")
+					var constructor string
+					label, constructor, _ = strings.Cut(label, " (")
+					if len(d.Chain) == 0 {
+						if pos := wireConstructorPosition(root, strings.TrimSuffix(constructor, ")")); pos.IsValid() {
+							setWirePosition(&d, root, []string{pos.Filename, strconv.Itoa(pos.Line), strconv.Itoa(pos.Column)})
+						}
+					}
 				}
 				if !wireType.MatchString(label) {
 					break
@@ -145,4 +156,48 @@ func setWirePosition(d *check.Diagnostic, root string, position []string) {
 	d.File = filepath.ToSlash(filepath.Clean(file))
 	d.Line, _ = strconv.Atoi(position[1])
 	d.Column, _ = strconv.Atoi(position[2])
+}
+
+// Wire reports cycles against a provider set. Prefer the first constructor's
+// declaration when it belongs to the current project.
+func wireConstructorPosition(root, constructor string) token.Position {
+	separator := strings.LastIndexByte(constructor, '.')
+	if separator < 1 {
+		return token.Position{}
+	}
+	packagePath, name := constructor[:separator], constructor[separator+1:]
+	contents, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return token.Position{}
+	}
+	module := modfile.ModulePath(contents)
+	relative := "."
+	if packagePath != module {
+		var within bool
+		relative, within = strings.CutPrefix(packagePath, module+"/")
+		if module == "" || !within || !filepath.IsLocal(relative) {
+			return token.Position{}
+		}
+	}
+	dir := filepath.Join(root, relative)
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return token.Position{}
+	}
+	fset := token.NewFileSet()
+	for _, entry := range files {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(dir, entry.Name()), nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == name {
+				return fset.PositionFor(fn.Name.Pos(), false)
+			}
+		}
+	}
+	return token.Position{}
 }

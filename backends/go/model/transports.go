@@ -153,7 +153,7 @@ func (r *reader) register(pkg *packages.Package, module, transport string, owner
 		if source != nil {
 			err = fmt.Errorf("%s:%d:%d: %w", source["file"], source["line"], source["column"], err)
 		}
-		r.transportErrors = append(r.transportErrors, err)
+		r.contractErrors = append(r.contractErrors, err)
 		return
 	}
 	ports := r.handlerPorts(pkg, owner, registered.callback)

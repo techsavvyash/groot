@@ -35,13 +35,22 @@ function adapterIntent(root: string, feature: string, name: string) {
       const local = localTypes.get(node.typeName.text)
       if (local) search(local)
     }
-    if (ts.isTypeQueryNode(node) && ts.isIdentifier(node.exprName)) {
-      const binding = imports.get(node.exprName.text)
-      if (binding?.path.startsWith(".")) {
-        const declaration = path.resolve(path.dirname(file), binding.path)
-        const relative = path.relative(path.join(module, "ports/outbound"), declaration)
-        if (!relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) && relative !== "..")
-          ports.add(`port:${feature}/outbound/${binding.exported}`)
+    if (ts.isTypeReferenceNode(node) && ts.isQualifiedName(node.typeName) && node.typeName.right.text === "Shape") {
+      const service = node.typeName.left
+      const imported = ts.isIdentifier(service)
+        ? imports.get(service.text)
+        : ts.isIdentifier(service.left) && service.right.text === "Service" ? imports.get(service.left.text) : undefined
+      const expected = ts.isIdentifier(service) ? "Service" : "*"
+      const query = node.typeArguments?.[0]
+      if (imported?.path === "effect/Context" && imported.exported === expected &&
+        query && ts.isTypeQueryNode(query) && ts.isIdentifier(query.exprName)) {
+        const binding = imports.get(query.exprName.text)
+        if (binding?.path.startsWith(".")) {
+          const declaration = path.resolve(path.dirname(file), binding.path)
+          const relative = path.relative(path.join(module, "ports/outbound"), declaration)
+          if (!relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) && relative !== "..")
+            ports.add(`port:${feature}/outbound/${binding.exported}`)
+        }
       }
     }
     ts.forEachChild(node, search)

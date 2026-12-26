@@ -6,6 +6,8 @@ import { createRequire } from "node:module"
 import * as Effect from "effect/Effect"
 import { model } from "./model-cli.ts"
 import { StaticTransportReader, type SchemaNode } from "./transport-schema.ts"
+import { readProtectedAccess } from "./access-contract.ts"
+import { readFaultCatalog } from "./fault-catalog.ts"
 
 /** Export generated native contracts without importing application modules. */
 export async function contracts(root: string) {
@@ -76,7 +78,7 @@ export async function contracts(root: string) {
   const runtime = (await import(
     pathToFileURL(runtimePath).href
   )) as {
-    exportContracts?: (operations: readonly unknown[]) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
+    exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
     materializeSchema?: (node: SchemaNode, definitions: Record<string, SchemaNode>) => unknown
   }
   if (typeof runtime.exportContracts !== "function")
@@ -84,6 +86,7 @@ export async function contracts(root: string) {
       "installed TypeScript runtime does not support contract export",
     )
   const reader = new StaticTransportReader(root)
+  const catalogs = new Map(normalized.map(({ feature }) => [feature, readFaultCatalog(root, feature).map(entry => entry.definition)]))
   const operations = normalized.flatMap((item) => (["http", "mcp"] as const).flatMap((transport) => {
     if (!item[transport] || host.get("host:" + transport) !== true) return []
     const native = reader.read(item.feature, item.name, transport)
@@ -104,10 +107,12 @@ export async function contracts(root: string) {
       http: transport === "http",
       mcp: transport === "mcp",
       execute: Effect.succeed,
+      faults: catalogs.get(item.feature) ?? [],
+      declaredErrors: native?.metadata.declaredErrors ?? [],
       ...(contract ? { contract } : {}),
     }]
   }))
-  return runtime.exportContracts(operations)
+  return runtime.exportContracts(operations, readProtectedAccess(root))
 }
 if (
   process.argv[1] &&

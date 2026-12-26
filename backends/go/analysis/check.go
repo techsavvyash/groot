@@ -219,7 +219,7 @@ func Scan(dir string) ([]Diagnostic, error) {
 						return nil, err
 					}
 					exports := permittedExports(modules, p.Module.Path, l, destination, path)
-					if len(exports) > 0 {
+					if exports != nil {
 						diagnostics, err := checkExportReferences(filename, filepath.ToSlash(rel), target, exports)
 						if err != nil {
 							return nil, err

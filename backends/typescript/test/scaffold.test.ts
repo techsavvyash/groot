@@ -53,6 +53,7 @@ test("wire composes module settings and startup validates before acquisition", a
       0,
     )
     assert.equal(run(project, "generate", "http", "payments/create").status, 0)
+    assert.equal(run(project, "generate", "mcp", "payments/create").status, 0)
     assert.equal(run(project, "generate", "errors", "payments").status, 0)
     assert.equal(run(project, "generate", "error", "payments/invalid-payment", "--kind", "invalid").status, 0)
     const moduleDir = path.join(project, "src/modules/payments")
@@ -133,6 +134,14 @@ export const Module = Groot.module({ name: "payments", services: Groot.services(
     } finally {
       child.kill("SIGTERM")
     }
+    const stdio = spawn(process.execPath, ["dist/index.js"], { cwd: project, env: { ...process.env, GROOT_MCP_TRANSPORT: "stdio", GROOT_PAYMENTS__LIMIT: "10", GROOT_PAYMENTS__BACKEND: "memory" }, stdio: ["pipe", "pipe", "pipe"] })
+    let protocol = "", errors = ""; stdio.stdout.on("data", chunk => { protocol += chunk }); stdio.stderr.on("data", chunk => { errors += chunk })
+    const messages = [ {jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}}, {jsonrpc:"2.0",method:"notifications/initialized"}, {jsonrpc:"2.0",id:2,method:"tools/list",params:{}}, {jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"payments_create",arguments:{value:"x"}}} ]
+    stdio.stdin.end(messages.map(message => JSON.stringify(message)).join("\n") + "\n")
+    const [status] = await new Promise<[number | null, NodeJS.Signals | null]>(resolve => stdio.once("exit", (code, signal) => resolve([code, signal])))
+    assert.equal(status, 0, errors)
+    const responses = protocol.trim().split("\n").map(line => JSON.parse(line))
+    assert.ok(responses.some(response => response.id === 3 && response.result?.structuredContent?.result === "x"), protocol + errors + fs.readFileSync(path.join(project, "src/bootstrap/composition.generated.ts"), "utf8"))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

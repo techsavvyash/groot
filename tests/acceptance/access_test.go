@@ -5,6 +5,7 @@ package acceptance_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -126,6 +127,8 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			run("generate", "mcp", "shipping/quote")
 			run("generate", "http", "shipping/compare", "--uses", "Quote,Tax")
 			run("generate", "mcp", "shipping/compare", "--uses", "Quote,Tax")
+			run("generate", "error", "shipping/invalid-order", "--kind", "invalid")
+			configureGeneratedFault(t, work, lang)
 			bootstrap := filepath.Join(work, "internal", "bootstrap")
 			extension, policy := ".go", exampleGoAccess
 			find, replacement := "groot.Application{", "groot.Application{\n Access: &policy,"
@@ -154,6 +157,9 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			}
 			run("wire")
 			run("check")
+			openapi := run("openapi")
+			tools := run("mcp", "tools")
+			verifyProtectedContracts(t, openapi, tools)
 			run("build")
 			app := filepath.Join(work, "dist", "app")
 			binary := []string{filepath.Join(app, "service")}
@@ -167,6 +173,97 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			})
 			verifyPolicy(t, url)
 		})
+	}
+}
+
+func configureGeneratedFault(t *testing.T, root, language string) {
+	t.Helper()
+	update := func(relative string, replacements ...string) {
+		t.Helper()
+		file := filepath.Join(root, filepath.FromSlash(relative))
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < len(replacements); i += 2 {
+			old, next := []byte(replacements[i]), []byte(replacements[i+1])
+			if !bytes.Contains(source, old) {
+				t.Fatalf("generated fault insertion point missing in %s", relative)
+			}
+			source = bytes.Replace(source, old, next, 1)
+		}
+		if err := os.WriteFile(file, source, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if language == "typescript" {
+		for _, transport := range []string{"http", "mcp"} {
+			update("src/modules/shipping/adapters/inbound/"+transport+"/compare.ts",
+				`import * as Effect`, `import { InvalidOrder } from "../../../errors/invalid-order.js"`+"\n"+`import * as Effect`,
+				`declaredErrors: readonly string[] = []`, `declaredErrors: readonly string[] = ["shipping.invalid_order"]`,
+				`return Effect.gen`, `if (input.value === "rejected") return Effect.fail(new Error("private fault detail", { cause: new InvalidOrder({}) }))`+"\n  "+`return Effect.gen`)
+		}
+		return
+	}
+	update("internal/shipping/adapters/inbound/httpapi/compare.go",
+		`"context"`, `"context"`+"\n"+`"fmt"`+"\n"+`"github.com/techsavvyash/groot/runtimes/go/httpx"`,
+		`Path: "/v1/shipping/compare",`, `Path: "/v1/shipping/compare", Errors: []int{400},`,
+		`value1, err :=`, `if input.Body.Value == "rejected" { return nil, httpx.Public(ctx, fmt.Errorf("private fault detail: %w", inbound.ErrInvalidOrder), inbound.ErrInvalidOrder) }`+"\n"+`value1, err :=`)
+	update("internal/shipping/adapters/inbound/mcp/compare.go",
+		`"context"`, `"context"`+"\n"+`"fmt"`+"\n"+`"github.com/techsavvyash/groot/runtimes/go/mcpx"`,
+		`value1, err :=`, `if input.Value == "rejected" { return mcpx.Public(ctx, fmt.Errorf("private fault detail: %w", inbound.ErrInvalidOrder), inbound.ErrInvalidOrder), CompareOutput{}, nil }`+"\n"+`value1, err :=`)
+}
+
+func verifyProtectedContracts(t *testing.T, openapi, tools []byte) {
+	t.Helper()
+	var doc struct {
+		Components struct {
+			SecuritySchemes map[string]struct{ Type, Scheme string }
+		}
+		Security []map[string][]string
+		Paths    map[string]map[string]struct{ Responses map[string]json.RawMessage }
+		Access   map[string]string `json:"x-groot-access"`
+	}
+	if err := json.Unmarshal(openapi, &doc); err != nil {
+		t.Fatal(err)
+	}
+	bearer := doc.Components.SecuritySchemes["GrootBearer"]
+	if bearer.Type != "http" || bearer.Scheme != "bearer" || len(doc.Security) != 1 ||
+		doc.Security[0]["GrootBearer"] == nil || doc.Access["authorization"] != "operation" {
+		t.Fatalf("missing bearer policy contract: %s", openapi)
+	}
+	responses := doc.Paths["/v1/shipping/quote"]["post"].Responses
+	for _, status := range []string{"401", "403", "503"} {
+		if len(responses[status]) == 0 {
+			t.Fatalf("missing access response %s", status)
+		}
+	}
+	if !bytes.Contains(openapi, []byte("shipping.invalid_order")) || !bytes.Contains(tools, []byte("shipping.invalid_order")) {
+		t.Fatal("generated native contracts omitted the declared failure")
+	}
+
+	var discovery mcp.ListToolsResult
+	if err := json.Unmarshal(tools, &discovery); err != nil {
+		t.Fatal(err)
+	}
+	if len(discovery.Tools) != 2 {
+		t.Fatalf("static discovery has wrong surface: %s", tools)
+	}
+	for _, tool := range discovery.Tools {
+		assertAccessTool(t, tool)
+	}
+	for _, doc := range [][]byte{openapi, tools} {
+		if bytes.Contains(doc, []byte("private-auth-diagnostic")) || bytes.Contains(doc, []byte("unverified")) {
+			t.Fatal("public contract exposed private policy details")
+		}
+	}
+}
+
+func assertAccessTool(t *testing.T, tool *mcp.Tool) {
+	t.Helper()
+	marker, ok := tool.Meta["groot.dev/access"].(map[string]any)
+	if !ok || marker["scheme"] != "bearer" || marker["authorization"] != "operation" || marker["discovery"] != "authorized" {
+		t.Fatalf("tool %s omitted protected discovery metadata: %+v", tool.Name, tool.Meta)
 	}
 }
 
@@ -201,6 +298,22 @@ func verifyPolicy(t *testing.T, url string) {
 			t.Fatalf("HTTP %s as %q expected %d got %d, read error %v", sample.path, sample.token, sample.status, response.StatusCode, err)
 		}
 	}
+	client := &http.Client{Transport: policyClient{"editor"}, Timeout: 4 * time.Second}
+	request, err := http.NewRequestWithContext(t.Context(), "POST", url+"/v1/shipping/compare", strings.NewReader(`{"value":"rejected"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	response.Body.Close()
+	if err != nil || response.StatusCode != 400 || !bytes.Contains(body, []byte("shipping.invalid_order")) || bytes.Contains(body, []byte("private fault detail")) {
+		t.Fatalf("unsafe or missing HTTP fault: %d %s %v", response.StatusCode, body, err)
+	}
+
 	for _, token := range []string{"reader", "editor"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		sdk := mcp.NewClient(&mcp.Implementation{Name: "access-check", Version: "1"}, nil)
@@ -216,6 +329,7 @@ func verifyPolicy(t *testing.T, url string) {
 		}
 		names := map[string]bool{}
 		for _, tool := range list.Tools {
+			assertAccessTool(t, tool)
 			names[tool.Name] = true
 		}
 		full := token == "editor"
@@ -229,6 +343,16 @@ func verifyPolicy(t *testing.T, url string) {
 			if err != nil || result.IsError != deny {
 				cancel()
 				t.Fatalf("unexpected call result for %q using %s: %v", token, tool, err)
+			}
+		}
+		if full {
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shipping_compare", Arguments: map[string]string{"value": "rejected"}})
+			if err != nil || !result.IsError {
+				t.Fatalf("expected declared tool rejection: %v %v", result, err)
+			}
+			payload, _ := json.Marshal(result)
+			if !bytes.Contains(payload, []byte("shipping.invalid_order")) || bytes.Contains(payload, []byte("private fault detail")) {
+				t.Fatalf("unsafe or missing MCP fault: %s", payload)
 			}
 		}
 		_ = session.Close()

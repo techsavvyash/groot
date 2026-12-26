@@ -3,7 +3,6 @@ package model
 import (
 	"go/ast"
 	"go/types"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -12,9 +11,8 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-var faultCode = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)
-
 type faultFact struct {
+	module   string
 	id       string
 	contract fault.PublicContract
 }
@@ -30,25 +28,32 @@ func (r *reader) discoverFaults(pkg *packages.Package) {
 	}
 	literal, ok := r.initializers[symbol].(*ast.CompositeLit)
 	if !ok {
-		r.incomplete["errors"] = true
+		r.contractFailure(r.source(pkg, symbol.Pos()), "declare the fault catalog as a static native literal")
+		return
+	}
+	module, owner := featureOf(pkg.PkgPath)
+	if module == "" || owner != pkg.PkgPath {
 		return
 	}
 	for _, expr := range literal.Elts {
 		call, ok := ast.Unparen(expr).(*ast.CallExpr)
 		if !ok || len(call.Args) != 4 {
-			r.incomplete["errors"] = true
+			r.contractFailure(r.source(pkg, expr.Pos()), "use static fault.Define declarations in the catalog")
 			continue
 		}
 		callee := typeutil.StaticCallee(pkg.TypesInfo, call)
 		if callee == nil || callee.Pkg() == nil || callee.Pkg().Path() != goRuntime+"/fault" || callee.Name() != "Define" {
-			r.incomplete["errors"] = true
+			r.contractFailure(r.source(pkg, call.Pos()), "use the native fault.Define declaration")
 			continue
 		}
 		code, category, message := literalString(pkg, call.Args[1]), literalString(pkg, call.Args[2]), literalString(pkg, call.Args[3])
 		source := r.source(pkg, call.Pos())
-		if !faultCode.MatchString(code) || message == "" || (category != "invalid" && category != "unavailable") {
+		sentinel := symbolReference(pkg, call.Args[0])
+		if sentinel == nil || sentinel.Pkg() == nil || (sentinel.Pkg().Path() != owner && !strings.HasPrefix(sentinel.Pkg().Path(), owner+"/")) ||
+			!strings.HasPrefix(code, module+".") ||
+			!fault.ValidPublic(code, fault.Kind(category), message) {
 			r.incomplete["errors"] = true
-			r.diagnostic("GRT404", "warning", "fault entry requires a static code, kind and public message", "", source)
+			r.contractFailure(source, "fault entry requires a module-owned code and sentinel, category and safe public message")
 			continue
 		}
 		contract := fault.PublicContract{Code: code, Kind: fault.Kind(category), Message: message}
@@ -59,15 +64,17 @@ func (r *reader) discoverFaults(pkg *packages.Package) {
 			outcome = "failed"
 		}
 		id := "error:" + strings.ReplaceAll(code, ".", "/")
-		entity := row{"id": id, "code": code, "category": category, "message": message, "status": contract.Status, "outcome": outcome, "evidence": "declared"}
+		if _, exists := r.faults[sentinel]; exists || slices.ContainsFunc(r.rows["errors"], func(entry row) bool { return entry["id"] == id }) {
+			r.contractFailure(source, "duplicate public fault code or sentinel")
+			continue
+		}
+		entity := row{"id": id, "moduleId": "module:" + module, "code": code, "category": category, "message": message, "status": contract.Status, "outcome": outcome, "evidence": "declared"}
 		if category == "unavailable" {
 			entity["retryable"] = true
 		}
 		setSource(entity, source)
 		r.rows["errors"] = append(r.rows["errors"], entity)
-		if symbol := symbolReference(pkg, call.Args[0]); symbol != nil {
-			r.faults[symbol] = faultFact{id: id, contract: contract}
-		}
+		r.faults[sentinel] = faultFact{module: module, id: id, contract: contract}
 	}
 }
 
@@ -104,10 +111,16 @@ func (r *reader) operationFaults(pkg *packages.Package, transport string, regist
 				adapter = "mcpx"
 			}
 			if callee.Pkg().Path() == goRuntime+"/"+adapter && callee.Name() == "Public" {
+				seen := make(map[string]bool)
 				for _, arg := range call.Args[2:] {
-					if fact, known := r.faults[symbolReference(owner, arg)]; known {
-						facts[fact.id] = fact
+					fact, known := r.faults[symbolReference(owner, arg)]
+					module, _ := featureOf(pkg.PkgPath)
+					if !known || fact.module != module || seen[fact.id] {
+						r.contractFailure(r.source(owner, arg.Pos()), "operation declares an unknown, nonlocal or duplicate public fault")
+						continue
 					}
+					seen[fact.id] = true
+					facts[fact.id] = fact
 				}
 			} else {
 				r.visitCallable(callee, visited, discover)

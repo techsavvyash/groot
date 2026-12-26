@@ -15,8 +15,10 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
       yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => console.log("released")))
       let count = 0
       return [
-        { feature: "book-shop", name: "quote", http: true, mcp: true, faults: [{tag:"Invalid", code:"book.invalid", category:"invalid", message:"Invalid book", status:400}], declaredErrors:["book.invalid"], execute: (value) => {
-          if (value === "invalid") return Effect.fail({ _tag: "Invalid", secret: "private business data" })
+        { feature: "book-shop", name: "quote", http: true, mcp: true, faults: [{tag:"Invalid", code:"book.invalid", category:"invalid", message:"Invalid book", status:400},
+          {tag:"Unavailable", code:"book.unavailable", category:"unavailable", message:"Book store unavailable", status:503}], declaredErrors:["book.invalid"], execute: (value) => {
+          if (value === "invalid") return Effect.fail(new Error("private wrapper", { cause: { _tag: "Invalid", secret: "private business data" } }))
+          if (value === "undeclared") return Effect.fail({ _tag: "Unavailable", cause: { _tag: "Invalid" }, secret: "private business data" })
           if (value === "failure") return Effect.fail("private business data")
           if (value === "defect") throw new Error("private business data")
           return Effect.sync(() => value + ":" + ++count)
@@ -59,11 +61,16 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   assert.equal((await request("/v1/book-shop/quote", { value: "x" }, { origin: "https://outside.example" })).status, 401)
 
   const spec = await (await request("/openapi.json")).json()
-  const exported = exportContracts([{ feature: "book-shop", name: "quote", http: true, mcp: true, execute: Effect.succeed }, { feature: "book-shop", name: "internal", http: false, mcp: false, execute: Effect.succeed }])
+  const exported = exportContracts([{ feature: "book-shop", name: "quote", http: true, mcp: true,
+    faults: [{tag:"Invalid", code:"book.invalid", category:"invalid", message:"Invalid book", status:400}],
+    declaredErrors: ["book.invalid"], execute: Effect.succeed }, { feature: "book-shop", name: "internal", http: false, mcp: false, execute: Effect.succeed }])
   assert.deepEqual(exported.openapi, spec)
   const path = "/v1/book-shop/quote"
   assert.deepEqual(Object.keys(spec.paths), [path])
   assert.equal(spec.paths[path].post.operationId, "book_shop_quote")
+  const published = [{ code: "book.invalid", kind: "invalid", message: "Invalid book", status: 400 }]
+  assert.deepEqual(spec.paths[path].post["x-groot-errors"], published)
+  assert.equal(spec.paths[path].post.responses["503"], undefined)
   assert.equal(spec.paths[path].post.requestBody.content["application/json"].schema.properties.value.type, "string")
   assert.deepEqual(await (await request(path, { value: "http" })).json(), { result: "http:1" })
   assert.equal((await request(path, { value: 123 })).status, 400)
@@ -73,7 +80,7 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   assert.match(invalidBody, /book.invalid/)
 
   assert.equal((await request("/v1/book-shop/internal", { value: "hidden" })).status, 404)
-  for (const value of ["failure", "defect"]) {
+  for (const value of ["failure", "defect", "undeclared"]) {
     const response = await request(path, { value })
     assert.equal(response.status, 500)
     assert.doesNotMatch(await response.text(), /private business data/)
@@ -100,6 +107,7 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   assert.deepEqual(exported.tools, tools.result)
   assert.deepEqual(tools.result.tools.map(({ name }: { name: string }) => name), ["book_shop_quote"])
   assert.equal(tools.result.tools[0].inputSchema.properties.value.type, "string")
+  assert.deepEqual(tools.result.tools[0]._meta["groot.dev/errors"], published)
   const call = async (value: string) =>
     (await rpc("tools/call", { name: "book_shop_quote", arguments: { value } })).json()
   assert.deepEqual((await call("mcp")).result.structuredContent, { result: "mcp:2" })
@@ -112,7 +120,7 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   assert.match(JSON.stringify(invalidTool), /book.invalid/)
   assert.doesNotMatch(JSON.stringify(invalidTool), /private business data/)
 
-  for (const value of ["failure", "defect"]) {
+  for (const value of ["failure", "defect", "undeclared"]) {
     const failure = await call(value)
     assert.equal(failure.result.isError, true)
     assert.match(JSON.stringify(failure), /Internal error/)

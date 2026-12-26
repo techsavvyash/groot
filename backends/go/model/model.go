@@ -28,22 +28,22 @@ var sections = []string{
 }
 
 type reader struct {
-	root            string
-	packages        map[string]*packages.Package
-	rows            map[string][]row
-	incomplete      map[string]bool
-	modules         map[string]row
-	ports           map[string]row
-	targets         map[string]string
-	operations      map[string]row
-	types           map[string]row
-	definitions     map[string]frameworkConfig.Definition
-	initializers    map[types.Object]ast.Expr
-	reachable       map[*ast.CallExpr]bool
-	app             declarations.Application
-	faults          map[types.Object]faultFact
-	errorContracts  []fault.OperationContract
-	transportErrors []error
+	root           string
+	packages       map[string]*packages.Package
+	rows           map[string][]row
+	incomplete     map[string]bool
+	modules        map[string]row
+	ports          map[string]row
+	targets        map[string]string
+	operations     map[string]row
+	types          map[string]row
+	definitions    map[string]frameworkConfig.Definition
+	initializers   map[types.Object]ast.Expr
+	reachable      map[*ast.CallExpr]bool
+	app            declarations.Application
+	faults         map[types.Object]faultFact
+	errorContracts []fault.OperationContract
+	contractErrors []error
 }
 
 // Inspect extracts validated native declarations and annotates unsupported
@@ -139,14 +139,22 @@ func inspect(root string) (*reader, error) {
 	for _, pkg := range pkgs {
 		r.discoverTransports(pkg)
 	}
-	if len(r.transportErrors) > 0 {
-		return nil, r.transportErrors[0]
+	if len(r.contractErrors) > 0 {
+		return nil, r.contractErrors[0]
 	}
 	for _, entity := range r.types {
 		r.rows["types"] = append(r.rows["types"], entity)
 	}
 	r.checkCycles()
 	return &r, nil
+}
+
+func (r *reader) contractFailure(source row, message string) {
+	if source == nil {
+		r.contractErrors = append(r.contractErrors, fmt.Errorf("%s", message))
+		return
+	}
+	r.contractErrors = append(r.contractErrors, fmt.Errorf("%s:%d:%d: %s", source["file"], source["line"], source["column"], message))
 }
 
 func (r *reader) result() map[string]any {

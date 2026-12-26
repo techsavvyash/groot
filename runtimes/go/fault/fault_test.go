@@ -3,6 +3,7 @@ package fault_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/techsavvyash/groot/runtimes/go/fault"
@@ -31,5 +32,36 @@ func TestCatalog(t *testing.T) {
 	}
 	if got := fault.Resolve(t.Context(), wrapped, a, b); got.Code != "groot.internal" {
 		t.Error(got)
+	}
+}
+
+type loopingError struct{}
+
+func (loopingError) Error() string   { return "private looping error" }
+func (e loopingError) Unwrap() error { return e }
+
+type panickingMatch struct{}
+
+func (panickingMatch) Error() string { return "private driver error" }
+func (panickingMatch) Is(error) bool { panic("private panic") }
+
+func TestUnsafeFaultsAreRedacted(t *testing.T) {
+	sentinel := errors.New("sentinel")
+	for _, invalid := range []fault.Definition{
+		fault.Define(sentinel, "private code", fault.Invalid, "Message"),
+		fault.Define(sentinel, "test.sentinel", fault.Invalid, "Message with\nprivate line"),
+	} {
+		if _, err := fault.New(fault.Catalog{invalid}); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unbounded catalog error: %v", err)
+		}
+	}
+	valid, err := fault.New(fault.Catalog{fault.Define(sentinel, "test.sentinel", fault.Invalid, "Message")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{loopingError{}, panickingMatch{}} {
+		if got := fault.Resolve(valid.WithContext(t.Context()), err, sentinel); got.Code != "groot.internal" {
+			t.Fatalf("unexpected public error: %+v", got)
+		}
 	}
 }

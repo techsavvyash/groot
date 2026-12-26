@@ -8,20 +8,18 @@ import (
 	"go/types"
 	"maps"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/techsavvyash/groot/backends/go/source"
+	"github.com/techsavvyash/groot/runtimes/go/fault"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
 const runtimeFault = "github.com/techsavvyash/groot/runtimes/go/fault"
 
-var publicCode = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)
-
-type faultEntry struct{ code, kind, file string }
+type faultEntry struct{ code, kind, file, module string }
 type faultAnalyzer struct {
 	root        string
 	graph       map[string]pkg
@@ -136,8 +134,13 @@ func (r *faultAnalyzer) catalogEntry(pkg *packages.Package, expr ast.Expr) {
 		return
 	}
 	sentinel := faultReference(pkg, call.Args[0])
+	_, owner, _ := strings.Cut(pkg.PkgPath, "/internal/")
+	module, _, _ := strings.Cut(owner, "/")
+	sentinelInModule := sentinel != nil && (sentinel.Pkg().Path() == pkg.PkgPath ||
+		strings.HasPrefix(sentinel.Pkg().Path(), pkg.PkgPath+"/"))
 	code, kind, message := stringValue(pkg.TypesInfo, call.Args[1]), stringValue(pkg.TypesInfo, call.Args[2]), stringValue(pkg.TypesInfo, call.Args[3])
-	if sentinel == nil || !publicCode.MatchString(code) || strings.HasPrefix(code, "groot.") || (kind != "invalid" && kind != "unavailable") || strings.TrimSpace(message) == "" {
+	if !sentinelInModule || owner != module || !strings.HasPrefix(code, module+".") ||
+		!fault.ValidPublic(code, fault.Kind(kind), message) {
 		r.report(pkg, call.Pos(), "GRT501", "Use a named package sentinel, unique module code, valid fault kind and a public message.")
 		return
 	}
@@ -149,7 +152,9 @@ func (r *faultAnalyzer) catalogEntry(pkg *packages.Package, expr ast.Expr) {
 		r.report(pkg, call.Pos(), "GRT501", "Bind a sentinel once in its module's catalog.", sentinel.Name(), previous.file)
 		return
 	}
-	entry := faultEntry{code: code, kind: kind, file: pkg.Fset.PositionFor(call.Pos(), false).String()}
+	position := pkg.Fset.PositionFor(call.Pos(), false)
+	file, _ := filepath.Rel(r.root, position.Filename)
+	entry := faultEntry{code: code, kind: kind, file: filepath.ToSlash(file), module: module}
 	r.codes[code] = entry
 	r.causes[sentinel] = entry
 }
@@ -220,11 +225,16 @@ func (r *faultAnalyzer) handlers(pkg *packages.Package) {
 }
 
 func (r *faultAnalyzer) allowed(pkg *packages.Package, call *ast.CallExpr) {
+	seen := make(map[types.Object]bool)
 	for _, arg := range call.Args[2:] {
 		sentinel := faultReference(pkg, arg)
-		if _, found := r.causes[sentinel]; !found {
-			r.report(pkg, arg.Pos(), "GRT503", "Declare this operation failure using a sentinel from a module fault catalog.")
+		fact, found := r.causes[sentinel]
+		if !found || fact.module != filepath.Base(r.graph[pkg.PkgPath].layer().feature) {
+			r.report(pkg, arg.Pos(), "GRT503", "Declare this operation failure using a sentinel from its module fault catalog.")
+		} else if seen[sentinel] {
+			r.report(pkg, arg.Pos(), "GRT503", "Declare each public failure only once.", fact.code)
 		}
+		seen[sentinel] = true
 	}
 }
 

@@ -4,6 +4,7 @@ type Row = Record<string, unknown>
 
 export function projectTransportSchemas(
   root: string, routes: Row[], tools: Row[], operations: Row[], errors: Row[], types: Row[],
+  nativeHandlerContracts?: ReadonlySet<string>,
 ) {
   const reader = new StaticTransportReader(root)
   const registrations = new Set<string>()
@@ -11,6 +12,8 @@ export function projectTransportSchemas(
     const [feature, name] = String(row.operationId).slice(10).split("/")
     if (!feature || !name) throw new Error("invalid native operation identity")
     const native = reader.read(feature, name, transport)
+    if (native && nativeHandlerContracts && !nativeHandlerContracts.has(String(row.id)))
+      throw new Error(`Native ${transport} handler for ${feature}/${name} is not registered; declare its capability with --uses`)
     if (native?.input && native.output) {
       const projection = new SchemaProjection(String(row.moduleId), `${transport}-${name}`, native, types)
       row.inputTypeId = projection.emit(native.input, "input")
@@ -20,11 +23,15 @@ export function projectTransportSchemas(
       if (metadata.path) row.path = { kind: "literal", value: metadata.path }
       if (metadata.toolName) row.name = { kind: "literal", value: metadata.toolName }
       if (metadata.summary) row.description = metadata.summary
-      if (metadata.declaredErrors) {
-        const faultIDs = metadata.declaredErrors.map(code => {
+    }
+    if (native?.metadata.declaredErrors) {
+        const faultIDs = native.metadata.declaredErrors.map(code => {
           const candidates = errors.filter(item => item.code === code && item.moduleId === row.moduleId)
-          if (candidates.length !== 1)
-            throw new Error(`${String(row.id)} declares a fault absent from its module catalog`)
+          if (candidates.length !== 1) {
+            const source = native.faultSource
+            const location = source ? `${source.file}:${source.line}:${source.column}: ` : ""
+            throw new Error(`GRT503 ${location}Operation declares a fault absent from its module catalog`)
+          }
           return String(candidates[0]!.id)
         }).sort()
         row.errorIds = faultIDs
@@ -32,7 +39,6 @@ export function projectTransportSchemas(
         if (operation) operation.errorIds = [...new Set([
           ...(Array.isArray(operation.errorIds) ? operation.errorIds as string[] : []), ...faultIDs,
         ])].sort()
-      }
     }
     const expression = (transport === "http" ? row.path : row.name) as Row
     const value = expression?.kind === "literal" ? expression.value : undefined

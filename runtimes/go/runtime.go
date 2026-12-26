@@ -140,6 +140,9 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 		access: policy, limits: limits, readiness: append([]ReadyCheck(nil), config.Readiness...), inflight: make(chan struct{}, limits.Concurrent),
 	}
 	mux.HandleFunc("GET /readyz", rt.ready)
+	if policy != nil {
+		AnnotateAccess(rt)
+	}
 	return rt, nil
 }
 

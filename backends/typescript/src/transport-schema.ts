@@ -28,6 +28,7 @@ export type HandlerSchema = {
   input?: SchemaNode
   output?: SchemaNode
   metadata: Metadata
+  faultSource?: { file: string; line: number; column: number }
   definitions: Record<string, SchemaNode>
 }
 
@@ -72,13 +73,25 @@ export class StaticTransportReader {
     if (!exported) return undefined
     const declarations = new Map(checker.getExportsOfModule(exported).map((item) => [item.name, item]))
     const input = declarations.get("Input"), output = declarations.get("Output"), settings = declarations.get("Metadata")
-    if (!input && !output && !settings) return undefined
+    const legacyErrors = declarations.get("declaredErrors")
+    if (!input && !output && !settings && !legacyErrors) return undefined
     if (!!input !== !!output || !!settings && !input) throw this.invalid(source, "native transport must export both Input and Output schemas")
     if (input && !declarations.has("handle")) throw this.invalid(source, "typed native transport must export handle")
     const parser = new Parser(this.root, checker)
     const value = (symbol: ts.Symbol) => parser.declaration(symbol, source).initializer!
-    const metadata = settings ? parseMetadata(value(settings), transport, source) : {}
+    const relative = path.relative(this.root, file).split(path.sep).join("/")
+    const metadata = settings ? parseMetadata(value(settings), transport, source, relative) : {}
+    if (metadata.declaredErrors === undefined && legacyErrors) {
+      metadata.declaredErrors = readDeclaredErrors(value(legacyErrors), relative, source)
+    }
     const descriptor: HandlerSchema = { metadata, definitions: parser.definitions }
+    const faultDeclaration = settings ?? legacyErrors
+    if (faultDeclaration) {
+      const node = parser.declaration(faultDeclaration, source)
+      const locations = source.getLineAndCharacterOfPosition(node.getStart(source))
+      descriptor.faultSource = { file: relative,
+        line: locations.line + 1, column: locations.character + 1 }
+    }
     if (input && output) {
       descriptor.input = parser.schema(value(input), 0)
       descriptor.output = parser.schema(value(output), 0)
@@ -120,9 +133,24 @@ function unwrap(expr: ts.Expression): ts.Expression {
   return expr
 }
 
-function parseMetadata(raw: ts.Expression, transport: string, source: ts.SourceFile): Metadata {
+function readDeclaredErrors(raw: ts.Expression, file: string, source: ts.SourceFile): string[] {
+  const value = unwrap(raw)
+  const fail = (): never => {
+    const where = source.getLineAndCharacterOfPosition(value.getStart(source))
+    throw new Error(`GRT503 ${file}:${where.line + 1}:${where.character + 1}: Declared public faults must be distinct literal codes`)
+  }
+  if (!ts.isArrayLiteralExpression(value)) return fail()
+  const codes = value.elements.map(item => {
+    if (!ts.isStringLiteral(item) || !errorID.test(item.text)) return fail()
+    return item.text
+  })
+  if (new Set(codes).size !== codes.length) return fail()
+  return codes
+}
+
+function parseMetadata(raw: ts.Expression, transport: string, source: ts.SourceFile, file: string): Metadata {
   const expr = unwrap(raw)
-  const fail = () => { throw new Error(`${source.fileName.split(path.sep).slice(-3).join("/")}: invalid static transport metadata`) }
+  const fail = () => { throw new Error(`${file}: invalid static transport metadata`) }
   if (!ts.isObjectLiteralExpression(expr)) return fail()
   const result: Metadata = {}
   const seen = new Set<string>()
@@ -133,13 +161,7 @@ function parseMetadata(raw: ts.Expression, transport: string, source: ts.SourceF
     seen.add(key)
     const value = unwrap(property.initializer)
     if (key === "declaredErrors") {
-      if (!ts.isArrayLiteralExpression(value)) return fail()
-      const errors = value.elements.map((item) => {
-        if (!ts.isStringLiteral(item) || !errorID.test(item.text)) return fail()
-        return item.text
-      })
-      if (new Set(errors).size !== errors.length) return fail()
-      result.declaredErrors = errors
+      result.declaredErrors = readDeclaredErrors(value, file, source)
       continue
     }
     if (!ts.isStringLiteral(value)) return fail()

@@ -105,3 +105,15 @@ func sortTypeScriptDiagnostics(rows []typeScriptDiagnostic) {
 		return strings.Compare(a.Message, b.Message)
 	})
 }
+
+var typeScriptContractPosition = regexp.MustCompile(`^(GRT50[1-4]) ([^:\n]+):([0-9]+):([0-9]+): ([^\n]+)$`)
+
+func typeScriptContractDiagnostic(err error) typeScriptDiagnostic {
+	match := typeScriptContractPosition.FindStringSubmatch(err.Error())
+	if match == nil || !filepath.IsLocal(match[2]) {
+		return typeScriptDiagnostic{Rule: "GRT401", Message: "Native transport schema cannot be projected", Remediation: err.Error()}
+	}
+	line, _ := strconv.Atoi(match[3])
+	column, _ := strconv.Atoi(match[4])
+	return typeScriptDiagnostic{Rule: match[1], File: filepath.ToSlash(match[2]), Line: line, Column: column, Message: match[5], Remediation: ruleGuidance[match[1]][1]}
+}

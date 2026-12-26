@@ -5,8 +5,10 @@ package acceptance_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -74,13 +76,24 @@ func TestExportedContracts(t *testing.T) {
 			for _, name := range []string{"quote", "estimate", "private"} {
 				run("generate", "service", "shipping/"+name)
 			}
+			estimate, private := "internal/shipping/app/estimate.go", "internal/shipping/app/private.go"
+			if lang == "typescript" {
+				estimate, private = "src/modules/shipping/app/estimate.ts", "src/modules/shipping/app/private.ts"
+			}
+			untouched := map[string][]byte{
+				estimate:    read(estimate),
+				private:     read(private),
+				"README.md": []byte("Handwritten walkthrough notes.\n"),
+			}
+			write("README.md", untouched["README.md"])
 			run("generate", "http", "shipping/quote")
 			run("generate", "mcp", "shipping/compare", "--uses", "Quote,Estimate", "--controller", "Estimates")
-			file, find, replacement := "internal/shipping/app/quote.go", "return value, ctx.Err()", `return "rated-" + value, ctx.Err()`
-			binary := []string{filepath.Join(project, "service")}
+			file, find, replacement := "internal/shipping/app/quote.go", "return value, ctx.Err()", `if value == "parcel" {
+					return "rated-" + value, ctx.Err()
+				}
+				return value, ctx.Err()`
 			if lang == "typescript" {
-				file, find, replacement = "src/modules/shipping/app/quote.ts", "Effect.succeed(value)", `Effect.succeed("rated-" + value)`
-				binary = []string{"node", "dist/index.js"}
+				file, find, replacement = "src/modules/shipping/app/quote.ts", "Effect.succeed(value)", `Effect.succeed(value === "parcel" ? "rated-" + value : value)`
 			}
 			before := read(file)
 			if bytes.Count(before, []byte(find)) != 1 {
@@ -89,6 +102,28 @@ func TestExportedContracts(t *testing.T) {
 			edited := bytes.Replace(before, []byte(find), []byte(replacement), 1)
 			write(file, edited)
 			run("wire")
+			stable := contractSourceSnapshot(t, project)
+			invoke(true, "generate", "service", "shipping/quote")
+			run("wire")
+			if actual := contractSourceSnapshot(t, project); !reflect.DeepEqual(stable, actual) {
+				t.Fatal("repeat generation or wiring changed source files")
+			}
+			if lang == "typescript" {
+				lock := read("package-lock.json")
+				runContractNative(t, project, env, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund")
+				if !bytes.Equal(lock, read("package-lock.json")) {
+					t.Fatal("npm ci changed the dependency lock")
+				}
+				runContractNative(t, project, env, "npm", "test")
+			} else {
+				lock := read("go.sum")
+				runContractNative(t, project, env, "go", "mod", "download")
+				runContractNative(t, project, env, "go", "mod", "verify")
+				runContractNative(t, project, env, "go", "test", "-mod=readonly", "./...")
+				if !bytes.Equal(lock, read("go.sum")) {
+					t.Fatal("native dependency verification changed go.sum")
+				}
+			}
 			openapi, tools := run("openapi", "--json"), run("mcp", "tools", "--json")
 			if !bytes.Equal(tools, run("tools", "--json")) {
 				t.Fatal("tool listing changed")
@@ -131,10 +166,93 @@ func TestExportedContracts(t *testing.T) {
 			if !bytes.Equal(edited, read(file)) {
 				t.Fatal("contract generation altered business logic")
 			}
-			base := startProfile(t, project, binary, env)
+			for path, expected := range untouched {
+				if !bytes.Equal(expected, read(path)) {
+					t.Fatalf("unrelated file changed: %s", path)
+				}
+			}
+			base := runContractArtifact(t, project, lang, read("dist/groot/manifest.json"), env)
 			checkBusinessAPI(t, base, openapi, tools)
 		})
 	}
+}
+
+func contractSourceSnapshot(t *testing.T, root string) map[string][32]byte {
+	t.Helper()
+	files := map[string][32]byte{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			switch entry.Name() {
+			case "node_modules", "dist", ".git":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[path] = sha256.Sum256(raw)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func runContractNative(t *testing.T, dir string, env []string, program string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), program, args...)
+	cmd.Dir, cmd.Env = dir, env
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s %v: %v\n%s", program, args, err, output)
+	}
+}
+
+func runContractArtifact(t *testing.T, project, language string, manifest []byte, env []string) string {
+	t.Helper()
+	var report struct {
+		Entrypoint string `json:"entrypoint"`
+	}
+	if err := json.Unmarshal(manifest, &report); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join("dist", "app")
+	entry, err := filepath.Rel(bundle, filepath.FromSlash(report.Entrypoint))
+	if err != nil || !filepath.IsLocal(entry) || entry == "." {
+		t.Fatalf("invalid delivery entrypoint %q", report.Entrypoint)
+	}
+	detached := filepath.Join(filepath.Dir(project), "detached delivery")
+	if err := os.CopyFS(detached, os.DirFS(filepath.Join(project, bundle))); err != nil {
+		t.Fatal(err)
+	}
+	binary := []string{filepath.Join(detached, entry)}
+	if language == "typescript" {
+		node, err := exec.LookPath("node")
+		if err != nil {
+			t.Fatal(err)
+		}
+		node, err = filepath.Abs(node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary = append([]string{node}, binary...)
+	}
+	emptyPath := filepath.Join(filepath.Dir(project), "empty executable path")
+	if err := os.Mkdir(emptyPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeEnv := []string{"PATH=" + emptyPath}
+	for _, variable := range env {
+		if !strings.HasPrefix(variable, "PATH=") {
+			runtimeEnv = append(runtimeEnv, variable)
+		}
+	}
+	return startProfile(t, detached, binary, runtimeEnv)
 }
 
 func checkBusinessAPI(t *testing.T, base string, openapi, tools []byte) {
@@ -203,8 +321,14 @@ func checkBusinessAPI(t *testing.T, base string, openapi, tools []byte) {
 	if err != nil || response.IsError {
 		t.Fatalf("MCP invocation failed: %v", err)
 	}
-	body, err := json.Marshal(response)
-	if err != nil || !bytes.Contains(body, []byte("rated-parcel")) {
-		t.Fatalf("MCP bypassed service: %s", body)
+	body, err := json.Marshal(response.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var comparison struct {
+		Results []string `json:"results"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil || !reflect.DeepEqual(comparison.Results, []string{"rated-parcel", "parcel"}) {
+		t.Fatalf("MCP bypassed Quote or Estimate: %s (%v)", body, err)
 	}
 }

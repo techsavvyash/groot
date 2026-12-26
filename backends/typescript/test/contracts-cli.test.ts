@@ -34,29 +34,44 @@ test("exports generated contracts without executing project code and rejects sta
       result.tools.tools.map((tool) => tool.name),
       ["shipping_quote"],
     )
+    const fault = run(root, "generate", "error", "shipping/invalid-order", "--kind", "invalid")
+    assert.equal(fault.status, 0, fault.stderr)
+    for (const transport of ["http", "mcp"] as const) {
+      const registration = run(root, "generate", transport, "shipping/estimate", "--uses", "Quote")
+      assert.equal(registration.status, 0, registration.stderr)
+    }
     for (const transport of ["http", "mcp"] as const) {
       const directory = path.join(root, "src/modules/shipping/adapters/inbound", transport)
       fs.mkdirSync(directory, { recursive: true })
-      const metadata = transport === "http" ? '{path:"/custom/quotes",summary:"Custom quote"}' : '{toolName:"custom_quote",summary:"Custom quote"}'
-      fs.writeFileSync(path.join(directory,"quote.ts"), `
-        import { Schema } from "effect"
+      const metadata = transport === "http" ? '{path:"/custom/quotes",summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}' : '{toolName:"custom_quote",summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}'
+      fs.writeFileSync(path.join(directory,"estimate.ts"), `
+        import { Effect, Schema } from "effect"
         const Code = Schema.String.pipe(Schema.check(Schema.isMinLength(3)))
         export const Input = Schema.Struct({ code: Code, items: Schema.optionalKey(Schema.Array(Schema.Number)) })
         export const Output = Schema.Struct({ accepted: Schema.Boolean })
         export const Metadata = ${metadata} as const
-        export const handle = () => { throw new Error("project handler executed") }
+        export const declaredErrors = [] as const
+        export const handle = (_service: unknown, _input: typeof Input.Type): Effect.Effect<typeof Output.Type> => { throw new Error("project handler executed") }
       `)
     }
     assert.equal(run(root,"wire").status,0)
     const custom=await contracts(root)
-    assert.equal(custom.openapi.paths["/v1/shipping/quote"],undefined)
+    assert.ok(custom.openapi.paths["/v1/shipping/quote"])
     const operation=custom.openapi.paths["/custom/quotes"] as {
-      post:{requestBody:{content:{"application/json":{schema:unknown}}}}
+      post:{"x-groot-errors"?: unknown; requestBody:{content:{"application/json":{schema:unknown}}}}
     }
     assert.match(JSON.stringify(operation.post.requestBody.content["application/json"].schema),/minLength/)
-    assert.deepEqual(custom.tools.tools.map(tool=>tool.name),["custom_quote"])
-    assert.match(JSON.stringify(custom.tools.tools[0]?.inputSchema),/minLength/)
-    assert.match(JSON.stringify(custom.tools.tools[0]?.outputSchema),/accepted/)
+    assert.deepEqual(custom.tools.tools.map(tool=>tool.name),["custom_quote", "shipping_quote"])
+    const richTool = custom.tools.tools.find(tool=>tool.name==="custom_quote")
+    assert.match(JSON.stringify(richTool?.inputSchema),/minLength/)
+    assert.match(JSON.stringify(richTool?.outputSchema),/accepted/)
+    assert.match(JSON.stringify(operation.post["x-groot-errors"]),/shipping.invalid_order/)
+    assert.match(JSON.stringify(richTool),/"groot.dev\/errors".*shipping.invalid_order/)
+    const catalog = path.join(root,"src/modules/shipping/errors.ts")
+    const definitions = fs.readFileSync(catalog, "utf8")
+    fs.writeFileSync(catalog, definitions.replace("shipping.invalid_order","shipping.other"))
+    await assert.rejects(contracts(root), /unsupported or stale|absent from its module catalog/)
+    fs.writeFileSync(catalog, definitions)
     fs.appendFileSync(path.join(root, "src/bootstrap/composition.generated.ts"), "// stale\n")
     await assert.rejects(contracts(root), /stale/)
   } finally {

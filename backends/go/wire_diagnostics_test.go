@@ -54,7 +54,7 @@ func initGraph() *first {
 		t.Fatal("Wire accepted a private constructor cycle")
 	}
 	diagnostics := wireGraphDiagnostics(root, string(output))
-	if len(diagnostics) != 1 || diagnostics[0].Rule != "GRT204" || diagnostics[0].File != "inject.go" || diagnostics[0].Line == 0 || diagnostics[0].Column == 0 || len(diagnostics[0].Chain) != 3 || diagnostics[0].Chain[0] != diagnostics[0].Chain[2] {
+	if len(diagnostics) != 1 || diagnostics[0].Rule != "GRT204" || diagnostics[0].File != "inject.go" || diagnostics[0].Line != 7 || diagnostics[0].Column == 0 || len(diagnostics[0].Chain) != 3 || diagnostics[0].Chain[0] != diagnostics[0].Chain[2] {
 		t.Fatalf("invalid cycle diagnostic: %+v\n%s", diagnostics, output)
 	}
 }

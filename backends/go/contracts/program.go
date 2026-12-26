@@ -7,7 +7,7 @@ import (
 	"github.com/techsavvyash/groot/internal/project"
 )
 
-func program(manifest project.Manifest, plan []entry, annotations string) string {
+func program(manifest project.Manifest, plan []entry, annotations string, protectedAccess bool) string {
 	var imports, calls strings.Builder
 	aliases := make(map[string]string)
 	for _, item := range plan {
@@ -33,6 +33,9 @@ func program(manifest project.Manifest, plan []entry, annotations string) string
 			}
 		}
 		fmt.Fprintf(&calls, "%s(%s)\n", function, strings.Join(args, ","))
+	}
+	if protectedAccess {
+		fmt.Fprintln(&calls, "groot.AnnotateAccess(rt)")
 	}
 	if annotations != "" {
 		fmt.Fprintf(&calls, "if err:=groot.AnnotateErrors(rt,%q);err!=nil{os.Exit(1)}\n", annotations)

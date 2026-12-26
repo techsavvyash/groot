@@ -6,6 +6,7 @@ import { parseDocument } from "yaml"
 import { inspect } from "./inspect.ts"
 import { nativeTypes, standardWireTypes } from "./model-types.ts"
 import { projectTransportSchemas } from "./schema-projection.ts"
+import { checkUncatalogedTaggedFailures, readFaultCatalog } from "./fault-catalog.ts"
 
 /** Project only source evidence into IR 2 sections. Unsupported analyses stay explicit. */
 export function model(root: string) {
@@ -269,6 +270,7 @@ export function model(root: string) {
     String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0,
   )
   const types: Record<string, unknown>[] = []
+  const nativeHandlerContracts = new Set<string>()
   const operations: Record<string, unknown>[] = [],
     routes: Record<string, unknown>[] = [],
     tools: Record<string, unknown>[] = [],
@@ -426,6 +428,7 @@ export function model(root: string) {
           for (const transport of ["http", "mcp"] as const) {
             if (!isExposed(transport)) continue
             const id = `${transport === "http" ? "route" : "tool"}:${feature.text}/${name.text}`
+            if (property(operation, "contract") || property(operation, "declaredErrors")) nativeHandlerContracts.add(id)
             const common = {
               ...standardWireTypes(`module:${feature.text}`,types),
               id,
@@ -504,78 +507,19 @@ export function model(root: string) {
     String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0,
   )
   const errors: Record<string, unknown>[] = []
+  const catalogTags = new Map<string, Set<string>>()
   for (const module of graph.modules) {
-    const feature = module.id.slice(7),
-      catalog = path.join(root, "src/modules", feature, "errors.ts")
-    if (!fs.existsSync(catalog)) continue
-    const source = ts.createSourceFile(
-      catalog,
-      fs.readFileSync(catalog, "utf8"),
-      ts.ScriptTarget.Latest,
-      true,
-    )
-    const faultAliases = new Set<string>()
-    for (const stmt of source.statements)
-      if (
-        ts.isImportDeclaration(stmt) &&
-        ts.isStringLiteral(stmt.moduleSpecifier) &&
-        stmt.moduleSpecifier.text === "@groot/typescript-runtime" &&
-        stmt.importClause?.namedBindings &&
-        ts.isNamedImports(stmt.importClause.namedBindings)
-      )
-        for (const item of stmt.importClause.namedBindings.elements)
-          if ((item.propertyName?.text ?? item.name.text) === "Fault")
-            faultAliases.add(item.name.text)
-    function scan(node: ts.Node): void {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        faultAliases.has(node.expression.expression.text) &&
-        node.expression.name.text === "catalog" &&
-        node.arguments[0] &&
-        ts.isArrayLiteralExpression(node.arguments[0])
-      )
-        for (const entry of node.arguments[0].elements) {
-          if (!ts.isObjectLiteralExpression(entry)) continue
-          const values: Record<string, string | number> = {}
-          for (const prop of entry.properties)
-            if (
-              ts.isPropertyAssignment(prop) &&
-              ts.isIdentifier(prop.name) &&
-              (ts.isStringLiteral(prop.initializer) ||
-                ts.isNumericLiteral(prop.initializer))
-            )
-              values[prop.name.text] = ts.isNumericLiteral(prop.initializer)
-                ? Number(prop.initializer.text)
-                : prop.initializer.text
-          if (
-            typeof values.tag !== "string" ||
-            typeof values.code !== "string" ||
-            typeof values.category !== "string" ||
-            typeof values.message !== "string"
-          )
-            continue
-          errors.push({
-            id: `error:${feature}/${values.tag}`,
-            code: values.code,
-            category: values.category,
-            message: values.message,
-            ...(typeof values.status === "number"
-              ? { status: values.status }
-              : {}),
-            outcome: values.category === "invalid" ? "rejected" : "failed",
-            source: {
-              file: path.relative(root, catalog).split(path.sep).join("/"),
-              line:
-                source.getLineAndCharacterOfPosition(entry.getStart()).line + 1,
-            },
-            evidence: "native",
-          })
-        }
-      ts.forEachChild(node, scan)
+    const feature = module.id.slice(7)
+    const catalog = readFaultCatalog(root, feature)
+    catalogTags.set(feature, new Set(catalog.map(entry => entry.definition.tag)))
+    for (const { definition: entry, source } of catalog) {
+      errors.push({
+        id: `error:${feature}/${entry.tag}`, moduleId: module.id,
+        code: entry.code, category: entry.category, message: entry.message, status: entry.status,
+        outcome: entry.category === "invalid" ? "rejected" : "failed",
+        source, evidence: "native",
+      })
     }
-    scan(source)
   }
   const diagnostics: Record<string, unknown>[] = []
   if (familyIncomplete) diagnostics.push({ rule: "groot.family.unsupported", severity: "error", message: "Cannot statically resolve provider family" })
@@ -590,6 +534,7 @@ export function model(root: string) {
       ...parsed.options,
       noEmit: true,
     })
+    checkUncatalogedTaggedFailures(root, program, catalogTags)
     nativeTypes(root,program,ports,modules,types)
     const checker = program.getTypeChecker()
     for (const module of modules) {
@@ -782,7 +727,7 @@ export function model(root: string) {
   requirements.sort(sortById)
   bindings.sort(sortById)
   // Uninspected sections are never presented as complete, even when empty.
-  projectTransportSchemas(root,routes,tools,operations,errors,types)
+  projectTransportSchemas(root,routes,tools,operations,errors,types,nativeHandlerContracts)
   const incomplete = [
     "modules",
     "ports",

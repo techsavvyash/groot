@@ -1,12 +1,14 @@
 import { createServer } from "node:http"
-import { NodeHttpServer, NodeRuntime } from "@effect/platform-node"
-import { Cause, Context, Effect, Exit, Layer, Option, Runtime, Schema } from "effect"
+import { NodeHttpServer, NodeRuntime, NodeStdio } from "@effect/platform-node"
+import { Cause, Context, Effect, Exit, Layer, Logger, Option, Runtime, Schema } from "effect"
 import * as Fault from "./fault.ts"
+import { documentAccess, operationAccess, publicErrors, toolContractMeta } from "./contract-public.ts"
 import * as Access from "./access.ts"
+import { stdioEnabled } from "./project.ts"
 import { observe, classifyCause, type Transport } from "./telemetry.ts"
 import type { Scope } from "effect"
 import type { CustomTransport } from "./transports.ts"
-import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai"
+import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import { HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import * as ByteSize from "effect/ByteSize"
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
@@ -55,25 +57,44 @@ function execute<E>(operation: Operation, value: unknown, transport: Transport, 
   return marked
 }
 
-function httpGroup(operation: Operation) {
+function httpGroup(operation: Operation, protectedAccess: boolean) {
   const id = operationName(operation)
   const method = operation.contract?.method ?? "POST"
   const path = operation.contract?.path ?? `/v1/${operation.feature}/${operation.name}`
-  return HttpApiGroup.make(id).add(HttpApiEndpoint.make(method)("execute", path, {
+  const declared = publicErrors(operation.faults ?? [], operation.declaredErrors ?? [])
+  const invalid = PublicInvalid.pipe(HttpApiSchema.status(400))
+  const unavailable = PublicUnavailable.pipe(HttpApiSchema.status(503))
+  const error = [
+    ...(declared.some(entry => entry.status === 400) ? [invalid] : []),
+    ...(declared.some(entry => entry.status === 503) ? [unavailable] : []),
+    HttpApiError.InternalServerErrorNoContent,
+  ]
+  let endpoint = HttpApiEndpoint.make(method)("execute", path, {
     payload: operation.contract?.input ?? Input,
     success: operation.contract?.output ?? Output,
-    error: [PublicInvalid.pipe(HttpApiSchema.status(400)), PublicUnavailable.pipe(HttpApiSchema.status(503)), HttpApiError.InternalServerErrorNoContent]
-  }).annotate(OpenApi.Identifier, id).middleware(RequestObservation))
+    error,
+  }).annotate(OpenApi.Identifier, id).middleware(RequestObservation)
+  if (operation.contract?.summary) endpoint = endpoint.annotate(OpenApi.Summary, operation.contract.summary)
+  if (protectedAccess || declared.length) endpoint = endpoint.annotate(OpenApi.Transform, spec => ({
+    ...(protectedAccess ? operationAccess(spec) : spec),
+    ...(declared.length ? { "x-groot-errors": declared } : {}),
+  }))
+  return HttpApiGroup.make(id).add(endpoint)
+}
+
+function businessAPI(protectedAccess: boolean) {
+  const api = HttpApi.make("Groot").annotate(OpenApi.Title, "Groot").annotate(OpenApi.Version, "1.0.0")
+  return protectedAccess ? api.annotate(OpenApi.Transform, documentAccess) : api
 }
 
 function httpRoutes(operations: readonly Operation[], policy?: Access.Policy) {
   const exposed = operations.filter((operation) => operation.http)
-  const api = HttpApi.make("Groot").annotate(OpenApi.Title, "Groot").annotate(OpenApi.Version, "1.0.0")
+  const api = businessAPI(Boolean(policy))
   const options = process.env.GROOT_ENV === "production" ? {} : { openapiPath: "/openapi.json" as const }
   const [first, ...rest] = exposed
   if (!first) return HttpApiBuilder.layer(api, options)
 
-  const exposedApi = api.add(httpGroup(first), ...rest.map(httpGroup))
+  const exposedApi = api.add(httpGroup(first, Boolean(policy)), ...rest.map(operation => httpGroup(operation, Boolean(policy))))
   const observation = Layer.succeed(RequestObservation, (effect, { group }) => {
     const operation = exposed.find(entry => operationName(entry) === group.identifier)
     return Effect.suspend(() => {
@@ -103,18 +124,20 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy) {
   )
 }
 
-function mcpTool(operation: Operation, policy?: Access.Policy) {
+function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" | "mcp-stdio" = "mcp") {
   const name = operation.contract?.toolName ?? operationName(operation)
-  const toolkit = Toolkit.make(Tool.make(name, {
+  const tool = Tool.make(name, {
     description: operation.contract?.summary ?? `Run ${operation.feature} ${operation.name}`,
     parameters: operation.contract?.input ?? Input,
     success: operation.contract?.output ?? Output,
     failure: PublicFailure
-  }))
+  })
+  const meta = toolContractMeta(publicErrors(operation.faults ?? [], operation.declaredErrors ?? []), Boolean(policy))
+  const toolkit = Toolkit.make(meta ? tool.annotate(Tool.Meta, meta) : tool)
   const required = [`operation:${operation.feature}/${operation.name}`, ...(operation.dependencies ?? [])]
   const decide = (headers: Readonly<Record<string, string | undefined>>) => {
     if (!policy) return Effect.succeed({ allowed: true, principal: { subject: "local", workspace: "" } } as Access.Decision)
-    return Effect.flatMap(Effect.serviceOption(Access.Current), current => Option.isSome(current) ? Access.authorize(policy, current.value, required) : Access.check(policy, credentialsFromHeaders(headers, "mcp", "", false), required))
+    return Effect.flatMap(Effect.serviceOption(Access.Current), current => Option.isSome(current) ? Access.authorize(policy, current.value, required) : Access.check(policy, credentialsFromHeaders(transport === "mcp-stdio" ? {} : headers, transport, "", false), required))
   }
   const observation = McpServer.middleware<{ provides: RequestMarker | McpDecision }>()((effect, { method, headers }) => Effect.suspend(() => {
     const marker = { ran: false }
@@ -124,7 +147,7 @@ function mcpTool(operation: Operation, policy?: Access.Policy) {
       return Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "mcp", Effect.fail("groot.invalid_request"), () => fault))
     }))
   }))
-  const visibility = McpServer.visibility(({ headers, method }) => method === "tools/call" ? Effect.succeed(true) : Effect.map(decide(headers), decision => decision.allowed))
+  const visibility = McpServer.visibility(({ headers, method }) => method === "tools/call" ? Effect.succeed(true) : Effect.flatMap(decide(headers), decision => transport === "mcp-stdio" && !decision.allowed && decision.status !== 403 ? Effect.fail(new McpSchema.InvalidRequest({ message: "Authentication required" })) : Effect.succeed(decision.allowed)))
   return McpServer.toolkit(toolkit).pipe(
     Layer.provide(visibility.layer),
     Layer.provide(observation.layer),
@@ -134,7 +157,7 @@ function mcpTool(operation: Operation, policy?: Access.Policy) {
   )
 }
 
-function credentialsFromHeaders(headers: Readonly<Record<string, string | undefined>>, transport: "http" | "mcp", peer: string, proxied: boolean): Access.Credentials {
+function credentialsFromHeaders(headers: Readonly<Record<string, string | undefined>>, transport: "http" | "mcp" | "mcp-stdio", peer: string, proxied: boolean): Access.Credentials {
   const match = /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? "")
   return { bearer: match?.[1] ?? "", requestedWorkspace: headers["x-groot-workspace"] ?? "", transport, peer, proxied }
 }
@@ -188,12 +211,13 @@ function listenAddress(raw: string): { host?: string; port: number } {
 export interface Startup { readonly operations: readonly Operation[]; readonly http: boolean; readonly mcp: boolean }
 export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly telemetry?: Layer.Layer<unknown, never, never>; readonly access?: Access.Policy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
   const program = Effect.scoped(Effect.gen(function* () {
+    const stdio = stdioEnabled()
     const address = listenAddress(process.env.GROOT_ADDR || "127.0.0.1:8080")
     const limit = (value: number | undefined, fallback: number) => { const result = value ?? fallback; if (!Number.isSafeInteger(result) || result <= 0) throw new Error("invalid runtime limit"); return result }
     const state: RuntimeState = { inflight: 0, draining: false, bodyBytes: limit(options.limits?.bodyBytes, 1048576), concurrent: limit(options.limits?.concurrent, 128), requestTimeoutMs: limit(options.limits?.requestTimeoutMs, 30000), drainTimeoutMs: limit(options.limits?.drainTimeoutMs, 10000) }
     const readyTimeoutMs = limit(options.limits?.readyTimeoutMs, 1000)
-    if (!options.access && address.host && !localHost(address.host)) return yield* Effect.fail(new Error("non-loopback listener requires an access policy"))
-    if (options.access && options.custom?.length) return yield* Effect.fail(new Error("custom transports require an integrated access policy"))
+    if (!stdio && !options.access && address.host && !localHost(address.host)) return yield* Effect.fail(new Error("non-loopback listener requires an access policy"))
+    if (options.access && options.custom?.some(entry => entry.layer)) return yield* Effect.fail(new Error("custom transports require an integrated access policy"))
     if (options.access && (typeof options.access.authenticate !== "function" || typeof options.access.authorize !== "function")) return yield* Effect.fail(new Error("invalid access policy"))
     const started = Effect.isEffect(operations) ? yield* operations : operations
     const profile: Startup = Array.isArray(started) ? { operations: started, http: true, mcp: true } : started as Startup
@@ -205,6 +229,11 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       if (operationIds.has(id)) throw new Error("duplicate operation registration")
       operationIds.add(id)
       Fault.declare(operation.faults ?? [], operation.declaredErrors ?? [])
+    }
+    if (stdio) {
+      if (!profile.mcp) return yield* Effect.fail(new Error("MCP transport is disabled"))
+      const registrations = Layer.mergeAll(Layer.empty, ...entries.filter(operation => operation.mcp).map(operation => mcpTool(operation, options.access, "mcp-stdio")))
+      return yield* Layer.launch(McpServer.layerStdio({ name: "Groot", version: "1.0.0", protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26], registrations, onStdinEnd: "drain", maxBufferSize: state.bodyBytes }).pipe(Layer.provide(NodeStdio.layer)))
     }
     const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.jsonUnsafe({ status: "ok" }))
     const notReady = HttpServerResponse.jsonUnsafe({ code: "groot.not_ready", message: "Not ready" }, { status: 503 })
@@ -221,8 +250,20 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
       registrations: Layer.mergeAll(Layer.empty, ...tools)
     })
+    const customLayers = (options.custom ?? []).flatMap(entry => {
+      if (entry.layer) return [entry.layer]
+      return (entry.routes ?? []).map(route => HttpRouter.add(route.method, route.path, Effect.gen(function* () {
+        if (options.access) {
+          const current = yield* Effect.serviceOption(Access.Current)
+          if (Option.isNone(current)) return HttpServerResponse.jsonUnsafe({ code: "groot.unauthenticated", message: "Authentication required" }, { status: 401 })
+          const decision = yield* Access.authorize(options.access, current.value, [route.operation, ...(route.dependencies ?? [])])
+          if (!decision.allowed) return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
+        }
+        return yield* Effect.catchCause(route.handler, () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.internal", message: "Internal error" }, { status: 500 })))
+      })))
+    })
     const server = HttpRouter.serve(
-      Layer.mergeAll(health, ready, admission(options.access, state), profile.http ? httpRoutes(entries, options.access) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...(options.custom ?? []).map(entry => entry.layer)),
+      Layer.mergeAll(health, ready, admission(options.access, state), profile.http ? httpRoutes(entries, options.access) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
       { disableLogger: true }
     ).pipe(Layer.provide(NodeHttpServer.layer(createServer, address)))
     yield* Layer.build(server)
@@ -233,7 +274,11 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     }))
     return yield* Effect.never
   }))
-  NodeRuntime.runMain(options.telemetry ? Effect.provide(program, options.telemetry) : program, {
+  const configured = options.telemetry ? Effect.provide(program, options.telemetry) : program
+  let stdioLogging = false
+  try { stdioLogging = stdioEnabled() } catch { /* Report invalid settings through the runtime. */ }
+  if (stdioLogging) console.log = (...values: unknown[]) => console.error(...values)
+  NodeRuntime.runMain(stdioLogging ? Effect.provideService(configured, Logger.LogToStderr, true) : configured, {
     teardown: (exit, onExit) => {
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) onExit(0)
       else Runtime.defaultTeardown(exit, onExit)
@@ -242,22 +287,25 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
 }
 
 /** Export contracts from the same native Effect schemas used by the live host. */
-export function exportContracts(operations: readonly Operation[]) {
+export function exportContracts(operations: readonly Operation[], protectedAccess = false) {
   const schema = (value: Schema.Constraint) => {
     const document = Schema.toJsonSchemaDocument(value, { onExcessProperty: "ignore" })
     return Object.keys(document.definitions).length ? { ...document.schema, $defs: document.definitions } : document.schema
   }
   return {
     openapi: (() => {
-      const api = HttpApi.make("Groot").annotate(OpenApi.Title, "Groot").annotate(OpenApi.Version, "1.0.0")
+      const api = businessAPI(protectedAccess)
       const [first, ...rest] = operations.filter(operation => operation.http)
-      return first ? OpenApi.fromApi(api.add(httpGroup(first), ...rest.map(httpGroup))) : OpenApi.fromApi(api)
+      return first ? OpenApi.fromApi(api.add(httpGroup(first, protectedAccess), ...rest.map(operation => httpGroup(operation, protectedAccess)))) : OpenApi.fromApi(api)
     })(),
-    tools: { tools: operations.filter(operation => operation.mcp).map(operation => ({
+    tools: { tools: operations.filter(operation => operation.mcp).map(operation => {
+      const meta = toolContractMeta(publicErrors(operation.faults ?? [], operation.declaredErrors ?? []), protectedAccess)
+      return {
+      ...(meta ? { _meta: meta } : {}),
       name: operation.contract?.toolName ?? operationName(operation), description: operation.contract?.summary ?? `Run ${operation.feature} ${operation.name}`,
       inputSchema: schema(operation.contract?.input ?? Input), outputSchema: schema(operation.contract?.output ?? Output),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
-    })) }
+    }}) }
   }
 }
 

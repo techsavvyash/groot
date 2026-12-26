@@ -66,6 +66,14 @@ test("uses the project TypeScript checker for Effect context requirements", () =
     assert.deepEqual(cycle?.chain, ["provider:payments/PaymentService", "provider:payments/StoreService"])
     assert.equal((cycle?.source as {file: string}).file, "src/modules/payments/service.ts")
     assert.ok((cycle?.source as {column: number}).column > 0)
+
+    fs.mkdirSync(path.join(dir, "errors"))
+    fs.writeFileSync(path.join(dir, "errors", "invalid.ts"),
+      'import { TaggedError as Failure } from "effect/Schema"; export class Invalid extends Failure<Invalid>()("Invalid", {}) {}')
+    assert.throws(() => model(root), /GRT502 .*errors\/invalid\.ts:1:.*Bind this exported tagged error/)
+    fs.writeFileSync(path.join(dir, "errors.ts"),
+      'import { Fault } from "@groot/typescript-runtime"; export const Errors = Fault.catalog([{tag:"Invalid",code:"payments.invalid",category:"invalid",status:400,message:"Invalid payment"}]);')
+    assert.equal(model(root).errors[0]?.code, "payments.invalid")
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 

@@ -19,10 +19,11 @@ import (
 
 // Application is the static application root. Legacy projects have no explicit root.
 type Application struct {
-	Explicit    bool
-	Name        string
-	ModulePaths []string
-	Hosts       []string
+	Explicit        bool
+	ProtectedAccess bool
+	Name            string
+	ModulePaths     []string
+	Hosts           []string
 }
 
 func ReadApplication(dir string) (Application, error) {
@@ -128,6 +129,16 @@ func (r configReader) applicationRoot() (Application, error) {
 			modules = field.Value
 		case "Transports":
 			transports = field.Value
+		case "Access":
+			expression := r.resolve(field.Value)
+			if id, ok := expression.(*ast.Ident); ok && r.TypesInfo.Uses[id] == types.Universe.Lookup("nil") {
+				break
+			}
+			address, ok := expression.(*ast.UnaryExpr)
+			if !ok || address.Op != token.AND {
+				return result, r.fail(field.Value, "declare the access policy with an explicit addressable value")
+			}
+			result.ProtectedAccess = true
 		}
 	}
 	if !familyName.MatchString(result.Name) || modules == nil || transports == nil {

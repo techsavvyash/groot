@@ -232,7 +232,7 @@ export function reachable<const M extends readonly [Declaration & Entry, ...(Dec
 export type Transport = { readonly kind: "http" | "mcp" } | CustomTransport
 export function transports(...entries: readonly Transport[]) {
   if (new Set(entries.map(entry => entry.kind)).size !== entries.length) throw new Error("Duplicate transport declaration")
-  return Object.freeze({ http: entries.some(entry => entry.kind === "http"), mcp: entries.some(entry => entry.kind === "mcp"), custom: Object.freeze(entries.filter((entry): entry is CustomTransport => "layer" in entry)) })
+  return Object.freeze({ http: entries.some(entry => entry.kind === "http"), mcp: entries.some(entry => entry.kind === "mcp"), custom: Object.freeze(entries.filter((entry): entry is CustomTransport => entry.kind !== "http" && entry.kind !== "mcp")) })
 }
 export function application<const M extends readonly (Declaration & Entry)[]>(declaration: { readonly name: string; readonly modules: M; readonly transports: ReturnType<typeof transports>; readonly access?: Policy | undefined; readonly limits?: Limits | undefined; readonly readiness?: readonly ReadyCheck[] | undefined }) {
   if (!declaration.name.trim()) throw new Error("An application requires a name")
