@@ -75,8 +75,11 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot plan`, `groot apply --expect ID` | [Preview and apply](docs/planning.md) the additive changes from `application.yaml`. |
 | `groot config list\|schema\|sync\|validate\|explain\|diff` | Manage [typed configuration](docs/configuration.md) and trace values to their sources. |
 | `groot test` | Run the native test suite from a generated project. |
+| `groot graph`, `groot impact ID`, `groot context ID` | [Inspect dependencies](docs/queries.md), follow reverse references, and select nearby facts. |
+| `groot diff --base FILE --fail-on breaking` | Compare the current service with a full snapshot or committed Git snapshot. |
+| `groot workspace check`, `groot storage check` | Validate workspace links and declared storage contracts. |
 | `groot wire` | Refresh Go Wire or generated TypeScript composition and settings. |
-| `groot check --json` | Check Go architecture and wiring or TypeScript declarations and types. A clean result prints `[]`. Omit the flag for text diagnostics. |
+| `groot check --json` | Check architecture, declarations, wiring and native types. A clean result prints `[]`. Omit the flag for text diagnostics. |
 | `groot dev` | Refresh wiring, build and serve once. Restart after edits. |
 | `groot run` | Build and serve only when existing wiring passes checks. |
 | `groot build` | Write `./service` for Go or compile TypeScript to `dist/`. |

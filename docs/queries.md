@@ -1,0 +1,80 @@
+---
+title: "16 · Inspect and review changes"
+---
+
+# Inspect a service before editing it
+
+Start from the [Shipping quickstart](quickstart.md). The same commands work in Go and Effect TypeScript. They inspect local architecture. No database or running service is needed.
+
+```sh
+groot inspect --full --json
+groot inspect providers --json
+groot inspect service operation:shipping/quote
+groot inspect errors
+groot inspect workflow
+groot graph --mermaid
+groot context operation:shipping/quote --json
+groot impact port:shipping/inbound/Quote --json
+```
+
+Use `context` for the declarations and edges around one ID. Use `impact` to follow reverse dependencies. A change in the Quote port can affect the provider, the HTTP route and the MCP tool. The graph uses `config:` followed by the fully qualified key for a configuration node.
+
+If a section appears under `incomplete`, read its diagnostics and native source before concluding that a caller or operation does not exist. [IR 2.0](ir-v2.md) explains the evidence model. The [CLI boundary test](https://github.com/techsavvyash/groot/blob/main/tests/architecture/check.py) exercises startup refusal and machine-readable diagnostics across both languages.
+
+## Review compatibility
+
+Capture the baseline before editing. Run the first command only after a successful inspection. Once a snapshot is committed you can compare with the corresponding Git object directly.
+
+```sh
+groot inspect --full --json > groot.ir.json
+groot diff --base groot.ir.json --json
+groot diff --base HEAD:groot.ir.json --fail-on breaking
+```
+
+A Git reference reads a committed snapshot. The default candidates are `groot.ir.json`, `.groot/ir.json` and `dist/groot/ir.json`. Use `REF:path/to/snapshot.json` for another file in the repository. The comparison leaves the checkout untouched. Keep deployment reports out of baseline files.
+
+| Change | What to review |
+| --- | --- |
+| An input field becomes mandatory | Older callers may omit it. |
+| A response field disappears | Clients may require it, even if the request is unchanged. |
+| A new response enum value appears | Check consumers that declare a closed set of accepted values. |
+| A required key loses its default | Recheck deployments that rely on the old default. |
+| A deadline becomes shorter | Review retry budgets and downstream latency separately from wire changes. |
+| An index or migration changes | Review data preservation, rollout and rollback separately from the service API. |
+
+Use `groot storage check` to validate the logical record, port, scope, key fields, physical representation, indexes and migration references when declared. This is a structural check. A real storage adapter still needs contract tests, concurrent writes and recovery exercises.
+
+## Inspect several applications together
+
+From the directory above two generated projects, add `groot.work.yaml`. The paths below are relative to that file.
+
+```yaml
+version: 1
+services:
+  - shipping
+  - rates
+```
+
+A module can declare service links in its `groot.model.yaml`. This example assumes the rates application has an operation with the stated ID.
+
+```yaml
+version: 2
+links:
+  - id: link:shipping/rates
+    fromId: operation:shipping/quote
+    toService: rates
+    toId: operation:rates/lookup
+    transport: http
+    timeoutMs: 300
+    retry: {attempts: 2, initialMs: 25, backoff: exponential}
+```
+
+```sh
+groot workspace inspect --json
+groot workspace graph --mermaid
+groot workspace check
+```
+
+Workspace graphs qualify local IDs with the application name. Unknown target applications and target IDs fail validation. These links express declared dependencies. They do not trace arbitrary calls through application code.
+
+[Public model](ir-v2.md) · [Generation workflow](planning.md) · [Verification](implementation.md)
