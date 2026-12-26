@@ -52,7 +52,7 @@ Use typed entities with explicit references. Derive reverse edges for impact que
 | Observability | Stable operation IDs, error codes, span names and bounded attributes. Actual traces stay in the telemetry backend. |
 | Runtime | Selected resources, middleware, transport hosts, lifecycle and health checks |
 
-The [IR 1.0 schema](ir-v1.md) covers the provider graph. The other models describe planned extensions. Prefer semantic identity over file paths. A source location helps a developer fix a problem and may change without changing the capability. Refuse duplicate IDs and dangling references. A public schema should have positive and negative fixtures in both languages before a stable release.
+The [IR 1.0 schema](ir-v1.md) covers the provider graph. The [2.0 application schema](ir-v2.md) covers all sections and records where analysis is incomplete. Prefer semantic identity over file paths. A source location helps a developer fix a problem and may change without changing the capability. Refuse duplicate IDs and dangling references. A public schema should have positive and negative fixtures in both languages before a stable release.
 
 ### Worked example
 
@@ -68,6 +68,6 @@ Compare two IR snapshots by ID and direction of data flow. A required request fi
 
 ## Part 2 · Generation plans
 
-An optional `application.yaml` will express desired architecture. It is distinct from `groot.yaml` project settings and deployment values. Plan edits against the current IR, preview the affected files, apply safe source edits and reanalyze. Confirm the requested graph change and preserve handwritten logic. A future `groot generate ... --dry-run --json` can provide this plan to an agent. The same indexes can power targeted context, dependency graphs and impact queries.
+Use [generation plans](planning.md) to preview, validate and apply changes to a live project. An optional `application.yaml` describes the desired services and transports. `groot generate ... --dry-run --json` gives a machine-readable plan for a single change. Groot stages the edit and checks the graph again before publishing it.
 
 [Continue to explicit providers →](providers.md)

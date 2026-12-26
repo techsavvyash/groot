@@ -8,7 +8,7 @@ title: "00 · Design overview"
 
 > **[Scaffold a Go or TypeScript service →](quickstart.md)**
 
-The Go CLI generates services with HTTP, OpenAPI and MCP over HTTP in both languages. Go uses Wire and supports MCP stdio. TypeScript uses Effect Layers. Both backends emit [IR 1.0](ir-v1.md).
+The Go CLI generates services with HTTP, OpenAPI and MCP over HTTP in both languages. Go uses Wire and supports MCP stdio. TypeScript uses Effect Layers. Both backends emit [IR 1.0](ir-v1.md). See the [2.0 model](ir-v2.md) for the extended application schema and [generation plans](planning.md) for previewing changes.
 
 [Implementation checklist and verification](implementation.md) tracks which parts of this design have passed acceptance tests.
 

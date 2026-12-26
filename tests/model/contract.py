@@ -1,0 +1,82 @@
+"""Public IR 2.0 conformance. Native extraction and graph semantics have separate tests."""
+from copy import deepcopy
+import json
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+
+def load(name):
+    return json.loads((ROOT / name).read_text())
+
+
+def portable(document):
+    normalized = deepcopy(document)
+    del normalized["language"]
+    for item in normalized["providers"]:
+        del item["constructor"]
+    for section in ("modules", "families", "providers", "requirements"):
+        for item in normalized[section]:
+            del item["source"]
+    return normalized
+
+
+def check():
+    spec = load("spec/ir/v2/application.schema.json")
+    Draft202012Validator.check_schema(spec)
+    validator = Draft202012Validator(spec)
+    for name, shape in load("spec/config/v1/definitions.schema.json")["$defs"].items():
+        assert spec["$defs"][name] == shape, "config schema diverged"
+    go = load("tests/model/go.json")
+    ts = load("tests/model/typescript.json")
+    assert portable(go) == portable(ts)
+    paths = [
+        (["irVersion"], "1.0"),
+        (["language"], "javascript"),
+        (["modules", 0, "source", "file"], "/home/user/payments"),
+        (["modules", 0, "source", "file"], "a/../b.go"),
+        (["modules", 0, "source", "file"], "a/./b.go"),
+        (["modules", 0, "source", "file"], "a\\b.go"),
+        (["providers", 0, "scope"], "request"),
+        (["providers", 0, "secret"], "unexpected"),
+        (["requirements", 0, "portId"], "operation:checkout/refund"),
+        (["bindings", 0, "targetId"], "port:payments/inbound/Charger"),
+        (["families", 0, "candidates"], []),
+        (["configuration", 4, "default"], "do-not-include"),
+        (["configuration", 3, "lifecycle"], "reloadable"),
+        (["types", 0, "space"], "unknown"),
+        (["types", 1, "fields", 0, "optional"], "yes"),
+        (["routes", 0, "path", "kind"], "compute"),
+        (["routes", 0, "path", "parts", 0, "value"], "resolved"),
+        (["tools", 0, "name"], "untyped"),
+        (["errors", 0, "code"], "no namespace"),
+        (["storage", 0, "implementations", 1, "indexes", 0, "fields"], []),
+        (["workflows", 0, "steps", 5, "retry", "attempts"], 0),
+        (["links", 0, "timeoutMs"], -2),
+        (["telemetry", 0, "traceId"], "unbounded"),
+        (["telemetry", 0, "attributes"], ["code", "code"]),
+        (["incomplete"], ["ports", "ports"]),
+        (["diagnostics"], [{"message": "missing severity and rule"}]),
+    ]
+    for sample in (go, ts):
+        validator.validate(sample)
+        for path, value in paths:
+            mutated = deepcopy(sample)
+            target = mutated
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            assert not validator.is_valid(mutated), f"accepted {path} = {value}"
+        for key in list(sample):
+            missing = deepcopy(sample)
+            del missing[key]
+            assert not validator.is_valid(missing), f"accepted missing section {key}"
+        assert not validator.is_valid({**sample, "unknown": 1})
+    print(f"IR 2.0 public schema passed for both languages ({2*(len(paths)+len(go)+2)} cases)")
+
+
+if __name__ == "__main__":
+    check()

@@ -1,0 +1,526 @@
+{
+  "irVersion": "2.0",
+  "name": "checkout",
+  "language": "go",
+  "incomplete": [
+    "links"
+  ],
+  "modules": [
+    {
+      "id": "module:payments",
+      "imports": [],
+      "exports": [
+        "port:payments/inbound/Charger"
+      ],
+      "source": {
+        "file": "internal/payments/module.go",
+        "line": 4
+      }
+    }
+  ],
+  "ports": [
+    {
+      "id": "port:payments/inbound/Charger",
+      "moduleId": "module:payments",
+      "direction": "inbound"
+    },
+    {
+      "id": "port:payments/outbound/Journal",
+      "moduleId": "module:payments",
+      "direction": "outbound"
+    },
+    {
+      "id": "port:payments/outbound/ReadJournal",
+      "moduleId": "module:payments",
+      "direction": "outbound"
+    }
+  ],
+  "providers": [
+    {
+      "id": "provider:payments/Charger",
+      "moduleId": "module:payments",
+      "constructor": "example.com/checkout/internal/payments.NewCharger",
+      "scope": "application",
+      "portIds": [
+        "port:payments/inbound/Charger"
+      ],
+      "source": {
+        "file": "internal/payments/module.go",
+        "line": 6
+      }
+    },
+    {
+      "id": "provider:payments/journal/memory",
+      "moduleId": "module:payments",
+      "constructor": "example.com/checkout/internal/payments.NewMemoryJournal",
+      "scope": "application",
+      "portIds": [
+        "port:payments/outbound/Journal",
+        "port:payments/outbound/ReadJournal"
+      ],
+      "source": {
+        "file": "internal/payments/module.go",
+        "line": 9
+      }
+    },
+    {
+      "id": "provider:payments/journal/postgres",
+      "moduleId": "module:payments",
+      "constructor": "example.com/checkout/internal/payments.NewPostgresJournal",
+      "scope": "application",
+      "portIds": [
+        "port:payments/outbound/Journal",
+        "port:payments/outbound/ReadJournal"
+      ],
+      "source": {
+        "file": "internal/payments/module.go",
+        "line": 10
+      }
+    }
+  ],
+  "requirements": [
+    {
+      "id": "requirement:payments/Charger/Journal",
+      "consumerId": "provider:payments/Charger",
+      "portId": "port:payments/outbound/Journal",
+      "source": {
+        "file": "internal/payments/module.go",
+        "line": 6
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "requirementId": "requirement:payments/Charger/Journal",
+      "targetId": "family:payments/journal"
+    }
+  ],
+  "families": [
+    {
+      "id": "family:payments/journal",
+      "moduleId": "module:payments",
+      "portIds": [
+        "port:payments/outbound/Journal",
+        "port:payments/outbound/ReadJournal"
+      ],
+      "selectorKey": "payments.storage.provider",
+      "candidates": [
+        {
+          "name": "memory",
+          "providerId": "provider:payments/journal/memory"
+        },
+        {
+          "name": "postgres",
+          "providerId": "provider:payments/journal/postgres"
+        }
+      ],
+      "source": {
+        "file": "internal/payments/module.go",
+        "line": 7
+      }
+    }
+  ],
+  "configuration": [
+    {
+      "key": "payments.allow_refunds",
+      "type": "bool",
+      "default": false,
+      "lifecycle": "reloadable"
+    },
+    {
+      "key": "payments.max_amount",
+      "type": "int64",
+      "min": 1,
+      "default": 100000,
+      "lifecycle": "reloadable"
+    },
+    {
+      "key": "payments.route_prefix",
+      "type": "string",
+      "default": "/v1",
+      "lifecycle": "startup"
+    },
+    {
+      "key": "payments.storage.provider",
+      "type": "provider",
+      "values": [
+        "memory",
+        "postgres"
+      ],
+      "default": "memory",
+      "lifecycle": "startup"
+    },
+    {
+      "key": "postgres.dsn",
+      "type": "string",
+      "sensitive": true,
+      "required": true,
+      "when": {
+        "key": "payments.storage.provider",
+        "equals": "postgres"
+      },
+      "lifecycle": "startup"
+    },
+    {
+      "key": "postgres.max_connections",
+      "type": "int",
+      "default": 5,
+      "min": 1,
+      "lifecycle": "startup"
+    }
+  ],
+  "types": [
+    {
+      "id": "type:payments/Amount",
+      "moduleId": "module:payments",
+      "space": "domain",
+      "kind": "scalar",
+      "representation": "int64",
+      "constraints": {
+        "min": 1,
+        "max": "9223372036854775807"
+      }
+    },
+    {
+      "id": "type:payments/Charge",
+      "moduleId": "module:payments",
+      "space": "domain",
+      "kind": "record",
+      "fields": [
+        {
+          "name": "amount",
+          "typeId": "type:payments/Amount",
+          "optional": false,
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "id": "type:payments/Column",
+      "moduleId": "module:payments",
+      "space": "storage",
+      "kind": "scalar",
+      "representation": "BIGINT"
+    },
+    {
+      "id": "type:payments/Decimal",
+      "moduleId": "module:payments",
+      "space": "wire",
+      "kind": "scalar",
+      "representation": "string",
+      "constraints": {
+        "pattern": "^[1-9][0-9]*$"
+      }
+    },
+    {
+      "id": "type:payments/Payload",
+      "moduleId": "module:payments",
+      "space": "wire",
+      "kind": "record",
+      "fields": [
+        {
+          "name": "amount",
+          "typeId": "type:payments/Decimal",
+          "optional": false,
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "id": "type:payments/Row",
+      "moduleId": "module:payments",
+      "space": "storage",
+      "kind": "record",
+      "fields": [
+        {
+          "name": "amount_minor",
+          "typeId": "type:payments/Column",
+          "optional": false,
+          "nullable": false
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "id": "operation:payments/charge",
+      "moduleId": "module:payments",
+      "kind": "command",
+      "portIds": [
+        "port:payments/inbound/Charger"
+      ],
+      "inputTypeId": "type:payments/Charge",
+      "outputTypeId": "type:payments/Charge",
+      "errorIds": [
+        "error:payments/declined"
+      ],
+      "permissions": [
+        "payments:write"
+      ],
+      "idempotent": true
+    }
+  ],
+  "hosts": [
+    {
+      "id": "host:http",
+      "transport": "http",
+      "enabled": true,
+      "health": [
+        "/healthz"
+      ],
+      "middleware": [
+        "authorization"
+      ]
+    },
+    {
+      "id": "host:mcp",
+      "transport": "mcp",
+      "enabled": true
+    }
+  ],
+  "routes": [
+    {
+      "id": "route:payments/charge",
+      "moduleId": "module:payments",
+      "operationId": "operation:payments/charge",
+      "hostId": "host:http",
+      "method": "POST",
+      "path": {
+        "kind": "concat",
+        "parts": [
+          {
+            "kind": "config",
+            "key": "payments.route_prefix"
+          },
+          {
+            "kind": "literal",
+            "value": "/payments"
+          }
+        ]
+      },
+      "inputTypeId": "type:payments/Payload",
+      "outputTypeId": "type:payments/Payload",
+      "errorIds": [
+        "error:payments/declined"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "id": "tool:payments/charge",
+      "moduleId": "module:payments",
+      "operationId": "operation:payments/charge",
+      "hostId": "host:mcp",
+      "name": {
+        "kind": "literal",
+        "value": "payments_charge"
+      },
+      "errorIds": [
+        "error:payments/declined"
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "id": "error:payments/declined",
+      "moduleId": "module:payments",
+      "code": "payments.declined",
+      "message": "Payment declined",
+      "category": "invalid",
+      "status": 400,
+      "outcome": "rejected"
+    }
+  ],
+  "events": [
+    {
+      "id": "event:payments/charged",
+      "moduleId": "module:payments",
+      "name": "payments.charged",
+      "version": "1",
+      "payloadTypeId": "type:payments/Payload",
+      "producerId": "operation:payments/charge",
+      "delivery": "at-least-once"
+    }
+  ],
+  "workflows": [
+    {
+      "id": "workflow:payments/charge",
+      "moduleId": "module:payments",
+      "operationId": "operation:payments/charge",
+      "evidence": "declared",
+      "complete": true,
+      "steps": [
+        {
+          "id": "step:charge/verify",
+          "kind": "authorize"
+        },
+        {
+          "id": "step:charge/begin",
+          "kind": "begin",
+          "transaction": "charge"
+        },
+        {
+          "id": "step:charge/save",
+          "kind": "write",
+          "transaction": "charge",
+          "targetId": "storage:payments/journal"
+        },
+        {
+          "id": "step:charge/pending",
+          "kind": "enqueue",
+          "transaction": "charge",
+          "targetId": "event:payments/charged"
+        },
+        {
+          "id": "step:charge/commit",
+          "kind": "commit",
+          "transaction": "charge"
+        },
+        {
+          "id": "step:charge/send",
+          "kind": "publish",
+          "targetId": "event:payments/charged",
+          "retry": {
+            "attempts": 4,
+            "initialMs": 200,
+            "backoff": "exponential"
+          },
+          "timeoutMs": 1000
+        },
+        {
+          "id": "step:charge/undo",
+          "kind": "rollback",
+          "transaction": "charge"
+        },
+        {
+          "id": "step:charge/end",
+          "kind": "end"
+        }
+      ],
+      "edges": [
+        {
+          "from": "step:charge/verify",
+          "to": "step:charge/begin",
+          "on": "success"
+        },
+        {
+          "from": "step:charge/begin",
+          "to": "step:charge/save",
+          "on": "success"
+        },
+        {
+          "from": "step:charge/save",
+          "to": "step:charge/pending",
+          "on": "success"
+        },
+        {
+          "from": "step:charge/save",
+          "to": "step:charge/undo",
+          "on": "failure"
+        },
+        {
+          "from": "step:charge/pending",
+          "to": "step:charge/undo",
+          "on": "failure"
+        },
+        {
+          "from": "step:charge/pending",
+          "to": "step:charge/commit",
+          "on": "success"
+        },
+        {
+          "from": "step:charge/commit",
+          "to": "step:charge/send",
+          "on": "success"
+        },
+        {
+          "from": "step:charge/send",
+          "to": "step:charge/end",
+          "on": "success"
+        },
+        {
+          "from": "step:charge/undo",
+          "to": "step:charge/end",
+          "on": "success"
+        }
+      ]
+    }
+  ],
+  "storage": [
+    {
+      "id": "storage:payments/journal",
+      "moduleId": "module:payments",
+      "portId": "port:payments/outbound/Journal",
+      "recordTypeId": "type:payments/Charge",
+      "guarantees": [
+        "atomic-outbox",
+        "unique-key"
+      ],
+      "consistency": "strong",
+      "implementations": [
+        {
+          "providerId": "provider:payments/journal/memory",
+          "engine": "memory"
+        },
+        {
+          "providerId": "provider:payments/journal/postgres",
+          "engine": "postgres",
+          "object": "charges",
+          "recordTypeId": "type:payments/Row",
+          "indexes": [
+            {
+              "name": "amount_idx",
+              "fields": [
+                "amount_minor"
+              ],
+              "unique": false
+            }
+          ],
+          "migrations": [
+            {
+              "id": "001",
+              "source": {
+                "file": "migrations/001.sql",
+                "line": 1
+              },
+              "destructive": false,
+              "reversible": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "id": "link:payments/receipt",
+      "fromId": "event:payments/charged",
+      "toService": "receipts",
+      "toId": "operation:receipts/create",
+      "transport": "queue",
+      "queue": "charged",
+      "timeoutMs": 3000,
+      "retry": {
+        "attempts": 3
+      }
+    }
+  ],
+  "telemetry": [
+    {
+      "id": "telemetry:duration",
+      "kind": "histogram",
+      "name": "groot.operation.duration",
+      "unit": "s",
+      "attributes": [
+        "transport",
+        "operation",
+        "outcome",
+        "code"
+      ],
+      "operationIds": [
+        "operation:payments/charge"
+      ]
+    }
+  ],
+  "diagnostics": []
+}

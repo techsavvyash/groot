@@ -28,6 +28,7 @@ for schema in ../spec/*/v*/*.schema.json; do
   cp "$schema" "$out"
 done
 cp ../tests/conformance/{go,typescript}.json public/spec/ir/v1/
+cp ../tests/model/{go,typescript}.json public/spec/ir/v2/
 if [[ "${1:-}" == "--serve" ]]; then
   node -e '
     const serve = require("serve-handler")

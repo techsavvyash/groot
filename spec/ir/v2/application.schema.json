@@ -1,0 +1,714 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groot-docs.vercel.app/spec/ir/v2/application.schema.json",
+  "title": "Groot application IR 2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "irVersion",
+    "name",
+    "language",
+    "incomplete",
+    "modules",
+    "ports",
+    "providers",
+    "requirements",
+    "bindings",
+    "families",
+    "configuration",
+    "types",
+    "operations",
+    "hosts",
+    "routes",
+    "tools",
+    "errors",
+    "events",
+    "workflows",
+    "storage",
+    "links",
+    "telemetry",
+    "diagnostics"
+  ],
+  "properties": {
+    "irVersion": {"const":"2.0"},
+    "name": {"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+    "language": {"enum":["go","typescript"]},
+    "incomplete": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "modules",
+          "ports",
+          "providers",
+          "requirements",
+          "bindings",
+          "families",
+          "configuration",
+          "types",
+          "operations",
+          "hosts",
+          "routes",
+          "tools",
+          "errors",
+          "events",
+          "workflows",
+          "storage",
+          "links",
+          "telemetry"
+        ]
+      }
+    },
+    "modules": {"type":"array","items":{"$ref":"#/$defs/module"}},
+    "ports": {"type":"array","items":{"$ref":"#/$defs/port"}},
+    "providers": {"type":"array","items":{"$ref":"#/$defs/provider"}},
+    "requirements": {"type":"array","items":{"$ref":"#/$defs/requirement"}},
+    "bindings": {"type":"array","items":{"$ref":"#/$defs/binding"}},
+    "families": {"type":"array","items":{"$ref":"#/$defs/family"}},
+    "configuration": {"type":"array","items":{"$ref":"#/$defs/definition"}},
+    "types": {"type":"array","items":{"$ref":"#/$defs/type"}},
+    "operations": {"type":"array","items":{"$ref":"#/$defs/operation"}},
+    "hosts": {"type":"array","items":{"$ref":"#/$defs/host"}},
+    "routes": {"type":"array","items":{"$ref":"#/$defs/route"}},
+    "tools": {"type":"array","items":{"$ref":"#/$defs/tool"}},
+    "errors": {"type":"array","items":{"$ref":"#/$defs/error"}},
+    "events": {"type":"array","items":{"$ref":"#/$defs/event"}},
+    "workflows": {"type":"array","items":{"$ref":"#/$defs/workflow"}},
+    "storage": {"type":"array","items":{"$ref":"#/$defs/storage"}},
+    "links": {"type":"array","items":{"$ref":"#/$defs/link"}},
+    "telemetry": {"type":"array","items":{"$ref":"#/$defs/telemetry"}},
+    "diagnostics": {"type":"array","items":{"$ref":"#/$defs/diagnostic"}}
+  },
+  "$defs": {
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file","line"],
+      "properties": {
+        "file": {"type": "string", "pattern": "^[^/:\\\\\\x00-\\x1f]+(/[^/:\\\\\\x00-\\x1f]+)*$", "not": {"pattern": "(^|/)\\.{1,2}(/|$)"}},
+        "line": {"type":"integer","minimum":1},
+        "column": {"type":"integer","minimum":1}
+      }
+    },
+    "key": {"type":"string","pattern":"^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*$"},
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"key":{"$ref":"#/$defs/key"},"equals":{"type":"string","minLength":1}},
+      "required": ["key","equals"]
+    },
+    "definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key","type","lifecycle"],
+      "properties": {
+        "key": {"$ref":"#/$defs/key"},
+        "type": {"enum":["string","int","int64","bool","duration","enum","provider"]},
+        "description": {"type":"string"},
+        "default": {"type":["integer","string","boolean"]},
+        "required": {"type":"boolean"},
+        "sensitive": {"type":"boolean"},
+        "lifecycle": {"enum":["startup","reloadable"]},
+        "min": {"type":"integer"},
+        "max": {"type":"integer"},
+        "aliases": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"anyOf":[{"$ref":"#/$defs/key"},{"type":"string","pattern":"^GROOT_[A-Z0-9_]+$"}]}
+        },
+        "values": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "when": {"$ref":"#/$defs/condition"}
+      },
+      "allOf": [
+        {
+          "if": {"required":["sensitive"],"properties":{"sensitive":{"const":true}}},
+          "then": {"not":{"required":["default"]}}
+        },
+        {"if":{"properties":{"type":{"const":"provider"}}},"then":{"properties":{"lifecycle":{"const":"startup"}}}},
+        {
+          "if": {"properties":{"type":{"enum":["enum","provider"]}}},
+          "then": {"required":["values"]},
+          "else": {"not":{"required":["values"]}}
+        },
+        {"if":{"properties":{"type":{"const":"bool"}}},"then":{"properties":{"default":{"type":"boolean"}}}},
+        {
+          "if": {"properties":{"type":{"enum":["string","duration","provider","enum"]}}},
+          "then": {"properties":{"default":{"type":"string"}}}
+        },
+        {
+          "if": {"properties":{"type":{"enum":["int","int64"]}}},
+          "then": {"properties":{"default":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^-?[0-9]+$"}]}}}
+        }
+      ]
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","imports","exports"],
+      "properties": {
+        "id": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "imports": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "exports": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^port:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "port": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","direction"],
+      "properties": {
+        "id": {"type":"string","pattern":"^port:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "direction": {"enum":["inbound","outbound"]},
+        "methods": {"type":"array","items":{"$ref":"#/$defs/method"}},
+        "visibility": {"enum":["private","exported"]},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "method": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name","inputs","outputs"],
+      "properties": {
+        "name": {"type":"string","minLength":1},
+        "inputs": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "outputs": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "errorIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^error:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","constructor","scope","portIds","source"],
+      "properties": {
+        "id": {"type":"string","pattern":"^provider:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "constructor": {"type":"string","pattern":"^[^\\s]+$"},
+        "scope": {"const":"application"},
+        "portIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^port:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "kind": {"enum":["service","adapter","resource","candidate"]},
+        "configKeys": {"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/key"}},
+        "cleanup": {"type":"boolean"},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","consumerId","portId"],
+      "properties": {
+        "id": {"type":"string","pattern":"^requirement:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "consumerId": {"type":"string","pattern":"^[a-z]+:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "portId": {"type":"string","pattern":"^port:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requirementId","targetId"],
+      "properties": {
+        "requirementId": {"type":"string","pattern":"^requirement:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "targetId": {
+          "oneOf": [
+            {"type":"string","pattern":"^provider:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+            {"type":"string","pattern":"^family:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+          ]
+        },
+        "source": {"$ref":"#/$defs/location"}
+      }
+    },
+    "family": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","portIds","selectorKey","candidates","source"],
+      "properties": {
+        "id": {"type":"string","pattern":"^family:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "portIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^port:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "selectorKey": {"$ref":"#/$defs/key"},
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name","providerId"],
+            "properties": {
+              "name": {"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+              "providerId": {"type":"string","pattern":"^provider:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+            }
+          }
+        },
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "expression": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","value"],
+          "properties": {"kind":{"const":"literal"},"value":{"type":["string","boolean","integer"]}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","key"],
+          "properties": {"kind":{"const":"config"},"key":{"$ref":"#/$defs/key"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","parts"],
+          "properties": {"kind":{"const":"concat"},"parts":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/expression"}}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","reason"],
+          "properties": {"kind":{"enum":["unresolved","invalid"]},"reason":{"type":"string","minLength":1}}
+        }
+      ]
+    },
+    "type": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","space","kind"],
+      "properties": {
+        "id": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "space": {"enum":["domain","wire","storage"]},
+        "kind": {
+          "enum": [
+            "scalar",
+            "record",
+            "list",
+            "map",
+            "set",
+            "tuple",
+            "enum",
+            "alias",
+            "union",
+            "opaque",
+            "reference",
+            "generic",
+            "parameter"
+          ]
+        },
+        "name": {"type":"string","minLength":1},
+        "baseTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "keyTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "elementTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "memberTypeIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "argumentTypeIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "representation": {"type":"string","minLength":1},
+        "format": {"type":"string","minLength":1},
+        "values": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":["string","boolean","integer"]}},
+        "fields": {"type":"array","items":{"$ref":"#/$defs/field"}},
+        "constraints": {"$ref":"#/$defs/constraints"},
+        "nullable": {"type":"boolean"},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name","typeId","optional","nullable"],
+      "properties": {
+        "name": {"type":"string","minLength":1},
+        "typeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "optional": {"type":"boolean"},
+        "nullable": {"type":"boolean"},
+        "constraints": {"$ref":"#/$defs/constraints"},
+        "source": {"$ref":"#/$defs/location"}
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "min": {"type":["number","string"]},
+        "max": {"type":["number","string"]},
+        "minLength": {"type":"integer","minimum":0},
+        "maxLength": {"type":"integer","minimum":0},
+        "pattern": {"type":"string","minLength":1},
+        "unique": {"type":"boolean"},
+        "precision": {"type":"integer","minimum":1},
+        "scale": {"type":"integer","minimum":0}
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule","severity","message"],
+      "properties": {
+        "rule": {"type":"string","minLength":1},
+        "severity": {"enum":["error","warning","info"]},
+        "message": {"type":"string","minLength":1},
+        "entityId": {"type":"string","pattern":"^[a-z]+:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "source": {"$ref":"#/$defs/location"},
+        "chain": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^[a-z]+:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "remediation": {"type":"string","minLength":1}
+      }
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","transport","enabled"],
+      "properties": {
+        "id": {"type":"string","pattern":"^host:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "transport": {"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+        "enabled": {"type":"boolean"},
+        "profile": {"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+        "middleware": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "health": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "graceMs": {"type":"integer","minimum":0},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","kind","portIds"],
+      "properties": {
+        "id": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "kind": {"enum":["command","query","operation","event"]},
+        "portIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^port:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "inputTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "outputTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "errorIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^error:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "permissions": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "timeoutMs": {"type":"integer","minimum":1},
+        "idempotent": {"type":"boolean"},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","code","category","message"],
+      "properties": {
+        "id": {"type":"string","pattern":"^error:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+        "code": {"type":"string","pattern":"^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"},
+        "category": {"type":"string","minLength":1},
+        "message": {"type":"string","minLength":1},
+        "status": {"type":"integer","minimum":400,"maximum":599},
+        "outcome": {"enum":["rejected","failed"]},
+        "retryable": {"type":"boolean"},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","operationId","hostId","method","path"],
+      "properties": {
+        "id": {"type":"string","pattern":"^route:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "operationId": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "hostId": {"type":"string","pattern":"^host:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "handler": {"type":"string","minLength":1},
+        "inputTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "outputTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "errorIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^error:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "permissions": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "description": {"type":"string","minLength":1},
+        "method": {"enum":["GET","PUT","POST","PATCH","DELETE","HEAD","OPTIONS","TRACE","CONNECT"]},
+        "path": {"$ref":"#/$defs/expression"},
+        "status": {"type":"integer","minimum":100,"maximum":599},
+        "middleware": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","operationId","hostId","name"],
+      "properties": {
+        "id": {"type":"string","pattern":"^tool:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "operationId": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "hostId": {"type":"string","pattern":"^host:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "handler": {"type":"string","minLength":1},
+        "inputTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "outputTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "errorIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^error:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "permissions": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "description": {"type":"string","minLength":1},
+        "name": {"$ref":"#/$defs/expression"},
+        "readOnly": {"type":"boolean"},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","name","version","payloadTypeId"],
+      "properties": {
+        "id": {"type":"string","pattern":"^event:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "name": {"type":"string","minLength":1},
+        "version": {"type":"string","minLength":1},
+        "payloadTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "producerId": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "consumers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "channel": {"type":"string","minLength":1},
+        "delivery": {"enum":["at-least-once","at-most-once","best-effort"]},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "retry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempts"],
+      "properties": {
+        "attempts": {"type":"integer","minimum":1},
+        "initialMs": {"type":"integer","minimum":0},
+        "maxMs": {"type":"integer","minimum":0},
+        "backoff": {"enum":["fixed","exponential"]},
+        "jitter": {"type":"boolean"}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","kind"],
+      "properties": {
+        "id": {"type":"string","pattern":"^step:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "kind": {
+          "enum": [
+            "start",
+            "end",
+            "invoke",
+            "authorize",
+            "validate",
+            "read",
+            "write",
+            "branch",
+            "join",
+            "retry",
+            "wait",
+            "begin",
+            "commit",
+            "rollback",
+            "publish",
+            "enqueue",
+            "consume",
+            "compensate"
+          ]
+        },
+        "targetId": {"type":"string","pattern":"^[a-z]+:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "timeoutMs": {"type":"integer","minimum":1},
+        "retry": {"$ref":"#/$defs/retry"},
+        "transaction": {"type":"string","minLength":1},
+        "compensateWith": {"type":"string","pattern":"^step:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "source": {"$ref":"#/$defs/location"}
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from","to"],
+      "properties": {
+        "from": {"type":"string","pattern":"^step:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "to": {"type":"string","pattern":"^step:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "on": {"enum":["success","failure","timeout","condition","always"]},
+        "condition": {"type":"string","minLength":1}
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","operationId","complete","evidence","steps","edges"],
+      "properties": {
+        "id": {"type":"string","pattern":"^workflow:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "operationId": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "complete": {"type":"boolean"},
+        "steps": {"type":"array","minItems":1,"items":{"$ref":"#/$defs/step"}},
+        "edges": {"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/edge"}},
+        "timeoutMs": {"type":"integer","minimum":1},
+        "retry": {"$ref":"#/$defs/retry"},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","moduleId","portId","guarantees","implementations"],
+      "properties": {
+        "id": {"type":"string","pattern":"^storage:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "portId": {"type":"string","pattern":"^port:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "recordTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "key": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "scope": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "guarantees": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "consistency": {"enum":["strong","eventual","snapshot","read-your-writes","unspecified"]},
+        "atomicWith": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^[a-z]+:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "implementations": {"type":"array","items":{"$ref":"#/$defs/implementation"}},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "implementation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["providerId","engine"],
+      "properties": {
+        "providerId": {"type":"string","pattern":"^provider:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "engine": {"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+        "object": {"type":"string","minLength":1},
+        "recordTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "indexes": {"type":"array","items":{"$ref":"#/$defs/index"}},
+        "migrations": {"type":"array","items":{"$ref":"#/$defs/migration"}},
+        "schemaVersion": {"type":"string","minLength":1}
+      }
+    },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name","fields","unique"],
+      "properties": {
+        "name": {"type":"string","minLength":1},
+        "fields": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "unique": {"type":"boolean"},
+        "where": {"type":"string","minLength":1}
+      }
+    },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","source","destructive","reversible"],
+      "properties": {
+        "id": {"type":"string","minLength":1},
+        "source": {"$ref":"#/$defs/location"},
+        "checksum": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "destructive": {"type":"boolean"},
+        "reversible": {"type":"boolean"},
+        "dependsOn": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}}
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","fromId","toService","toId","transport"],
+      "properties": {
+        "id": {"type":"string","pattern":"^link:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "fromId": {"type":"string","pattern":"^[a-z]+:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "toService": {"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+        "toId": {"type":"string","pattern":"^[a-z]+:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "transport": {"type":"string","pattern":"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$"},
+        "timeoutMs": {"type":"integer","minimum":1},
+        "retry": {"$ref":"#/$defs/retry"},
+        "queue": {"type":"string","minLength":1},
+        "accepts": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":["string","boolean","integer"]}},
+        "contractVersion": {"type":"string","minLength":1},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","kind","name","attributes"],
+      "properties": {
+        "id": {"type":"string","pattern":"^telemetry:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "kind": {"enum":["histogram","counter","gauge","span"]},
+        "name": {"type":"string","minLength":1},
+        "unit": {"type":"string","minLength":1},
+        "operationIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
+        },
+        "attributes": {"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "source": {"$ref":"#/$defs/location"},
+        "evidence": {"enum":["native","declared","inferred","generated"]}
+      }
+    }
+  }
+}
