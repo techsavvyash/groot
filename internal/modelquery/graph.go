@@ -90,7 +90,7 @@ func Build(model Record) Index {
 	return index
 }
 
-var refFields = []string{"moduleId", "portId", "portIds", "imports", "exports", "providerId", "operationId", "operationIds", "hostId", "consumerId", "consumerIds", "producerId", "payloadTypeId", "inputTypeId", "outputTypeId", "baseTypeId", "keyTypeId", "typeId", "elementTypeId", "memberTypeIds", "argumentTypeIds", "inputs", "outputs", "errorIds", "atomicWith", "targetId", "recordTypeId", "fromId"}
+var refFields = []string{"moduleId", "portId", "portIds", "imports", "exports", "providerId", "operationId", "operationIds", "hostId", "consumerId", "consumerIds", "producerId", "payloadTypeId", "inputTypeId", "outputTypeId", "baseTypeId", "successTypeId", "errorTypeId", "keyTypeId", "typeId", "elementTypeId", "memberTypeIds", "argumentTypeIds", "inputs", "outputs", "errorIds", "atomicWith", "targetId", "recordTypeId", "fromId"}
 
 func addReferences(from string, record Record, add func(Edge)) {
 	for _, key := range refFields {

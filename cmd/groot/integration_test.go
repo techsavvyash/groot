@@ -106,7 +106,33 @@ func TestServiceLifecycle(t *testing.T) {
 		t.Fatalf("unexpected build artifact: %v", err)
 	}
 
-	// dev should repair generated wiring before binding its listener.
+	reject("GRT201", "wire")
+	reject("GRT201", "dev")
+	if data, err := os.ReadFile(generated); err != nil || !bytes.Equal(data, stale) {
+		t.Fatalf("Wire overwrote a manually edited file: %v", err)
+	}
+	if err := os.WriteFile(generated, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	injector := filepath.Join(dir, "cmd/service/wire.go")
+	input, err := os.ReadFile(injector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editedInput := append(bytes.Clone(input), []byte("\n// manual injector edit\n")...)
+	if err := os.WriteFile(injector, editedInput, 0644); err != nil {
+		t.Fatal(err)
+	}
+	reject("GRT201", "wire")
+	if got, err := os.ReadFile(injector); err != nil || !bytes.Equal(got, editedInput) {
+		t.Fatalf("Wire overwrote a manually edited injector: %v", err)
+	}
+	if err := os.WriteFile(injector, input, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dev should start once the owned generated file is restored.
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +148,7 @@ func TestServiceLifecycle(t *testing.T) {
 		t.Fatal("service still listening after CLI shutdown")
 	}
 	if data, err := os.ReadFile(generated); err != nil || !bytes.Equal(data, original) {
-		t.Fatalf("dev did not restore generated wiring: %v", err)
+		t.Fatalf("dev changed valid generated wiring: %v", err)
 	}
 
 	// A valid dependency graph with an invalid import must still be blocked.

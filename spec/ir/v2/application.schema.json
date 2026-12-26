@@ -309,6 +309,20 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id","moduleId","space","kind"],
+      "allOf": [
+        {"if":{"properties":{"kind":{"enum":["alias","reference"]}}},"then":{"required":["baseTypeId"]}},
+        {"if":{"properties":{"kind":{"enum":["list","set","stream"]}}},"then":{"required":["elementTypeId"]}},
+        {"if":{"properties":{"kind":{"const":"map"}}},"then":{"required":["keyTypeId","elementTypeId"]}},
+        {"if":{"properties":{"kind":{"const":"tuple"}}},"then":{"required":["memberTypeIds"]}},
+        {"if":{"properties":{"kind":{"enum":["union","intersection","discriminatedUnion"]}}},"then":{"required":["memberTypeIds"],"properties":{"memberTypeIds":{"uniqueItems":true}}}},
+        {"if":{"properties":{"kind":{"const":"discriminatedUnion"}}},"then":{"required":["discriminator"]}},
+        {"if":{"properties":{"kind":{"const":"generic"}}},"then":{"required":["argumentTypeIds"]}},
+        {"if":{"properties":{"kind":{"const":"instance"}}},"then":{"required":["baseTypeId","argumentTypeIds"]}},
+        {"if":{"properties":{"kind":{"const":"enum"}}},"then":{"required":["values"]}},
+        {"if":{"properties":{"kind":{"const":"literal"}}},"then":{"required":["values"],"properties":{"values":{"maxItems":1}}}},
+        {"if":{"properties":{"kind":{"const":"result"}}},"then":{"required":["successTypeId","errorTypeId"]}},
+        {"if":{"properties":{"kind":{"const":"unknown"}}},"then":{"required":["reason"]}}
+      ],
       "properties": {
         "id": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
@@ -327,17 +341,27 @@
             "opaque",
             "reference",
             "generic",
-            "parameter"
+            "parameter",
+            "intersection",
+            "literal",
+            "discriminatedUnion",
+            "instance",
+            "stream",
+            "result",
+            "unknown"
           ]
         },
         "name": {"type":"string","minLength":1},
         "baseTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "successTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "errorTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
+        "discriminator": {"type":"string","minLength":1},
+        "reason": {"type":"string","minLength":1},
         "keyTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "elementTypeId": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "memberTypeIds": {
           "type": "array",
           "minItems": 1,
-          "uniqueItems": true,
           "items": {"type":"string","pattern":"^type:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"}
         },
         "argumentTypeIds": {
@@ -347,7 +371,7 @@
         },
         "representation": {"type":"string","minLength":1},
         "format": {"type":"string","minLength":1},
-        "values": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":["string","boolean","integer"]}},
+        "values": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":["string","boolean","number","null"]}},
         "fields": {"type":"array","items":{"$ref":"#/$defs/field"}},
         "constraints": {"$ref":"#/$defs/constraints"},
         "nullable": {"type":"boolean"},
@@ -466,6 +490,7 @@
       "additionalProperties": false,
       "required": ["id","moduleId","operationId","hostId","method","path"],
       "properties": {
+        "contractVersion": {"type":"string","minLength":1},
         "id": {"type":"string","pattern":"^route:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "operationId": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
@@ -493,6 +518,7 @@
       "additionalProperties": false,
       "required": ["id","moduleId","operationId","hostId","name"],
       "properties": {
+        "contractVersion": {"type":"string","minLength":1},
         "id": {"type":"string","pattern":"^tool:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "moduleId": {"type":"string","pattern":"^module:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "operationId": {"type":"string","pattern":"^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},

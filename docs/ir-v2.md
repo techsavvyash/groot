@@ -22,6 +22,8 @@ The compiler inspects source and declarations without running the application or
 
 ### Describe a rule the compiler cannot see
 
+Associate the [module declaration schema](https://groot-docs.vercel.app/spec/ir/v2/module.schema.json) with `**/groot.model.yaml` in your editor. The [snapshot schema](https://groot-docs.vercel.app/spec/ir/v2/application.schema.json) defines the complete emitted document. Groot supplies source locations, records evidence and resolves cross-references during inspection.
+
 After generating the Shipping example, add `internal/shipping/groot.model.yaml` in Go or `src/modules/shipping/groot.model.yaml` in TypeScript. The following declares an operation deadline and workflow. It adds evidence for analysis. Implement and test the behavior in application code.
 
 ```yaml
@@ -81,6 +83,23 @@ Use `unresolved` when the analyzer lacks evidence. Use `invalid` when the expres
 ### Business, transport and storage types
 
 A payment amount can be an exact signed 64-bit integer in the domain, a decimal string on the wire and a PostgreSQL `BIGINT` in storage. Model those as three types. The `space` field distinguishes them. A record field stores both `optional` and `nullable`. Omission and explicit null have separate compatibility consequences. Preserve collection elements, alias targets, union members, generic arguments, opaque values and constraints even when native language names differ.
+
+The [shared type example](https://github.com/techsavvyash/groot/blob/main/tests/model/shapes.py) passes the same 26 records through both language backends. Use `kind` to select a shape. Use a domain type for a calculation and a separate wire type for each public encoding.
+
+| Kind | Type-specific information |
+| --- | --- |
+| `scalar`, `opaque` | Use `representation` and `format` to distinguish an integer, timestamp, UUID or a custom value. |
+| `record` | Fields carry a type ID and independent flags for omission and nullability. |
+| `alias`, `reference` | Supply `baseTypeId`. Recursive records can reference another named type. |
+| `list`, `set`, `stream`, `map` | Supply `elementTypeId`. A map also needs `keyTypeId`. |
+| `tuple` | Keep member types in order. A pair of amounts can list the same type twice. |
+| `union`, `intersection`, `discriminatedUnion` | Supply unique `memberTypeIds`. A tagged union also names its `discriminator`. |
+| `literal`, `enum` | Supply one literal or a nonempty set of distinct values. |
+| `parameter`, `generic`, `instance` | Name type parameters and reference them through `argumentTypeIds`. A concrete instance supplies a base and arguments. |
+| `result` | Reference the success type and error type separately through `successTypeId` and `errorTypeId`. |
+| `unknown` | Record a safe `reason` for missing information. |
+
+Use exact decimal strings for constraints that cannot be represented by a JSON number without precision loss in the target client. An authored type adds a reviewable assertion. It does not change native serialization.
 
 ### Evidence for behavior
 

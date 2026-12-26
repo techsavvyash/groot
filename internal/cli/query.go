@@ -157,6 +157,8 @@ func inspectSection(args []string) (bool, error) {
 	switch args[0] {
 	case "service":
 		section = "operations"
+	case "module":
+		section = "modules"
 	case "providers":
 		section = "providers"
 	case "workflow":
@@ -193,7 +195,7 @@ func inspectSection(args []string) (bool, error) {
 	}
 	records := modelquery.Rows(model, section)
 	if id != "" {
-		kind := map[string]string{"operations": "operation", "providers": "provider", "workflows": "workflow", "errors": "error", "configuration": "config"}[section]
+		kind := map[string]string{"modules": "module", "operations": "operation", "providers": "provider", "workflows": "workflow", "errors": "error", "configuration": "config"}[section]
 		index := modelquery.Build(model)
 		resolved, err := index.Resolve(kind, id)
 		if err != nil {

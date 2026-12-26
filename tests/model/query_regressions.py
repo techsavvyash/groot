@@ -142,18 +142,54 @@ class QueryTests(unittest.TestCase):
 
     def test_workspace_uses_service_qualified_targets(self):
         other = app(self.root, "checkout")
-        author(other, model())
+        remote = model()
+        target = "event:shop/authorized"
+        remote["events"] = [{"id": target, "moduleId": "module:shop", "name": "shop.authorized",
+                             "version": "2.0.0", "payloadTypeId": "type:shop/Request", "channel": "receipts"}]
+        author(other, remote)
         (self.root / "groot.work.yaml").write_text("version: 1\nservices: [shop, checkout]\n")
         current = model()
         current["links"] = [{"id": "link:shop/charge", "fromId": OPERATION, "toService": "checkout",
-                             "toId": OPERATION, "transport": "http"}]
+                             "toId": target, "transport": "queue", "queue": "receipts", "contractVersion": "2.0.0"}]
         author(self.app, current)
         graph = self.run_cli("workspace", "graph")
-        self.assertIn({"from": "shop/link:shop/charge", "to": "checkout/" + OPERATION,
-                       "kind": "http"}, graph["edges"])
-        current["links"][0]["toId"] = "operation:shop/unknown"
+        self.assertIn({"from": "shop/link:shop/charge", "to": "checkout/" + target,
+                       "kind": "queue"}, graph["edges"])
+        current["links"][0]["contractVersion"] = "3.0.0"
         author(self.app, current)
         self.run_cli("workspace", "check", fail=True)
+        current["links"][0]["toId"] = "event:shop/unknown"
+        author(self.app, current)
+        self.run_cli("workspace", "check", fail=True)
+
+    def test_workspace_rejects_unexposed_or_wrong_kind_of_http_target(self):
+        other = app(self.root, "checkout")
+        author(other, model())
+        (self.root / "groot.work.yaml").write_text("version: 1\nservices: [shop, checkout]\n")
+        for target in ("module:shop", OPERATION):
+            with self.subTest(target=target):
+                current = model()
+                current["links"] = [{"id": "link:shop/charge", "fromId": OPERATION, "toService": "checkout",
+                                     "toId": target, "transport": "http"}]
+                author(self.app, current)
+                self.run_cli("workspace", "check", fail=True)
+
+    def test_complete_workflow_requires_closed_transactions(self):
+        current = model()
+        workflow = {"id": "workflow:shop/pay", "moduleId": "module:shop", "operationId": OPERATION,
+                    "complete": True, "steps": [
+                        {"id": "step:start", "kind": "begin", "transaction": "pay"},
+                        {"id": "step:finish", "kind": "end"},
+                    ], "edges": [{"from": "step:start", "to": "step:finish"}]}
+        current["workflows"] = [workflow]
+        author(self.app, current)
+        self.run_cli("inspect", "--full", fail=True)
+        workflow["steps"][1] = {"id": "step:finish", "kind": "commit", "transaction": "pay"}
+        author(self.app, current)
+        self.assertTrue(self.snapshot()["workflows"][0]["complete"])
+        del workflow["steps"][1]["transaction"]
+        author(self.app, current)
+        self.run_cli("inspect", "--full", fail=True)
 
     def test_storage_checksum_and_atomic_target(self):
         migration = self.app / "schema.sql"

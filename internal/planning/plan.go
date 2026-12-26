@@ -25,14 +25,20 @@ type Edit struct {
 }
 
 type Plan struct {
-	Version  int            `json:"version"`
-	ID       string         `json:"id"`
-	Project  string         `json:"project"`
-	Language string         `json:"language"`
-	Steps    []Step         `json:"steps"`
-	Before   ir.Application `json:"before"`
-	After    ir.Application `json:"after"`
-	Files    []Edit         `json:"files"`
+	Version     int            `json:"version"`
+	ID          string         `json:"id"`
+	Project     string         `json:"project"`
+	Language    string         `json:"language"`
+	Steps       []Step         `json:"steps"`
+	Before      ir.Application `json:"before"`
+	After       ir.Application `json:"after"`
+	BeforeFacts string         `json:"beforeFacts,omitempty"`
+	AfterFacts  string         `json:"afterFacts,omitempty"`
+	Files       []Edit         `json:"files"`
+}
+
+type FactRunner interface {
+	ValidateIntent(dir string, steps []Step) (string, error)
 }
 
 type Runner interface {
@@ -72,7 +78,7 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 		return plan, err
 	}
 	defer stage.Close()
-	before, err := inventory(root, manifest.Config.Directory)
+	before, err := Inventory(root, manifest.Config.Directory)
 	if err != nil {
 		return plan, err
 	}
@@ -106,6 +112,13 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 	if err != nil {
 		return plan, err
 	}
+	if facts, ok := runner.(FactRunner); ok {
+		hash, err := facts.ValidateIntent(stageDir, nil)
+		if err != nil {
+			return plan, err
+		}
+		plan.BeforeFacts = hash
+	}
 	changed := false
 	for _, step := range steps {
 		exists, err := runner.Exists(stageDir, step)
@@ -135,7 +148,14 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 	if err := preserveGraph(plan.Before, plan.After, steps); err != nil {
 		return plan, err
 	}
-	after, err := inventory(stage, manifest.Config.Directory)
+	if facts, ok := runner.(FactRunner); ok {
+		hash, err := facts.ValidateIntent(stageDir, steps)
+		if err != nil {
+			return plan, err
+		}
+		plan.AfterFacts = hash
+	}
+	after, err := Inventory(stage, manifest.Config.Directory)
 	if err != nil {
 		return plan, err
 	}
@@ -170,7 +190,7 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 		if expected != "" && expected != plan.ID {
 			return plan, errors.New("plan identifier differs from --expect")
 		}
-		current, err := inventory(root, manifest.Config.Directory)
+		current, err := Inventory(root, manifest.Config.Directory)
 		if err != nil {
 			return plan, err
 		}
@@ -194,7 +214,7 @@ func digest(data []byte) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func inventory(root *os.Root, configDirectory string) (map[string]filetree.File, error) {
+func Inventory(root *os.Root, configDirectory string) (map[string]filetree.File, error) {
 	files := map[string]filetree.File{}
 	configDirectory = filepath.Clean(configDirectory)
 	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {

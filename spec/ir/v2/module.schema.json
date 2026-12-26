@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groot-docs.vercel.app/spec/ir/v2/module.schema.json",
+  "title": "Groot module facts",
+  "description": "Supplement native declarations in groot.model.yaml. Regenerate with python3 tests/model/authoring.py --write.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version"
+  ],
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "types": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "application.schema.json#/$defs/type"
+          },
+          {
+            "$ref": "#/$defs/declaration"
+          }
+        ]
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "application.schema.json#/$defs/operation/properties/id"
+          },
+          "moduleId": {
+            "$ref": "application.schema.json#/$defs/operation/properties/moduleId"
+          },
+          "kind": {
+            "$ref": "application.schema.json#/$defs/operation/properties/kind"
+          },
+          "portIds": {
+            "$ref": "application.schema.json#/$defs/operation/properties/portIds"
+          },
+          "inputTypeId": {
+            "$ref": "application.schema.json#/$defs/operation/properties/inputTypeId"
+          },
+          "outputTypeId": {
+            "$ref": "application.schema.json#/$defs/operation/properties/outputTypeId"
+          },
+          "errorIds": {
+            "$ref": "application.schema.json#/$defs/operation/properties/errorIds"
+          },
+          "permissions": {
+            "$ref": "application.schema.json#/$defs/operation/properties/permissions"
+          },
+          "timeoutMs": {
+            "$ref": "application.schema.json#/$defs/operation/properties/timeoutMs"
+          },
+          "idempotent": {
+            "$ref": "application.schema.json#/$defs/operation/properties/idempotent"
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "application.schema.json#/$defs/event"
+          },
+          {
+            "$ref": "#/$defs/declaration"
+          }
+        ]
+      }
+    },
+    "workflows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "moduleId",
+          "operationId",
+          "complete",
+          "steps",
+          "edges"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/id"
+          },
+          "moduleId": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/moduleId"
+          },
+          "operationId": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/operationId"
+          },
+          "complete": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/complete"
+          },
+          "steps": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/steps"
+          },
+          "edges": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/edges"
+          },
+          "timeoutMs": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/timeoutMs"
+          },
+          "retry": {
+            "$ref": "application.schema.json#/$defs/workflow/properties/retry"
+          },
+          "evidence": {
+            "const": "declared"
+          }
+        }
+      }
+    },
+    "storage": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "application.schema.json#/$defs/storage"
+          },
+          {
+            "$ref": "#/$defs/declaration"
+          }
+        ]
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "application.schema.json#/$defs/error"
+          },
+          {
+            "$ref": "#/$defs/declaration"
+          }
+        ]
+      }
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "application.schema.json#/$defs/link"
+          },
+          {
+            "$ref": "#/$defs/declaration"
+          }
+        ]
+      }
+    },
+    "telemetry": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "application.schema.json#/$defs/telemetry"
+          },
+          {
+            "$ref": "#/$defs/declaration"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "declaration": {
+      "type": "object",
+      "not": {
+        "required": [
+          "source"
+        ]
+      },
+      "properties": {
+        "evidence": {
+          "const": "declared"
+        }
+      }
+    }
+  }
+}

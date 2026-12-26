@@ -58,10 +58,12 @@ func TestCompatibilityTracksDirectionAndConsumerEnums(t *testing.T) {
 func TestWorkspaceLinksAndStorageChecks(t *testing.T) {
 	workspace := Workspace{Services: []Service{
 		{Model: Record{"name": "sender", "links": []any{Record{"id": "link:sender/quote", "toService": "shipping", "toId": "operation:shipping/quote", "transport": "http"}}}},
-		{Model: Record{"name": "shipping", "operations": []any{Record{"id": "operation:shipping/quote"}}}},
+		{Model: Record{"name": "shipping", "operations": []any{Record{"id": "operation:shipping/quote"}},
+			"hosts":  []any{Record{"id": "host:http", "transport": "http", "enabled": true}},
+			"routes": []any{Record{"id": "route:shipping/quote", "hostId": "host:http", "operationId": "operation:shipping/quote"}}}},
 	}}
 	graph, err := workspace.Dependencies()
-	if err != nil || len(graph.Edges) != 1 {
+	if err != nil || !slices.Contains(graph.Edges, Edge{From: "sender/link:sender/quote", To: "shipping/operation:shipping/quote", Kind: "http"}) {
 		t.Fatalf("workspace graph %+v, %v", graph, err)
 	}
 	workspace.Services = workspace.Services[:1]

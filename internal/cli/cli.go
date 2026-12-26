@@ -30,7 +30,8 @@ const usage = `Usage:
   groot plan [--json]
   groot apply [--expect ID] [--json]
   groot inspect [--ir-version 1.0|2.0 | --full] [--env ENV] [--json]
-  groot inspect service|providers|workflow|errors [ID]
+  groot inspect module|service|providers|workflow|errors [ID]
+  groot explain GRTNNN [--json]
   groot graph [--json|--mermaid]
   groot impact ID
   groot context ID
@@ -77,6 +78,8 @@ func Run(args []string) error {
 		return runContract(args[0], args[1:])
 	case "graph", "impact", "context", "workspace", "storage":
 		return runQuery(args[0], args[1:])
+	case "explain":
+		return explainRule(args[1:])
 	case "diff":
 		return runModelDiff(args[1:])
 	case "inspect":
@@ -257,7 +260,13 @@ func newProject(args []string) error {
 	if err != nil {
 		return err
 	}
-	return project.Scaffold(options.name, project.Default(options.name, options.language))
+	if err := project.Scaffold(options.name, project.Default(options.name, options.language)); err != nil {
+		return err
+	}
+	if options.language == "go" {
+		return seedWireLedger(options.name)
+	}
+	return nil
 }
 
 type newOptions struct {
@@ -298,7 +307,7 @@ func inspectProject() (ir.Application, error) {
 }
 
 func verify(update, asJSON bool) error {
-	diagnostics := backend.Verify(update)
+	diagnostics := wireDiagnostics(update)
 	if asJSON {
 		if err := json.NewEncoder(os.Stdout).Encode(diagnostics); err != nil {
 			return err

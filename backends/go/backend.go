@@ -17,7 +17,7 @@ import (
 func New(name, path, local string) error { return scaffold.New(name, path, local) }
 
 func Generate(kind, target string) error {
-	if err := serviceRoot(); err != nil {
+	if err := serviceRoot("."); err != nil {
 		return err
 	}
 	return scaffold.Generate(kind, target)
@@ -33,30 +33,32 @@ func RefactorAt(root, kind, target string, args ...string) error {
 	return scaffold.RefactorAt(root, kind, target, args...)
 }
 
-func Verify(update bool) []check.Diagnostic {
-	diagnostics, err := check.Scan(".")
+func Verify(update bool) []check.Diagnostic { return VerifyAt(".", update) }
+
+func VerifyAt(root string, update bool) []check.Diagnostic {
+	diagnostics, err := check.Scan(root)
 	if err != nil {
 		diagnostics = []check.Diagnostic{{Rule: "GRT100", Remediation: err.Error()}}
 	} else if len(diagnostics) == 0 {
-		if err = wire(update); err != nil {
+		if err = wire(root, update); err != nil {
 			diagnostics = append(diagnostics, check.Diagnostic{Rule: "GRT201", File: "cmd/service/wire.go", Remediation: err.Error()})
 		}
 	}
 	return diagnostics
 }
 
-func serviceRoot() error {
-	if _, err := os.Stat("cmd/service/main.go"); err != nil {
+func serviceRoot(root string) error {
+	if _, err := os.Stat(filepath.Join(root, "cmd/service/main.go")); err != nil {
 		return fmt.Errorf("run from the service directory: %w", err)
 	}
 	return nil
 }
 
-func wire(update bool) error {
-	if err := serviceRoot(); err != nil {
+func wire(root string, update bool) error {
+	if err := serviceRoot(root); err != nil {
 		return err
 	}
-	if err := scaffold.Injector(".", update); err != nil {
+	if err := scaffold.Injector(root, update); err != nil {
 		return err
 	}
 	action := "diff"
@@ -64,6 +66,7 @@ func wire(update bool) error {
 		action = "gen"
 	}
 	cmd := exec.Command("go", "tool", "wire", action, "-generate_command=go tool wire", "./cmd/service")
+	cmd.Dir = root
 	data, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("check providers and run groot wire (%w)\n%s", err, strings.TrimSpace(string(data)))

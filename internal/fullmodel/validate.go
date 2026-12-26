@@ -77,6 +77,9 @@ func validate(model row) error {
 			}
 		}
 	}
+	if err := validateTypes(model); err != nil {
+		return err
+	}
 	if err := validateTransports(model, ids); err != nil {
 		return err
 	}
@@ -153,7 +156,7 @@ type references struct {
 
 var singleReferences = []string{
 	"moduleId", "consumerId", "portId", "requirementId", "targetId",
-	"providerId", "baseTypeId", "keyTypeId", "elementTypeId", "typeId",
+	"providerId", "successTypeId", "errorTypeId", "baseTypeId", "keyTypeId", "elementTypeId", "typeId",
 	"inputTypeId", "outputTypeId", "operationId", "hostId", "payloadTypeId",
 	"producerId", "recordTypeId", "fromId", "toId",
 }
@@ -356,9 +359,10 @@ func detectCycle(graph map[string][]string) error {
 
 func validateWorkflow(workflow row) error {
 	steps := map[string]row{}
-	incoming := map[string][]string{}
+	incoming := map[string][]workflowEdge{}
 	outgoing := map[string][]string{}
 	transactions := map[string]bool{}
+	complete := workflow["complete"] == true
 	for _, step := range rows(workflow, "steps") {
 		id := text(step, "id")
 		if steps[id] != nil {
@@ -367,6 +371,8 @@ func validateWorkflow(workflow row) error {
 		steps[id] = step
 		if transaction := text(step, "transaction"); transaction != "" {
 			transactions[transaction] = true
+		} else if complete && slices.Contains([]string{"begin", "commit", "rollback"}, text(step, "kind")) {
+			return fmt.Errorf("%s requires a transaction tag", id)
 		}
 	}
 	for _, step := range steps {
@@ -380,20 +386,22 @@ func validateWorkflow(workflow row) error {
 			return fmt.Errorf("unknown workflow edge %s -> %s", from, to)
 		}
 		outgoing[from] = append(outgoing[from], to)
-		incoming[to] = append(incoming[to], from)
+		incoming[to] = append(incoming[to], workflowEdge{from, text(edge, "on")})
 	}
 	if err := detectCycle(outgoing); err != nil {
 		return err
 	}
 	for _, transaction := range slices.Sorted(maps.Keys(transactions)) {
-		if err := validateTransaction(transaction, steps, incoming); err != nil {
+		if err := validateTransaction(transaction, steps, incoming, outgoing, complete); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateTransaction(transaction string, steps map[string]row, incoming map[string][]string) error {
+type workflowEdge struct{ from, event string }
+
+func validateTransaction(transaction string, steps map[string]row, incoming map[string][]workflowEdge, outgoing map[string][]string, complete bool) error {
 	const (
 		initial = 1 << iota
 		active
@@ -401,6 +409,7 @@ func validateTransaction(transaction string, steps map[string]row, incoming map[
 		rolledBack
 	)
 	states := map[string]int{}
+	inputs := map[string]int{}
 	var stateAt func(string) (int, error)
 	stateAt = func(id string) (int, error) {
 		if state := states[id]; state != 0 {
@@ -408,15 +417,19 @@ func validateTransaction(transaction string, steps map[string]row, incoming map[
 		}
 		state := 0
 		for _, predecessor := range incoming[id] {
-			previous, err := stateAt(predecessor)
+			previous, err := stateAt(predecessor.from)
 			if err != nil {
 				return 0, err
+			}
+			if predecessor.event == "failure" || predecessor.event == "timeout" {
+				previous = inputs[predecessor.from]
 			}
 			state |= previous
 		}
 		if state == 0 {
 			state = initial
 		}
+		inputs[id] = state
 		step := steps[id]
 		tag := text(step, "transaction")
 		switch text(step, "kind") {
@@ -449,8 +462,12 @@ func validateTransaction(transaction string, steps map[string]row, incoming map[
 		return state, nil
 	}
 	for _, id := range slices.Sorted(maps.Keys(steps)) {
-		if _, err := stateAt(id); err != nil {
+		state, err := stateAt(id)
+		if err != nil {
 			return err
+		}
+		if complete && (len(outgoing[id]) == 0 || text(steps[id], "kind") == "end") && state&active != 0 {
+			return fmt.Errorf("%s terminates with transaction %s still open", id, transaction)
 		}
 	}
 	return nil

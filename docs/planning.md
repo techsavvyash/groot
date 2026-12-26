@@ -38,6 +38,8 @@ groot test
 
 Replace `PLAN_ID` with the reviewed `id`. Use `groot apply` without the flag only when you intend to accept the current plan. A second plan should say `No changes`. Edit the generated business logic and run the plan again. Existing implementations are preserved.
 
+Existing filenames alone cannot satisfy a plan. If an existing tool uses Quote and the requested `--uses` now names Estimate, Groot reports a conflict and leaves the handler unchanged. Review that behavior change in source before reapplying the plan. The same check applies to controller ownership. See the [intent tests](https://github.com/techsavvyash/groot/blob/main/tests/planning/intent.py).
+
 ### Why a plan may change
 
 Groot stages an isolated source tree next to the project to preserve relative dependency paths. It checks the current graph, runs the native generators, verifies wiring or TypeScript compilation and reanalyzes the result. It refuses removal or replacement of an existing provider. The CLI compares the plan identifier and checks the original files again before publishing the staged edits. Updating a template can change the result even when the specification has stayed the same. Regenerate and review the plan after a mismatch.

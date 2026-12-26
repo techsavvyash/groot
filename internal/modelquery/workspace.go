@@ -109,10 +109,83 @@ func (workspace Workspace) Dependencies() (Graph, error) {
 				problems = append(problems, fmt.Errorf("%s links to unknown workspace target %s/%s", Text(link, "id"), to, target))
 				continue
 			}
+			if err := validateWorkspaceLink(link, models[to], indexes[to]); err != nil {
+				problems = append(problems, fmt.Errorf("%s: %w", Text(link, "id"), err))
+				continue
+			}
 			graph.Edges = append(graph.Edges, Edge{From: name + "/" + Text(link, "id"), To: to + "/" + target, Kind: Text(link, "transport")})
 		}
 	}
 	return graph, errors.Join(problems...)
+}
+
+func validateWorkspaceLink(link, targetModel Record, index Index) error {
+	target := Text(link, "toId")
+	transport := Text(link, "transport")
+	version := Text(link, "contractVersion")
+	switch transport {
+	case "http", "mcp":
+		if !strings.HasPrefix(target, "operation:") {
+			return fmt.Errorf("%s link target must be an operation", transport)
+		}
+		section := "routes"
+		if transport == "mcp" {
+			section = "tools"
+		}
+		for _, registration := range Rows(targetModel, section) {
+			if Text(registration, "operationId") != target {
+				continue
+			}
+			host := index.Items[Text(registration, "hostId")]
+			if host["enabled"] != true || Text(host, "transport") != transport {
+				continue
+			}
+			if version == "" {
+				return nil
+			}
+			nativeVersion := Text(registration, "contractVersion")
+			if nativeVersion == "" && transport == "http" {
+				if expression, ok := registration["path"].(Record); ok {
+					pathVersion, _ := strings.CutPrefix(strings.Split(strings.TrimPrefix(Text(expression, "value"), "/"), "/")[0], "v")
+					if pathVersion != "" && strings.Trim(pathVersion, "0123456789") == "" {
+						nativeVersion = pathVersion
+					}
+				}
+			}
+			if nativeVersion != "" && compatibleContractVersion(version, nativeVersion) {
+				return nil
+			}
+		}
+		if version != "" {
+			return fmt.Errorf("%s operation %s has no exposed contract matching version %s", transport, target, version)
+		}
+		return fmt.Errorf("%s operation %s is not exposed", transport, target)
+	case "queue", "event":
+		if !strings.HasPrefix(target, "event:") && (transport != "queue" || !strings.HasPrefix(target, "operation:")) {
+			return fmt.Errorf("%s link requires an event or queue operation target", transport)
+		}
+		if event := index.Items[target]; strings.HasPrefix(target, "event:") {
+			if queue := Text(link, "queue"); queue != "" && Text(event, "channel") != queue {
+				return fmt.Errorf("queue %s differs from the target event channel", queue)
+			}
+			if version != "" && !compatibleContractVersion(version, fmt.Sprint(event["version"])) {
+				return fmt.Errorf("event contract version %s is unavailable", version)
+			}
+		} else if version != "" {
+			return fmt.Errorf("target queue operation has no declared contract version")
+		}
+	}
+	return nil
+}
+
+func compatibleContractVersion(wanted, available string) bool {
+	wanted = strings.TrimPrefix(wanted, "v")
+	available = strings.TrimPrefix(available, "v")
+	if wanted == available {
+		return true
+	}
+	major, _, _ := strings.Cut(available, ".")
+	return wanted == major
 }
 
 func (workspace Workspace) Impact(name string) (Impact, error) {

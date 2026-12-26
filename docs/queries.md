@@ -8,7 +8,10 @@ Start from the [Shipping quickstart](quickstart.md). The same commands work in G
 
 ```sh
 groot inspect --full --json
+groot inspect module shipping --json
 groot inspect providers --json
+groot inspect providers --env test --json
+groot explain GRT101
 groot inspect service operation:shipping/quote
 groot inspect errors
 groot inspect workflow
@@ -75,6 +78,6 @@ groot workspace graph --mermaid
 groot workspace check
 ```
 
-Workspace graphs qualify local IDs with the application name. Unknown target applications and target IDs fail validation. These links express declared dependencies. They do not trace arbitrary calls through application code.
+Associate the [workspace schema](https://groot-docs.vercel.app/spec/workspace/v1/workspace.schema.json) with `groot.work.yaml` in your editor. Workspace graphs qualify local IDs with the application name. HTTP and MCP links require a published operation on the requested transport. Queue links can reference an event and its declared channel. Unknown target applications and target IDs fail validation. These links express declared dependencies. They do not trace arbitrary calls through application code.
 
 [Public model](ir-v2.md) · [Generation workflow](planning.md) · [Verification](implementation.md)
