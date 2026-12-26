@@ -1,0 +1,101 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import test from "node:test"
+import { setTimeout } from "node:timers/promises"
+
+test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15000 }, async (t) => {
+  const hostModule = new URL("../src/host.ts", import.meta.url).href
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `
+    import { Effect } from "effect"
+    import { run } from ${JSON.stringify(hostModule)}
+    run(Effect.gen(function* () {
+      yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => console.log("released")))
+      let count = 0
+      return [
+        { feature: "book-shop", name: "quote", http: true, mcp: true, execute: (value) => {
+          if (value === "failure") return Effect.fail("private business data")
+          if (value === "defect") throw new Error("private business data")
+          return Effect.sync(() => value + ":" + ++count)
+        }},
+        { feature: "book-shop", name: "internal", http: false, mcp: false, execute: Effect.succeed }
+      ]
+    }))
+  `], {
+    env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", NO_COLOR: "1" },
+    stdio: ["ignore", "pipe", "pipe"]
+  })
+  const exit = once(child, "exit")
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+    await exit
+  })
+  let output = ""
+  child.stdout.on("data", (chunk) => { output += chunk })
+  child.stderr.on("data", (chunk) => { output += chunk })
+  let address: string | undefined
+  for (let retry = 0; retry < 80; retry++) {
+    address = /Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]
+    if (address || child.exitCode !== null || child.signalCode !== null) break
+    await setTimeout(50)
+  }
+  assert.ok(address, output)
+
+  const request = (path: string, body?: unknown, headers?: Record<string, string>) => fetch(address + path, {
+    ...(body === undefined ? {} : {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json", ...headers }
+    }),
+    signal: AbortSignal.timeout(3000)
+  })
+  assert.deepEqual(await (await request("/healthz")).json(), { status: "ok" })
+  const spec = await (await request("/openapi.json")).json()
+  const path = "/v1/book-shop/quote"
+  assert.deepEqual(Object.keys(spec.paths), [path])
+  assert.equal(spec.paths[path].post.operationId, "book_shop_quote")
+  assert.equal(spec.paths[path].post.requestBody.content["application/json"].schema.properties.value.type, "string")
+  assert.deepEqual(await (await request(path, { value: "http" })).json(), { result: "http:1" })
+  assert.equal((await request(path, { value: 123 })).status, 400)
+  assert.equal((await request("/v1/book-shop/internal", { value: "hidden" })).status, 404)
+  for (const value of ["failure", "defect"]) {
+    const response = await request(path, { value })
+    assert.equal(response.status, 500)
+    assert.doesNotMatch(await response.text(), /private business data/)
+  }
+
+  let rpcId = 0
+  const headers: Record<string, string> = { accept: "application/json, text/event-stream" }
+  const rpc = (method: string, params: unknown) =>
+    request("/mcp", { jsonrpc: "2.0", id: ++rpcId, method, params }, headers)
+  const init = await rpc("initialize", {
+    protocolVersion: "2025-11-25",
+    clientInfo: { name: "groot-test", version: "1.0.0" },
+    capabilities: {}
+  })
+  assert.equal(init.status, 200)
+  const sessionId = init.headers.get("mcp-session-id")
+  assert.ok(sessionId)
+  headers["mcp-session-id"] = sessionId
+  headers["mcp-protocol-version"] = "2025-11-25"
+  assert.equal((await init.json()).result.protocolVersion, "2025-11-25")
+  const initialized = await request("/mcp", { jsonrpc: "2.0", method: "notifications/initialized" }, headers)
+  assert.equal(initialized.status, 202)
+  const tools = await (await rpc("tools/list", {})).json()
+  assert.deepEqual(tools.result.tools.map(({ name }: { name: string }) => name), ["book_shop_quote"])
+  assert.equal(tools.result.tools[0].inputSchema.properties.value.type, "string")
+  const call = async (value: string) =>
+    (await rpc("tools/call", { name: "book_shop_quote", arguments: { value } })).json()
+  assert.deepEqual((await call("mcp")).result.structuredContent, { result: "mcp:2" })
+  for (const value of ["failure", "defect"]) {
+    const failure = await call(value)
+    assert.equal(failure.result.isError, true)
+    assert.match(JSON.stringify(failure), /Internal error/)
+    assert.doesNotMatch(JSON.stringify(failure), /private business data/)
+  }
+
+  child.kill("SIGTERM")
+  assert.deepEqual(await exit, [0, null], output)
+  assert.equal(output.match(/released/g)?.length, 1)
+  assert.doesNotMatch(output, /private business data/)
+})

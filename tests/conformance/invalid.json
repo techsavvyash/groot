@@ -1,0 +1,39 @@
+{
+  "schema": [
+    [["irVersion"], "1.0-draft"],
+    [["language"], "ts"],
+    [["modules"], null],
+    [["modules", 0, "id"], "module:bad--slug"],
+    [["modules", 0, "providers"], null],
+    [["modules", 0, "providers", 0, "id"], "provider:payments/paymentService"],
+    [["modules", 0, "providers", 0, "constructor"], " "],
+    [["modules", 0, "providers", 0, "scope"], "request"],
+    [["modules", 0, "providers", 0, "extra"], true],
+    [["modules", 0, "providers", 0, "ports"], []],
+    [["modules", 0, "providers", 0, "ports", 1], "port:payments/inbound/PaymentCreator"],
+    [["modules", 0, "providers", 0, "ports", 1], "port:payments/app/PaymentRefunder"],
+    [["modules", 0, "providers", 0, "source", "file"], "/tmp/module.go"],
+    [["modules", 0, "providers", 0, "source", "file"], "internal/../module.ts"],
+    [["modules", 0, "providers", 0, "source", "file"], "src\\module.ts"],
+    [["modules", 0, "providers", 0, "source", "line"], 0]
+  ],
+  "semantic": [
+    [["modules", 0, "id"], "module:checkout"],
+    [["modules", 0, "providers", 0, "ports", 0], "port:billing/inbound/PaymentCreator"],
+    [["modules", 0, "providers", 0, "ports", 0], "port:payments/outbound/PaymentStore"],
+    [["modules", 1], {"id":"module:payments","providers":[]}],
+    [["modules", 1], {"id":"module:billing","providers":[]}],
+    [["modules", 0, "providers", 1], {
+      "id":"provider:payments/PaymentService","constructor":"Other","scope":"application",
+      "ports":["port:payments/outbound/Store"],"source":{"file":"other","line":1}
+    }],
+    [["modules", 0, "providers", 1], {
+      "id":"provider:payments/Secondary","constructor":"Other","scope":"application",
+      "ports":["port:payments/inbound/PaymentCreator"],"source":{"file":"other","line":1}
+    }],
+    [["modules", 0, "providers", 1], {
+      "id":"provider:payments/Adapter","constructor":"Other","scope":"application",
+      "ports":["port:payments/outbound/Store"],"source":{"file":"other","line":1}
+    }]
+  ]
+}

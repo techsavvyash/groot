@@ -1,0 +1,17 @@
+{
+  "name": "groot",
+  "private": true,
+  "workspaces": [
+    "backends/typescript",
+    "runtimes/typescript"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "pretypecheck": "npm run build --workspace @groot/typescript-runtime",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm test --workspaces"
+  }
+}
