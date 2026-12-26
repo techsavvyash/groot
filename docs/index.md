@@ -6,7 +6,7 @@ title: "00 · Design overview"
 
 **Groot is a microservice framework with a Go CLI.** A team writes its business rules once, chooses what HTTP and MCP clients can do, and binds storage through interfaces. Groot handles scaffolding, compile-time wiring, lifecycle and architecture checks.
 
-> **[Scaffold a Go or TypeScript service →](quickstart.md)** · [Generate a feature and ship it](generation.md)
+> **[Scaffold a Go or TypeScript service →](quickstart.md)** · [Generate a feature and ship it](generation.md) · [Host a service](hosting.md)
 
 The Go CLI generates services with HTTP, OpenAPI and MCP over HTTP in both languages. Go uses Wire and supports MCP stdio. TypeScript uses Effect Layers. Both backends emit [IR 1.0](ir-v1.md). See the [2.0 model](ir-v2.md) for the extended application schema, [generation plans](planning.md) for previewing changes and [architecture queries](queries.md) for reviewing compatibility.
 

@@ -75,7 +75,7 @@ func TestHostProfilesFromManifestAndEnvironment(t *testing.T) {
 				code int
 			}{{"/profile", want}, {"/mcp", 404}, {"/healthz", 200}} {
 				w := httptest.NewRecorder()
-				rt.ServeHTTP(w, httptest.NewRequest("GET", check.path, nil))
+				rt.ServeHTTP(w, localRequest("GET", check.path, nil))
 				if w.Code != check.code {
 					t.Errorf("GET %s: got %d, want %d", check.path, w.Code, check.code)
 				}
@@ -195,7 +195,7 @@ func TestConfiguredRequestsPinHTTPAndMCP(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	rt.ServeHTTP(w, httptest.NewRequest("GET", "/test", nil))
+	rt.ServeHTTP(w, localRequest("GET", "/test", nil))
 	if !strings.Contains(w.Body.String(), "{\"before\":2,\"after\":2}") {
 		t.Errorf("new operation received stale snapshot: %s", w.Body.String())
 	}

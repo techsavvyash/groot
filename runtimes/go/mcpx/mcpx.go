@@ -66,3 +66,6 @@ func Transport() transport.Declaration { return transport.MCP() }
 
 // InvalidInput returns a safe validation failure without request values.
 func InvalidInput() *mcp.CallToolResult { return failure("groot.invalid_request", "Invalid request") }
+
+// AccessFailure returns a protocol-safe denial carrying a bounded reason code.
+func AccessFailure(code, message string) *mcp.CallToolResult { return failure(code, message) }

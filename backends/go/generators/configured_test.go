@@ -150,7 +150,8 @@ func TestStartup(t *testing.T) {
 		} else {
 			if err!=nil {t.Fatal(err)}
 			w:=httptest.NewRecorder()
-			req:=httptest.NewRequest("POST","/v1/shipping/quote",strings.NewReader("{\"value\":\"hello\"}"))
+			req:=httptest.NewRequest("POST","http://127.0.0.1/v1/shipping/quote",strings.NewReader("{\"value\":\"hello\"}"))
+			req.RemoteAddr="127.0.0.1:1234"
 			req.Header.Set("Content-Type","application/json")
 			rt.ServeHTTP(w,req)
 			if w.Code!=200 || !strings.Contains(w.Body.String(),test.provider){t.Fatalf("endpoint: %d %s",w.Code,w.Body)}

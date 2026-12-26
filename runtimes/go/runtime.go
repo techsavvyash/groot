@@ -11,16 +11,19 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/techsavvyash/groot/runtimes/go/access"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
 	"github.com/techsavvyash/groot/runtimes/go/httpx"
 	"github.com/techsavvyash/groot/runtimes/go/telemetry"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 type Config struct {
@@ -35,6 +38,9 @@ type Config struct {
 	DisableHTTP bool
 	DisableMCP  bool
 	Telemetry   telemetry.Options
+	Access      *access.Policy
+	Limits      Limits
+	Readiness   []ReadyCheck
 
 	startup          context.Context
 	settings         *config.Store
@@ -44,15 +50,33 @@ type Config struct {
 }
 
 type Runtime struct {
-	HTTP      huma.API
-	MCP       *mcp.Server
-	mux       *http.ServeMux
-	faults    *fault.Registry
-	settings  *config.Store
-	telemetry *telemetry.Recorder
+	HTTP       huma.API
+	MCP        *mcp.Server
+	mux        *http.ServeMux
+	faults     *fault.Registry
+	settings   *config.Store
+	telemetry  *telemetry.Recorder
+	access     *access.Policy
+	limits     Limits
+	readiness  []ReadyCheck
+	inflight   chan struct{}
+	draining   atomic.Bool
+	transports []transport.Declaration
 }
 
 func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
+	limits, err := config.Limits.defaults()
+	if err != nil {
+		return nil, err
+	}
+	var policy *access.Policy
+	if config.Access != nil {
+		if err := config.Access.Validate(); err != nil {
+			return nil, err
+		}
+		verified := *config.Access
+		policy = &verified
+	}
 	registry, err := fault.New(catalogs...)
 	if err != nil {
 		return nil, err
@@ -82,7 +106,7 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 	cfg.CreateHooks = nil
 	cfg.SchemasPath = ""
 	cfg.OpenAPI.OpenAPI = "3.1.1"
-	if config.DisableDocs || config.DisableHTTP {
+	if config.DisableDocs || config.DisableHTTP || policy != nil {
 		cfg.DocsPath = ""
 		cfg.OpenAPIPath = ""
 	}
@@ -100,7 +124,7 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 			}
 		})
 	}
-	server.AddReceivingMiddleware(observeMCP(server, config.Name, registry, recorder))
+	server.AddReceivingMiddleware(observeMCP(server, config.Name, registry, recorder, policy, config.MCPStdio))
 	if !config.DisableMCP {
 		mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return server },
@@ -111,10 +135,28 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	return &Runtime{HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings, telemetry: recorder}, nil
+	rt := &Runtime{
+		HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings, telemetry: recorder,
+		access: policy, limits: limits, readiness: append([]ReadyCheck(nil), config.Readiness...), inflight: make(chan struct{}, limits.Concurrent),
+	}
+	mux.HandleFunc("GET /readyz", rt.ready)
+	return rt, nil
 }
 
 func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "GET" && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+		rt.mux.ServeHTTP(w, r)
+		return
+	}
+	if _, pattern := rt.mux.Handler(r); pattern == "" {
+		rt.mux.ServeHTTP(w, r)
+		return
+	}
+	r, release, allowed := rt.admission(w, r)
+	if !allowed {
+		return
+	}
+	defer release()
 	ctx := rt.faults.WithContext(r.Context())
 	if rt.settings != nil {
 		ctx = rt.settings.Pin(ctx)
@@ -138,7 +180,13 @@ func Run(build func(Config) (*Runtime, func(), error)) error {
 		cfg.Addr = "127.0.0.1:8080"
 	}
 	rt, cleanup, err := build(cfg)
+	var stopTransports []func()
+	transportContext, cancelTransports := context.WithCancel(context.WithoutCancel(ctx))
 	defer func() {
+		cancelTransports()
+		for index := len(stopTransports) - 1; index >= 0; index-- {
+			stopTransport(stopTransports[index])
+		}
 		if cleanup != nil {
 			cleanup()
 		}
@@ -164,6 +212,21 @@ func Run(build func(Config) (*Runtime, func(), error)) error {
 		defer cancel()
 		go reportConfigurationErrors(rt.settings.Watch(watch, time.Second))
 	}
+	if !cfg.MCPStdio {
+		if host, _, err := net.SplitHostPort(cfg.Addr); err == nil && !isLocalHost(host) && rt.access == nil {
+			return errors.New("an explicit access policy is required for non-loopback HTTP listeners")
+		}
+	}
+	for _, definition := range rt.transports {
+		stop, err := startTransport(transportContext, definition)
+		if stop != nil {
+			stopTransports = append(stopTransports, stop)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
 	if cfg.MCPStdio {
 		err := rt.MCP.Run(ctx, &mcp.StdioTransport{})
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
@@ -203,16 +266,24 @@ func reportConfigurationErrors(errors <-chan error) {
 // Serve closes the listener on cancellation and allows in-flight requests
 // up to ten seconds to finish before releasing application dependencies.
 func (rt *Runtime) Serve(ctx context.Context, listener net.Listener) error {
-	server := &http.Server{Handler: rt, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	if address, ok := listener.Addr().(*net.TCPAddr); ok && !address.IP.IsLoopback() && rt.access == nil {
+		_ = listener.Close()
+		return errors.New("an explicit access policy is required for non-loopback HTTP listeners")
+	}
+	active, cancelActive := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelActive()
+	server := &http.Server{Handler: rt, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return active }}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rt.draining.Store(true)
+		shutdown, cancel := context.WithTimeout(context.Background(), rt.limits.DrainTimeout)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
+			cancelActive()
 			_ = server.Close()
 			return err
 		}

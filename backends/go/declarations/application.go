@@ -172,15 +172,44 @@ func (r configReader) applicationRoot() (Application, error) {
 			return result, r.fail(expr, "expected a static native transport declaration")
 		}
 		fn := typeutil.StaticCallee(r.TypesInfo, call)
-		if fn == nil || fn.Pkg() == nil || fn.Name() != "Transport" {
-			return result, r.fail(expr, "expected httpx.Transport() or mcpx.Transport()")
+		if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == runtimePath+"/transport" && fn.Name() == "WithLifecycle" {
+			method, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return result, r.fail(expr, "expected a static transport lifecycle declaration")
+			}
+			call, ok = r.resolve(method.X).(*ast.CallExpr)
+			if !ok {
+				return result, r.fail(expr, "expected a static custom transport declaration")
+			}
+			fn = typeutil.StaticCallee(r.TypesInfo, call)
+		}
+		if fn == nil || fn.Pkg() == nil {
+			return result, r.fail(expr, "expected a static native transport declaration")
 		}
 		var host string
 		switch fn.Pkg().Path() {
 		case runtimePath + "/httpx":
+			if fn.Name() != "Transport" {
+				return result, r.fail(expr, "expected httpx.Transport()")
+			}
 			host = "http"
 		case runtimePath + "/mcpx":
+			if fn.Name() != "Transport" {
+				return result, r.fail(expr, "expected mcpx.Transport()")
+			}
 			host = "mcp"
+		case runtimePath + "/transport":
+			if fn.Name() != "Custom" || len(call.Args) != 2 {
+				return result, r.fail(expr, "expected transport.Custom with a static identifier and mount hook")
+			}
+			name, err := r.string(call.Args[0])
+			if err != nil {
+				return result, err
+			}
+			if name == "http" || name == "mcp" || !familyName.MatchString(name) {
+				return result, r.fail(expr, "invalid custom transport identifier")
+			}
+			host = name
 		default:
 			return result, r.fail(expr, "unsupported native transport")
 		}

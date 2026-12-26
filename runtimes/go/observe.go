@@ -14,12 +14,15 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/techsavvyash/groot/runtimes/go/access"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
+	"github.com/techsavvyash/groot/runtimes/go/httpx"
 	"github.com/techsavvyash/groot/runtimes/go/mcpx"
 	"github.com/techsavvyash/groot/runtimes/go/telemetry"
 )
 
 const operationMetadata = "groot.dev/operationId"
+const usesMetadata = "groot.dev/uses"
 
 var operationIDPattern = regexp.MustCompile(`^operation:[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)+$`)
 var idPart = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -71,7 +74,8 @@ func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *
 			return
 		}
 		context, code := fault.CaptureCode(ctx.Context())
-		context, finish := recorder.Start(context, "http", operationID(operation.Metadata, name, operation.OperationID))
+		id := operationID(operation.Metadata, name, operation.OperationID)
+		context, finish := recorder.Start(context, "http", id)
 		wrapped := &observedHTTPContext{nativeHTTPContext: huma.WithContext(ctx, context), status: new(int)}
 		defer func() {
 			if recover() != nil {
@@ -87,43 +91,107 @@ func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *
 				finish(telemetry.Succeeded, "")
 			case status < 500:
 				kind := "groot.invalid_request"
+				if observed := code(); observed == "groot.forbidden" || observed == "groot.unauthenticated" {
+					kind = observed
+				}
 				if candidate, ok := registry.Lookup(code()); ok && candidate.Kind == fault.Invalid {
 					kind = candidate.Code
 				}
 				finish(telemetry.Rejected, kind)
 			default:
 				kind := "groot.internal"
+				if code() == "groot.access_unavailable" {
+					kind = "groot.access_unavailable"
+				}
 				if candidate, ok := registry.Lookup(code()); ok && candidate.Kind == fault.Unavailable {
 					kind = candidate.Code
 				}
 				finish(telemetry.Failed, kind)
 			}
 		}()
+		if decision := authorizeOperations(context, id, requiredOperations(operation.Metadata)); decision != access.Allow {
+			status, kind, message := decision.Public()
+			fault.ObserveCode(context, kind)
+			wrapped.SetHeader("Content-Type", "application/json")
+			wrapped.SetStatus(status)
+			_ = json.NewEncoder(wrapped.BodyWriter()).Encode(httpx.PublicError{Status: status, Code: kind, Message: message})
+			return
+		}
 		next(wrapped)
 	})
 }
 
 type toolObservation struct {
 	id    string
+	uses  []string
 	input *jsonschema.Resolved
 }
 
-func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recorder *telemetry.Recorder) mcp.Middleware {
+func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recorder *telemetry.Recorder, policy *access.Policy, stdio bool) mcp.Middleware {
 	descriptors := sync.OnceValue(func() map[string]toolObservation { return toolObservations(server, name) })
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		guarded := mcpx.Guard(registry)(next)
 		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
-			if method != "tools/call" {
+			if method != "tools/call" && method != "tools/list" {
 				return guarded(ctx, method, request)
+			}
+			if ctx.Value(internalToolDiscovery{}) != nil {
+				return guarded(ctx, method, request)
+			}
+			if policy != nil {
+				if _, verified := access.PrincipalFrom(ctx); !verified {
+					if !stdio {
+						return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "Authentication required"}
+					}
+					verified, decision := policy.Verify(ctx, access.Credentials{Transport: "mcp-stdio"})
+					if decision != access.Allow {
+						return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "Authentication required"}
+					}
+					ctx = verified
+				}
+			}
+			if method == "tools/list" {
+				result, err := guarded(ctx, method, request)
+				if policy == nil || err != nil {
+					return result, err
+				}
+				list, ok := result.(*mcp.ListToolsResult)
+				if !ok || list == nil {
+					return result, nil
+				}
+				projected := *list
+				projected.Tools = make([]*mcp.Tool, 0, len(list.Tools))
+				for _, tool := range list.Tools {
+					id := operationID(tool.Meta, name, tool.Name)
+					if authorizeOperations(ctx, id, requiredOperations(tool.Meta)) == access.Allow {
+						projected.Tools = append(projected.Tools, tool)
+					}
+				}
+				return &projected, nil
 			}
 			call, ok := request.(*mcp.CallToolRequest)
 			details := toolObservation{id: operationID(nil, name, "")}
+			knownTool := false
 			if ok && call != nil && call.Params != nil {
 				if known, exists := descriptors()[call.Params.Name]; exists {
 					details = known
+					knownTool = true
 				}
 			}
 			ctx, finish := recorder.Start(ctx, "mcp", details.id)
+			if policy != nil && !knownTool {
+				finish(telemetry.Failed, "groot.access_unavailable")
+				return mcpx.AccessFailure("groot.access_unavailable", "Access verification unavailable"), nil
+			}
+			if decision := authorizeOperations(ctx, details.id, details.uses); decision != access.Allow {
+				_, code, message := decision.Public()
+				outcome := telemetry.Rejected
+				if decision == access.Unavailable {
+					outcome = telemetry.Failed
+				}
+				finish(outcome, code)
+				return mcpx.AccessFailure(code, message), nil
+			}
 			result, err := guarded(ctx, method, request)
 			if err != nil {
 				var protocol *jsonrpc.Error
@@ -160,10 +228,13 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 	}
 }
 
+type internalToolDiscovery struct{}
+
 func toolObservations(server *mcp.Server, name string) map[string]toolObservation {
 	result := make(map[string]toolObservation)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	ctx = context.WithValue(ctx, internalToolDiscovery{}, true)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	connection, err := server.Connect(ctx, serverTransport, nil)
 	if err != nil {
@@ -180,7 +251,7 @@ func toolObservations(server *mcp.Server, name string) map[string]toolObservatio
 		if err != nil {
 			break
 		}
-		descriptor := toolObservation{id: operationID(tool.Meta, name, tool.Name)}
+		descriptor := toolObservation{id: operationID(tool.Meta, name, tool.Name), uses: requiredOperations(tool.Meta)}
 		if raw, err := json.Marshal(tool.InputSchema); err == nil {
 			var schema jsonschema.Schema
 			if err := json.Unmarshal(raw, &schema); err == nil {
@@ -204,4 +275,36 @@ func invalidToolArguments(schema *jsonschema.Resolved, value json.RawMessage) bo
 	}
 	var input any = args
 	return schema.ApplyDefaults(&input) != nil || schema.Validate(input) != nil
+}
+
+func requiredOperations(metadata map[string]any) []string {
+	var values []string
+	switch raw := metadata[usesMetadata].(type) {
+	case []string:
+		values = raw
+	case []any:
+		for _, item := range raw {
+			if name, ok := item.(string); ok {
+				values = append(values, name)
+			}
+		}
+	}
+	var result []string
+	for _, name := range values {
+		if len(name) <= 160 && operationIDPattern.MatchString(name) {
+			result = append(result, name)
+		}
+	}
+	return result
+}
+func authorizeOperations(ctx context.Context, operation string, uses []string) access.Decision {
+	if decision := access.Check(ctx, operation); decision != access.Allow {
+		return decision
+	}
+	for _, required := range uses {
+		if decision := access.Check(ctx, required); decision != access.Allow {
+			return decision
+		}
+	}
+	return access.Allow
 }

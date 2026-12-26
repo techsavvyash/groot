@@ -1,0 +1,116 @@
+package groot
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+
+	"github.com/techsavvyash/groot/runtimes/go/access"
+	"github.com/techsavvyash/groot/runtimes/go/telemetry"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
+)
+
+var transportKind = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$`)
+
+type extensionHost struct {
+	runtime *Runtime
+	kind    string
+}
+
+func (host extensionHost) Handle(pattern, operation string, handler http.Handler) (err error) {
+	if pattern == "" || handler == nil || !operationIDPattern.MatchString(operation) {
+		return errors.New("custom transport requires a native route, handler and stable operation ID")
+	}
+	defer func() {
+		if recover() != nil {
+			err = errors.New("custom transport route registration failed")
+		}
+	}()
+	host.runtime.mux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, finish := host.runtime.telemetry.Start(r.Context(), host.kind, operation)
+		if decision := access.Check(ctx, operation); decision != access.Allow {
+			status, code, message := decision.Public()
+			outcome := telemetry.Rejected
+			if decision == access.Unavailable {
+				outcome = telemetry.Failed
+			}
+			finish(outcome, code)
+			writePublic(w, status, code, message)
+			return
+		}
+		capture := &extensionResponse{ResponseWriter: w}
+		defer func() {
+			if recover() != nil {
+				if capture.status == 0 {
+					writePublic(w, 500, "groot.internal", "Internal error")
+				}
+				finish(telemetry.Failed, "groot.internal")
+				return
+			}
+			switch {
+			case capture.status >= 500:
+				finish(telemetry.Failed, "groot.internal")
+			case capture.status >= 400:
+				finish(telemetry.Rejected, "groot.invalid_request")
+			default:
+				finish(telemetry.Succeeded, "")
+			}
+		}()
+		handler.ServeHTTP(capture, r.WithContext(ctx))
+	}))
+	return nil
+}
+
+type extensionResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *extensionResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *extensionResponse) WriteHeader(status int) {
+	if w.status == 0 && status >= 200 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *extensionResponse) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = 200
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (rt *Runtime) mountTransports(declarations []transport.Declaration) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("custom transport mount failed")
+		}
+	}()
+	for _, declaration := range declarations {
+		if err := declaration.Mount(extensionHost{rt, declaration.Kind()}); err != nil {
+			return errors.New("custom transport mount failed")
+		}
+	}
+	rt.transports = append([]transport.Declaration(nil), declarations...)
+	return nil
+}
+
+func startTransport(ctx context.Context, declaration transport.Declaration) (cleanup func(), err error) {
+	defer func() {
+		if recover() != nil {
+			cleanup = nil
+			err = errors.New("custom transport startup failed")
+		}
+	}()
+	cleanup, err = declaration.Start(ctx)
+	if err != nil {
+		err = errors.New("custom transport startup failed")
+	}
+	return cleanup, err
+}
+
+func stopTransport(cleanup func()) {
+	defer func() { _ = recover() }()
+	cleanup()
+}

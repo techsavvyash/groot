@@ -39,6 +39,14 @@ func (r *reader) hosts() {
 		}
 		r.rows["hosts"] = append(r.rows["hosts"], entity)
 	}
+	for _, name := range r.app.Hosts {
+		if name == "http" || name == "mcp" {
+			continue
+		}
+		r.rows["hosts"] = append(r.rows["hosts"], row{"id": "host:" + name, "transport": name, "enabled": true, "evidence": "declared"})
+		r.incomplete["routes"] = true
+	}
+
 }
 
 func (r *reader) discoverTransports(pkg *packages.Package) {

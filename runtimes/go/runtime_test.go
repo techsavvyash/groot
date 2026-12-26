@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -59,14 +60,14 @@ func TestHTTP(t *testing.T) {
 		{`{"quantity":"private"}`, 422, "groot.invalid_request"},
 	} {
 		w := httptest.NewRecorder()
-		rt.ServeHTTP(w, httptest.NewRequest("POST", "/order", strings.NewReader(tc.body)))
+		rt.ServeHTTP(w, localRequest("POST", "/order", strings.NewReader(tc.body)))
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.code) || strings.Contains(w.Body.String(), "private") {
 			t.Errorf("%s returned %d %s", tc.body, w.Code, w.Body)
 		}
 	}
 	for _, path := range []string{"/healthz", "/docs", "/openapi.json", "/openapi.yaml"} {
 		w := httptest.NewRecorder()
-		rt.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		rt.ServeHTTP(w, localRequest("GET", path, nil))
 		if w.Code != 200 {
 			t.Errorf("%s: %d", path, w.Code)
 		}
@@ -121,7 +122,7 @@ func TestRunReleasesResourcesOnListenFailure(t *testing.T) {
 		}
 		for _, path := range []string{"/docs", "/openapi.json", "/openapi.yaml"} {
 			w := httptest.NewRecorder()
-			rt.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			rt.ServeHTTP(w, localRequest(http.MethodGet, path, nil))
 			if w.Code != 404 {
 				t.Errorf("docs enabled at %s", path)
 			}
@@ -202,4 +203,10 @@ func TestStdio(t *testing.T) {
 	if cmd.ProcessState == nil || !cmd.ProcessState.Success() {
 		t.Fatalf("unclean stdio shutdown: %v", cmd.ProcessState)
 	}
+}
+
+func localRequest(method, target string, body io.Reader) *http.Request {
+	request := httptest.NewRequest(method, "http://127.0.0.1"+target, body)
+	request.RemoteAddr = "127.0.0.1:1234"
+	return request
 }

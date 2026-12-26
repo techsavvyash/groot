@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/techsavvyash/groot/runtimes/go/access"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
@@ -12,6 +13,9 @@ type Application struct {
 	Name       string
 	Modules    []Module
 	Transports []transport.Declaration
+	Access     *access.Policy
+	Limits     Limits
+	Readiness  []ReadyCheck
 }
 
 func Modules(modules ...Module) []Module { return append([]Module(nil), modules...) }
@@ -40,7 +44,7 @@ func RunApplication(app Application, build func(Config) (*Runtime, func(), error
 	hosts := map[string]bool{}
 	for _, entry := range app.Transports {
 		kind := entry.Kind()
-		if kind == "" || hosts[kind] {
+		if !transportKind.MatchString(kind) || hosts[kind] {
 			return errors.New("invalid or duplicate application transport")
 		}
 		hosts[kind] = true
@@ -51,6 +55,11 @@ func RunApplication(app Application, build func(Config) (*Runtime, func(), error
 			return errors.New("invalid or duplicate application module")
 		}
 		modules[module.Name] = true
+	}
+	if app.Access != nil {
+		if err := app.Access.Validate(); err != nil {
+			return err
+		}
 	}
 	return Run(func(cfg Config) (*Runtime, func(), error) {
 		if cfg.nameFromManifest != "" && cfg.nameFromManifest != app.Name {
@@ -67,6 +76,16 @@ func RunApplication(app Application, build func(Config) (*Runtime, func(), error
 		if cfg.Name == "" {
 			cfg.Name = app.Name
 		}
-		return build(cfg)
+		cfg.Access = app.Access
+		cfg.Limits = app.Limits
+		cfg.Readiness = append([]ReadyCheck(nil), app.Readiness...)
+		runtime, cleanup, err := build(cfg)
+		if err != nil || runtime == nil {
+			return runtime, cleanup, err
+		}
+		if err := runtime.mountTransports(app.Transports); err != nil {
+			return nil, cleanup, err
+		}
+		return runtime, cleanup, nil
 	})
 }

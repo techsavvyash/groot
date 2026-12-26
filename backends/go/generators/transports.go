@@ -232,6 +232,11 @@ func checkController(source []byte, path string, opts transportOptions) error {
 func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptions, echo bool) string {
 	action := title(name)
 	tool := strings.ReplaceAll(feature+"_"+name, "-", "_")
+	var usecases []string
+	for _, port := range opts.ports {
+		usecases = append(usecases, fmt.Sprintf("%q", "operation:"+feature+"/"+portOperation(port)))
+	}
+	capabilities := strings.Join(usecases, ",")
 	declared, values, _ := arguments(opts.ports)
 	hostParam, hostValue := "api huma.API", "api"
 	if kind == "mcp" {
@@ -268,10 +273,10 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		fmt.Fprintf(&src, "func (c *%s) Register%s(%s) {\n", controller, action, hostParam)
 	}
 	if kind == "http" {
-		fmt.Fprintf(&src, "huma.Register(api,huma.Operation{OperationID:%q,Method:http.MethodPost,Path:%q,Metadata:map[string]any{\"groot.dev/operationId\":%q}},\n", tool, "/v1/"+feature+"/"+name, "operation:"+feature+"/"+name)
+		fmt.Fprintf(&src, "huma.Register(api,huma.Operation{OperationID:%q,Method:http.MethodPost,Path:%q,Metadata:map[string]any{\"groot.dev/operationId\":%q,\"groot.dev/uses\":[]string{%s}}},\n", tool, "/v1/"+feature+"/"+name, "operation:"+feature+"/"+name, capabilities)
 		fmt.Fprintf(&src, "func(ctx context.Context,input *%sInput)(*%sOutput,error){\n", action, action)
 	} else {
-		fmt.Fprintf(&src, "mcp.AddTool(server,&mcp.Tool{Name:%q,Description:%q,Meta:mcp.Meta{\"groot.dev/operationId\":%q}},\n", tool, "Run "+feature+" "+name, "operation:"+feature+"/"+name)
+		fmt.Fprintf(&src, "mcp.AddTool(server,&mcp.Tool{Name:%q,Description:%q,Meta:mcp.Meta{\"groot.dev/operationId\":%q,\"groot.dev/uses\":[]string{%s}}},\n", tool, "Run "+feature+" "+name, "operation:"+feature+"/"+name, capabilities)
 		fmt.Fprintf(&src, "func(ctx context.Context,_ *mcp.CallToolRequest,input %sInput)(*mcp.CallToolResult,%sOutput,error){\n", action, action)
 	}
 	var names []string
@@ -310,4 +315,18 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 	}
 	src.WriteString("})\n}\n")
 	return src.String()
+}
+
+func portOperation(name string) string {
+	var result strings.Builder
+	for i, character := range name {
+		if character >= 'A' && character <= 'Z' {
+			if i > 0 {
+				result.WriteByte('-')
+			}
+			character += 'a' - 'A'
+		}
+		result.WriteRune(character)
+	}
+	return result.String()
 }

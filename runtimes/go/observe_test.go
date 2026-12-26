@@ -81,7 +81,7 @@ func TestOperationTelemetry(t *testing.T) {
 	}{
 		{`{"value":0}`, 204}, {`{"value":1}`, 400}, {`{"value":2}`, 500}, {`{"value":3}`, 500}, {`{"value":"` + private + `"}`, 422},
 	} {
-		request := httptest.NewRequest(http.MethodPost, "/quote", strings.NewReader(test.body))
+		request := localRequest(http.MethodPost, "/quote", strings.NewReader(test.body))
 		request.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		rt.ServeHTTP(w, request)
