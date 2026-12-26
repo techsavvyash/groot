@@ -5,6 +5,7 @@ package groot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/techsavvyash/groot/runtimes/go/config"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
 	"github.com/techsavvyash/groot/runtimes/go/httpx"
 	"github.com/techsavvyash/groot/runtimes/go/mcpx"
@@ -29,13 +31,21 @@ type Config struct {
 	// MCPStdio selects a single MCP session over stdin and stdout in Run.
 	// In this mode, all application diagnostics must go to stderr.
 	MCPStdio bool
+	// DisableHTTP and DisableMCP hide the corresponding public transport.
+	DisableHTTP bool
+	DisableMCP  bool
+
+	startup         context.Context
+	settings        *config.Store
+	configDirectory string
 }
 
 type Runtime struct {
-	HTTP   huma.API
-	MCP    *mcp.Server
-	mux    *http.ServeMux
-	faults *fault.Registry
+	HTTP     huma.API
+	MCP      *mcp.Server
+	mux      *http.ServeMux
+	faults   *fault.Registry
+	settings *config.Store
 }
 
 func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
@@ -54,26 +64,43 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 	cfg.CreateHooks = nil
 	cfg.SchemasPath = ""
 	cfg.OpenAPI.OpenAPI = "3.1.1"
-	if config.DisableDocs {
+	if config.DisableDocs || config.DisableHTTP {
 		cfg.DocsPath = ""
 		cfg.OpenAPIPath = ""
 	}
-	api := humago.New(mux, cfg)
+	httpMux := mux
+	if config.DisableHTTP {
+		httpMux = http.NewServeMux()
+	}
+	api := humago.New(httpMux, cfg)
 	server := mcp.NewServer(&mcp.Implementation{Name: config.Name, Version: cfg.Info.Version}, nil)
+	if config.settings != nil {
+		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+				return next(config.settings.Pin(ctx), method, request)
+			}
+		})
+	}
 	server.AddReceivingMiddleware(mcpx.Guard(registry))
-	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(
-		func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
-	))
+	if !config.DisableMCP {
+		mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(
+			func(*http.Request) *mcp.Server { return server },
+			&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
+		))
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	return &Runtime{HTTP: api, MCP: server, mux: mux, faults: registry}, nil
+	return &Runtime{HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings}, nil
 }
 
 func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rt.mux.ServeHTTP(w, r.WithContext(rt.faults.WithContext(r.Context())))
+	ctx := rt.faults.WithContext(r.Context())
+	if rt.settings != nil {
+		ctx = rt.settings.Pin(ctx)
+	}
+	rt.mux.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // Run builds the graph once, serves requests until shutdown, then runs the
@@ -81,27 +108,30 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func Run(build func(Config) (*Runtime, func(), error)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg := Config{
-		Name:        os.Getenv("GROOT_NAME"),
-		Addr:        os.Getenv("GROOT_ADDR"),
-		DisableDocs: os.Getenv("GROOT_ENV") == "production",
-	}
-	if raw, ok := os.LookupEnv("GROOT_MCP_STDIO"); ok {
-		enabled, err := strconv.ParseBool(raw)
-		if err != nil {
-			return errors.New("GROOT_MCP_STDIO must be a boolean (true or false)")
-		}
-		cfg.MCPStdio = enabled
+	cfg, err := hostConfig(ctx)
+	if err != nil {
+		return err
 	}
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:8080"
 	}
 	rt, cleanup, err := build(cfg)
+	if cleanup != nil {
+		defer cleanup()
+	}
 	if err != nil {
 		return err
 	}
-	if cleanup != nil {
-		defer cleanup()
+	if rt == nil {
+		return errors.New("application builder returned no runtime")
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if rt.settings != nil {
+		watch, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go reportConfigurationErrors(rt.settings.Watch(watch, time.Second))
 	}
 	if cfg.MCPStdio {
 		err := rt.MCP.Run(ctx, &mcp.StdioTransport{})
@@ -115,6 +145,28 @@ func Run(build func(Config) (*Runtime, func(), error)) error {
 		return err
 	}
 	return rt.Serve(ctx, listener)
+}
+
+func environmentBool(name string, fallback bool) (bool, error) {
+	raw, ok := os.LookupEnv(name)
+	if !ok {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean (true or false)", name)
+	}
+	return value, nil
+}
+
+func reportConfigurationErrors(errors <-chan error) {
+	var previous string
+	for err := range errors {
+		if message := err.Error(); message != previous {
+			fmt.Fprintln(os.Stderr, message)
+			previous = message
+		}
+	}
 }
 
 // Serve closes the listener on cancellation and allows in-flight requests

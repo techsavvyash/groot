@@ -20,6 +20,15 @@ import (
 
 const configPackage = runtimePath + "/config"
 
+// ConfigFeatures identifies features with a reserved Config declaration.
+func ConfigFeatures(dir string) ([]string, error) {
+	patterns, err := configPatterns(dir)
+	for index, pattern := range patterns {
+		patterns[index] = strings.TrimPrefix(pattern, "./internal/")
+	}
+	return patterns, err
+}
+
 // ReadConfig reads reserved Config declarations in internal/<feature>/config.go.
 // Type checking resolves imported aliases and constants, without executing any
 // package initializers.
@@ -38,6 +47,8 @@ func ReadConfig(dir string) ([]config.Definition, error) {
 	}
 	slices.SortFunc(pkgs, func(left, right *packages.Package) int { return strings.Compare(left.PkgPath, right.PkgPath) })
 	var results []config.Definition
+	groups := make(map[configGroupRef][]config.Definition)
+	var families []Family
 	for _, pkg := range pkgs {
 		if len(pkg.Errors) != 0 {
 			return nil, fmt.Errorf("%s: Go configuration package does not type-check", pkg.Errors[0].Pos)
@@ -46,40 +57,34 @@ func ReadConfig(dir string) ([]config.Definition, error) {
 		if obj == nil || filepath.Base(pkg.Fset.PositionFor(obj.Pos(), false).Filename) != "config.go" {
 			continue
 		}
-		base := reader{Package: pkg, root: root, values: make(map[types.Object]ast.Expr)}
-		for _, initializer := range pkg.TypesInfo.InitOrder {
-			if len(initializer.Lhs) == 1 {
-				base.values[initializer.Lhs[0]] = initializer.Rhs
-			}
-		}
-		r := configReader{
-			reader:     base,
-			tracked:    map[types.Object]bool{obj: true},
-			keys:       make(map[*ast.CallExpr]string),
-			conditions: make(map[int]*ast.CallExpr),
-		}
-		expr, declared := r.values[obj]
-		if !declared {
-			file := pkg.Fset.PositionFor(obj.Pos(), false).Filename
-			return nil, fmt.Errorf("%s: Config must have a static configuration group initializer", file)
-		}
+		r := packageConfigReader(pkg, root)
 		feature := filepath.Base(filepath.Dir(pkg.Fset.PositionFor(obj.Pos(), false).Filename))
-		if err := r.group(expr, "", feature); err != nil {
+		fields, err := r.readGroup(obj, feature)
+		if err != nil {
 			return nil, err
 		}
-		if err := r.checkAssignments(); err != nil {
-			return nil, err
-		}
-		for index, decl := range r.locals {
-			if target, pending := r.conditions[index]; pending {
-				key, registered := r.keys[target]
-				if !registered {
-					return nil, r.fail(target, "conditional selector is absent from Config; use its fully qualified key")
+		groups[configGroupRef{pkg.PkgPath, "Config"}] = fields
+		results = append(results, fields...)
+
+		module := r.resolve(r.values[pkg.Types.Scope().Lookup("Module")])
+		if literal, ok := module.(*ast.CompositeLit); ok {
+			for _, item := range literal.Elts {
+				if field, ok := item.(*ast.KeyValueExpr); ok {
+					if name, ok := field.Key.(*ast.Ident); ok && name.Name == "Families" {
+						declared, err := r.families(field.Value)
+						if err != nil {
+							return nil, err
+						}
+						families = append(families, declared...)
+					}
 				}
-				decl.When.Key = key
 			}
-			results = append(results, decl)
 		}
+	}
+
+	results, err = resolveFamilyConfig(root, results, groups, families)
+	if err != nil {
+		return nil, err
 	}
 
 	slices.SortFunc(results, func(left, right config.Definition) int { return strings.Compare(left.Key, right.Key) })
@@ -87,6 +92,110 @@ func ReadConfig(dir string) ([]config.Definition, error) {
 		return nil, err
 	}
 	return results, nil
+}
+
+func packageConfigReader(pkg *packages.Package, root string) configReader {
+	base := reader{Package: pkg, root: root, values: make(map[types.Object]ast.Expr), seen: make(map[string]string)}
+	for _, initializer := range pkg.TypesInfo.InitOrder {
+		if len(initializer.Lhs) == 1 {
+			base.values[initializer.Lhs[0]] = initializer.Rhs
+		}
+	}
+	return configReader{
+		reader:     base,
+		tracked:    make(map[types.Object]bool),
+		keys:       make(map[*ast.CallExpr]string),
+		conditions: make(map[int]*ast.CallExpr),
+	}
+}
+
+func (r *configReader) readGroup(obj types.Object, feature string) ([]config.Definition, error) {
+	start := r.values[obj]
+	if start == nil {
+		position := r.Fset.PositionFor(obj.Pos(), false)
+		return nil, fmt.Errorf("%s: Config must have a static configuration group initializer", position)
+	}
+	r.tracked[obj] = true
+	if err := r.group(start, "", feature); err != nil {
+		return nil, err
+	}
+	if err := r.checkAssignments(); err != nil {
+		return nil, err
+	}
+	for index, decl := range r.locals {
+		if target, pending := r.conditions[index]; pending {
+			key, registered := r.keys[target]
+			if !registered {
+				return nil, r.fail(target, "conditional selector is absent from Config; use its fully qualified key")
+			}
+			decl.When.Key = key
+		}
+	}
+	return r.locals, nil
+}
+
+type configGroupRef struct{ pkg, name string }
+
+func resolveFamilyConfig(root string, definitions []config.Definition, groups map[configGroupRef][]config.Definition, families []Family) ([]config.Definition, error) {
+	indices := make(map[string]int, len(definitions))
+	for index, def := range definitions {
+		indices[def.Key] = index
+	}
+	for _, family := range families {
+		index, exists := indices[family.SelectorKey]
+		if !exists {
+			return nil, fmt.Errorf("%s: family selector is missing from the configuration schema", family.Source)
+		}
+		definitions[index].Required = true
+		for _, candidate := range family.Candidates {
+			if candidate.ConfigName == "" {
+				continue
+			}
+			ref := configGroupRef{candidate.ConfigPackage, candidate.ConfigName}
+			fields, found := groups[ref]
+			if !found {
+				var err error
+				fields, err = loadCandidateConfig(root, ref)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", family.Source, err)
+				}
+				groups[ref] = fields
+				for _, def := range fields {
+					if _, exists := indices[def.Key]; exists {
+						return nil, fmt.Errorf("%s: duplicate candidate configuration key %s", family.Source, def.Key)
+					}
+					indices[def.Key] = len(definitions)
+					definitions = append(definitions, def)
+				}
+			}
+			condition := config.Condition{Key: family.SelectorKey, Equals: candidate.Name}
+			for _, field := range fields {
+				def := &definitions[indices[field.Key]]
+				if !def.Required {
+					continue
+				}
+				if field.Key == family.SelectorKey || (def.When != nil && *def.When != condition) {
+					return nil, fmt.Errorf("%s: conflicting provider configuration requirement for %s", family.Source, field.Key)
+				}
+				def.When = &condition
+			}
+		}
+	}
+	return definitions, nil
+}
+
+func loadCandidateConfig(root string, ref configGroupRef) ([]config.Definition, error) {
+	pkgs, err := packages.Load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, ref.pkg)
+	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) != 0 {
+		return nil, fmt.Errorf("candidate configuration package could not be loaded")
+	}
+	pkg := pkgs[0]
+	obj := pkg.Types.Scope().Lookup(ref.name)
+	if obj == nil {
+		return nil, fmt.Errorf("candidate configuration group could not be found")
+	}
+	r := packageConfigReader(pkg, root)
+	return r.readGroup(obj, "")
 }
 
 func configPatterns(root string) ([]string, error) {

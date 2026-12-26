@@ -318,10 +318,31 @@ func Injector(dir string, update bool) error {
 			i++
 		}
 	}
+	configFeatures, err := declarations.ConfigFeatures(dir)
+	if err != nil {
+		return err
+	}
 	set := ""
-	if explicit {
-		set = providerSet(modules, aliases, &imports)
-		providers.WriteString("declaredProviders,")
+	var build string
+	assembleParams := params.String()
+	if len(configFeatures) > 0 {
+		if _, err := declarations.ReadConfig(dir); err != nil {
+			return err
+		}
+		build, err = configuredProviders(path, configFeatures, modules, aliases, &imports, providers.String())
+		if err != nil {
+			return err
+		}
+		assembleParams = ", _ grootConfig.Snapshot" + assembleParams
+	} else {
+		if explicit {
+			set = providerSet(modules, aliases, &imports)
+			providers.WriteString("declaredProviders,")
+		}
+		build = fmt.Sprintf(`func buildApp(cfg groot.Config)(*groot.Runtime,func(),error){
+ wire.Build(%sassemble)
+ return nil,nil,nil
+ }`, providers.String())
 	}
 	src := fmt.Sprintf(header+`//go:build wireinject
 
@@ -329,17 +350,15 @@ func Injector(dir string, update bool) error {
  import ("github.com/goforj/wire";groot %q
  %s)
  %s
- func buildApp(cfg groot.Config)(*groot.Runtime,func(),error){
- wire.Build(%sassemble)
- return nil,nil,nil
- }
+ %s
  func assemble(cfg groot.Config%s)(*groot.Runtime,error){
  rt,err:=groot.New(cfg)
  if err!=nil{return nil,err}
  %s
  return rt,nil
  }
- `, runtimeModule, imports.String(), set, providers.String(), params.String(), register.String())
+ `, runtimeModule, imports.String(), set, build, assembleParams, register.String())
+
 	data, err := format.Source([]byte(src))
 	if err != nil {
 		return err

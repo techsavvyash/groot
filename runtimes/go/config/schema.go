@@ -257,3 +257,15 @@ func Enum(name string, values []string, options ...Option) Key[string] {
 func Provider[T any](name string, values []string, options ...Option) Key[string] {
 	return key[string](name, "provider", values, options)
 }
+
+// Name resolves the fully qualified name of a typed key in a declaration list.
+func (k Key[T]) Name(definitions []Definition) (string, bool) {
+	if k.def.key != nil {
+		for _, def := range definitions {
+			if def.key == k.def.key {
+				return def.Key, true
+			}
+		}
+	}
+	return "", false
+}

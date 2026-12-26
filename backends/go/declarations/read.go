@@ -23,6 +23,7 @@ const runtimePath = "github.com/techsavvyash/groot/runtimes/go"
 type Module struct {
 	Name, Path string
 	Providers  []Provider
+	Families   []Family
 }
 
 type Provider struct {
@@ -164,7 +165,7 @@ func (r reader) module(obj types.Object) (Module, error) {
 	if !ok {
 		return m, fmt.Errorf("internal/%s/module.go: expected a static groot.Module literal", path.Base(m.Path))
 	}
-	var services ast.Expr
+	var services, families ast.Expr
 	for _, elem := range lit.Elts {
 		kv, ok := elem.(*ast.KeyValueExpr)
 		if !ok {
@@ -178,24 +179,32 @@ func (r reader) module(obj types.Object) (Module, error) {
 			}
 		case "Services":
 			services = kv.Value
+		case "Families":
+			families = kv.Value
 		}
 	}
 	if m.Name != path.Base(m.Path) {
 		return m, r.fail(lit, "Module.Name must be the feature name %q", path.Base(m.Path))
 	}
-	if services == nil {
-		return m, nil
-	}
-	group, err := r.call(services, "Services")
-	if err != nil {
-		return m, err
-	}
-	for _, expr := range group.Args {
-		p, err := r.provider(expr)
+	if services != nil {
+		group, err := r.call(services, "Services")
 		if err != nil {
 			return m, err
 		}
-		m.Providers = append(m.Providers, p)
+		for _, expr := range group.Args {
+			p, err := r.provider(expr)
+			if err != nil {
+				return m, err
+			}
+			m.Providers = append(m.Providers, p)
+		}
+	}
+	if families != nil {
+		var err error
+		m.Families, err = r.families(families)
+		if err != nil {
+			return m, err
+		}
 	}
 	return m, nil
 }
@@ -223,6 +232,28 @@ func (r reader) provider(expr ast.Expr) (Provider, error) {
 	if err != nil {
 		return p, err
 	}
+	p, ptr, err := r.constructor(provide)
+	if err != nil {
+		return p, err
+	}
+	if err := r.unique(provide, "provider", p.Package+"."+p.Concrete); err != nil {
+		return p, err
+	}
+	ports, types, err := r.ports(as.Args)
+	if err != nil {
+		return p, err
+	}
+	for i, t := range types {
+		if !implements(ptr, t) {
+			return p, r.fail(as.Args[i], "%s does not implement %s", ptr, t)
+		}
+	}
+	p.Ports = ports
+	return p, nil
+}
+
+func (r reader) constructor(provide *ast.CallExpr) (Provider, *types.Pointer, error) {
+	var p Provider
 	arg := r.resolve(provide.Args[0])
 	var obj types.Object
 	switch ref := arg.(type) {
@@ -233,47 +264,52 @@ func (r reader) provider(expr ast.Expr) (Provider, error) {
 	}
 	ctor, ok := obj.(*types.Func)
 	if !ok || ctor.Pkg() == nil || !ctor.Exported() || ctor.Signature().Recv() != nil || ctor.Signature().TypeParams().Len() != 0 {
-		return p, r.fail(arg, "expected an exported constructor function")
+		return p, nil, r.fail(arg, "expected an exported constructor function")
 	}
 	res := ctor.Signature().Results()
 	if !validResults(res) {
-		return p, r.fail(arg, "%s must return *T optionally followed by func() and error", ctor.Name())
+		return p, nil, r.fail(arg, "%s must return *T optionally followed by func() and error", ctor.Name())
 	}
 	ptr, ok := res.At(0).Type().(*types.Pointer)
 	if !ok {
-		return p, r.fail(arg, "%s must return a pointer to a named concrete type", ctor.Name())
+		return p, nil, r.fail(arg, "%s must return a pointer to a named concrete type", ctor.Name())
 	}
 	base, ok := ptr.Elem().(*types.Named)
 	if !ok || base.Obj().Pkg() != ctor.Pkg() || !base.Obj().Exported() || base.TypeArgs().Len() != 0 || types.IsInterface(base) {
-		return p, r.fail(arg, "expected pointer to exported concrete type in constructor package")
+		return p, nil, r.fail(arg, "expected pointer to exported concrete type in constructor package")
 	}
 	pos := r.pos(provide)
 	p = Provider{Constructor: ctor.Name(), Package: ctor.Pkg().Path(), Concrete: base.Obj().Name(), File: pos.Filename, Line: pos.Line}
-	if err := r.unique(provide, "provider", p.Package+"."+p.Concrete); err != nil {
-		return p, err
-	}
-	for _, port := range as.Args {
+	return p, ptr, nil
+}
+
+func implements(ptr *types.Pointer, port *types.Named) bool {
+	return types.Implements(ptr, port.Underlying().(*types.Interface))
+}
+
+func (r reader) ports(expressions []ast.Expr) ([]Port, []*types.Named, error) {
+	var ports []Port
+	var contracts []*types.Named
+	for _, port := range expressions {
 		c, err := r.call(port, "Port")
 		if err != nil {
-			return p, err
+			return nil, nil, err
 		}
 		index, ok := c.Fun.(*ast.IndexExpr)
 		if !ok {
-			return p, r.fail(c, "expected groot.Port[T]()")
+			return nil, nil, r.fail(c, "expected groot.Port[T]()")
 		}
 		t, ok := r.TypesInfo.TypeOf(index.Index).(*types.Named)
 		if !ok || !types.IsInterface(t) || t.Obj().Pkg() == nil || !t.Obj().Exported() || t.TypeArgs().Len() != 0 {
-			return p, r.fail(c, "expected an exported named interface port")
-		}
-		if !types.Implements(ptr, t.Underlying().(*types.Interface)) {
-			return p, r.fail(c, "%s does not implement %s", ptr, t)
+			return nil, nil, r.fail(c, "expected an exported named interface port")
 		}
 		if err := r.unique(c, "port", t.String()); err != nil {
-			return p, err
+			return nil, nil, err
 		}
-		p.Ports = append(p.Ports, Port{t.Obj().Name(), t.Obj().Pkg().Path()})
+		ports = append(ports, Port{t.Obj().Name(), t.Obj().Pkg().Path()})
+		contracts = append(contracts, t)
 	}
-	return p, nil
+	return ports, contracts, nil
 }
 
 func validResults(res *types.Tuple) bool {

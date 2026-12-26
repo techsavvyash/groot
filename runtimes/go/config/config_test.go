@@ -343,3 +343,37 @@ func TestWatchReportsRejectionThenPublishesValidFile(t *testing.T) {
 		}
 	}
 }
+
+func TestYAMLIntegerBaseAndSecretSafeSyntax(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	count := config.Int64("count")
+	store := func() (*config.Store, error) {
+		return config.Load(ctx, config.Group("app", count).Definitions(), config.Options{Dir: dir, LookupEnv: noEnvironment})
+	}
+	for _, test := range []struct {
+		yaml string
+		want int64
+	}{
+		{"app: {count: 010}\n", 10},
+		{"app: {count: 09}\n", 9},
+		{"app: {count: -010}\n", -10},
+	} {
+		writeFile(t, dir, "default.yaml", test.yaml)
+		got, err := store()
+		if err != nil || count.Get(got.Snapshot()) != test.want {
+			t.Fatalf("loading %q: want %d, got %v", test.yaml, test.want, err)
+		}
+	}
+	for _, yaml := range []string{
+		"app: {count: &hidden 100}\n",
+		"app: {count: !!int 100}\n",
+		"app: {count: 0x100}\n",
+		"app: {count: 9223372036854775808}\n",
+	} {
+		writeFile(t, dir, "default.yaml", yaml)
+		if _, err := store(); err == nil {
+			t.Fatalf("accepted YAML input %q", yaml)
+		}
+	}
+}

@@ -1,0 +1,126 @@
+package groot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/techsavvyash/groot/runtimes/go/config"
+)
+
+// ProviderFamily chooses a single implementation of all its ports at startup.
+type ProviderFamily struct {
+	name       string
+	ports      []PortRef
+	candidates []Provider
+	selector   config.Key[string]
+}
+
+func Family(name string) ProviderFamily { return ProviderFamily{name: name} }
+
+func (f ProviderFamily) As(ports ...PortRef) ProviderFamily {
+	f.ports = append([]PortRef(nil), ports...)
+	return f
+}
+
+func (f ProviderFamily) Providers(providers ...Provider) ProviderFamily {
+	f.candidates = append([]Provider(nil), providers...)
+	return f
+}
+
+func (f ProviderFamily) Select(selector config.Key[string]) ProviderFamily {
+	f.selector = selector
+	return f
+}
+
+// SelectedProvider reads a family selection after ConfigureFamilies succeeds.
+func SelectedProvider(cfg Config, family ProviderFamily) string {
+	return family.selector.Get(Settings(cfg))
+}
+
+// BuildFailure reports a failed configured constructor without exposing
+// deployment values that an implementation may have embedded in its error.
+func BuildFailure() error {
+	return errors.New("application provider acquisition failed")
+}
+
+func (p Provider) Named(name string) Provider {
+	p.name = name
+	return p
+}
+
+func (p Provider) Config(schema *config.Schema) Provider {
+	p.schema = schema
+	return p
+}
+
+// ConfigureFamilies validates all startup selectors and requirements before any
+// branch injector runs. A required candidate key is only required in its
+// selected branch.
+func ConfigureFamilies(cfg Config, groups []*config.Schema, families ...ProviderFamily) (Config, error) {
+	uniqueGroups := make(map[*config.Schema]bool)
+	var all []config.Declaration
+	add := func(group *config.Schema) {
+		if group != nil && !uniqueGroups[group] {
+			uniqueGroups[group] = true
+			all = append(all, group)
+		}
+	}
+	for _, group := range groups {
+		add(group)
+	}
+	for _, family := range families {
+		for _, candidate := range family.candidates {
+			add(candidate.schema)
+		}
+	}
+	definitions := config.Group("", all...).Definitions()
+	if len(definitions) == 0 && len(families) == 0 {
+		return cfg, nil
+	}
+	for _, family := range families {
+		selector, ok := family.selector.Name(definitions)
+		if !ok {
+			return Config{}, errors.New("provider family selector must belong to an application configuration group")
+		}
+		index := slices.IndexFunc(definitions, func(def config.Definition) bool { return def.Key == selector })
+		declared := definitions[index]
+		if declared.Type != "provider" || len(declared.Values) != len(family.candidates) {
+			return Config{}, fmt.Errorf("%s: selector must declare each candidate name", selector)
+		}
+		definitions[index].Required = true
+		seen := make(map[string]bool, len(family.candidates))
+		for _, candidate := range family.candidates {
+			if seen[candidate.name] || !slices.Contains(declared.Values, candidate.name) {
+				return Config{}, fmt.Errorf("%s: selector and candidate names differ", selector)
+			}
+			seen[candidate.name] = true
+			if candidate.schema == nil {
+				continue
+			}
+			condition := config.Condition{Key: selector, Equals: candidate.name}
+			for _, field := range candidate.schema.Definitions() {
+				index := slices.IndexFunc(definitions, func(def config.Definition) bool { return def.Key == field.Key })
+				def := &definitions[index]
+				if !def.Required {
+					continue
+				}
+				if field.Key == selector || (def.When != nil && *def.When != condition) {
+					return Config{}, fmt.Errorf("%s: conflicting provider configuration requirement", field.Key)
+				}
+				def.When = &condition
+			}
+		}
+	}
+	ctx := cfg.startup
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	store, err := config.Load(ctx, definitions, config.Options{Dir: cfg.configDirectory, Strict: true})
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.settings = store
+	return cfg, nil
+}

@@ -1,12 +1,17 @@
 package groot
 
-import "reflect"
+import (
+	"reflect"
+
+	"github.com/techsavvyash/groot/runtimes/go/config"
+)
 
 // Module is the static entry point for one feature. The compiler reads it
 // from source. Evaluating the declaration never invokes a constructor.
 type Module struct {
 	Name     string
 	Services []Provider
+	Families []ProviderFamily
 }
 
 // Provider describes one constructor, even when it exposes several ports.
@@ -14,6 +19,8 @@ type Module struct {
 type Provider struct {
 	constructor any
 	ports       []PortRef
+	name        string
+	schema      *config.Schema
 }
 
 // PortRef records the declared interface without allocating an implementation.
