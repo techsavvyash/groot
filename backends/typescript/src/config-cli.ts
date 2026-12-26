@@ -219,7 +219,11 @@ export function inspectConfig(root: string): Definition[] {
         for (const prop of fields.properties) {
           if (!ts.isPropertyAssignment(prop))
             return fail(prop, "expected explicit configuration field")
-          const call = method(prop.initializer)
+          let call = method(prop.initializer)
+          if (call && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "refine") {
+            if (call.arguments.length !== 2 || !call.arguments[0]) return fail(call, "expected static refinement")
+            call = method(call.arguments[0])
+          }
           if (!call || !ts.isPropertyAccessExpression(call.expression))
             return fail(prop, "expected Config field declaration")
           const types: Record<string, string> = {

@@ -1,0 +1,452 @@
+package fullmodel
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/techsavvyash/groot/runtimes/go/config"
+)
+
+// Validate rejects malformed IR, duplicate declarations, unresolved references
+// and inconsistent typed graph facts.
+func Validate(model map[string]any) error {
+	normalized, err := normalize(model)
+	if err != nil {
+		return errors.New("invalid JSON for IR 2.0")
+	}
+	return validate(normalized)
+}
+
+func validate(model row) error {
+	resolved, err := resolveSchema()
+	if err != nil {
+		return err
+	}
+	if err := resolved.Validate(model); err != nil {
+		return fmt.Errorf("invalid IR 2.0: %w", err)
+	}
+	ids := map[string]row{}
+	keys := map[string]row{}
+	for _, section := range sections {
+		if section == "diagnostics" || section == "bindings" {
+			continue
+		}
+		for _, fields := range rows(model, section) {
+			if section == "configuration" {
+				key := text(fields, "key")
+				if keys[key] != nil {
+					return fmt.Errorf("duplicate configuration key %s", key)
+				}
+				keys[key] = fields
+				continue
+			}
+			id := text(fields, "id")
+			if ids[id] != nil {
+				return fmt.Errorf("duplicate model identifier %s", id)
+			}
+			ids[id] = fields
+		}
+	}
+	rawConfig, err := json.Marshal(model["configuration"])
+	if err != nil {
+		return errors.New("invalid IR configuration declarations")
+	}
+	var definitions []config.Definition
+	if err := json.Unmarshal(rawConfig, &definitions); err != nil {
+		return errors.New("invalid IR configuration declarations")
+	}
+	if err := config.ValidateDefinitions(definitions); err != nil {
+		return err
+	}
+	refs := references{ids: ids, config: keys, name: text(model, "name")}
+	for _, section := range sections {
+		if section == "diagnostics" {
+			continue
+		}
+		for _, fields := range rows(model, section) {
+			if err := refs.check(fields); err != nil {
+				label := text(fields, "id")
+				if label == "" {
+					label = section
+				}
+				return fmt.Errorf("%s: %w", label, err)
+			}
+		}
+	}
+	if err := validateTransports(model, ids); err != nil {
+		return err
+	}
+	if err := validateBindings(model, ids); err != nil {
+		return err
+	}
+	modules := map[string][]string{}
+	for _, module := range rows(model, "modules") {
+		id := text(module, "id")
+		modules[id] = stringsField(module, "imports")
+		for _, port := range stringsField(module, "exports") {
+			if text(ids[port], "moduleId") != id {
+				return fmt.Errorf("%s exports foreign port %s", id, port)
+			}
+		}
+	}
+	if err := detectCycle(modules); err != nil {
+		return fmt.Errorf("module imports: %w", err)
+	}
+	aliases := map[string][]string{}
+	for _, definition := range rows(model, "types") {
+		if text(definition, "kind") == "alias" {
+			aliases[text(definition, "id")] = []string{text(definition, "baseTypeId")}
+		}
+	}
+	for id, targets := range aliases {
+		if targets[0] == "" {
+			return fmt.Errorf("%s requires a base type", id)
+		}
+	}
+	if err := detectCycle(aliases); err != nil {
+		return fmt.Errorf("type aliases: %w", err)
+	}
+	for _, family := range rows(model, "families") {
+		if err := validateFamily(family, keys, ids); err != nil {
+			return err
+		}
+	}
+	for _, workflow := range rows(model, "workflows") {
+		if err := validateWorkflow(workflow); err != nil {
+			return fmt.Errorf("%s: %w", text(workflow, "id"), err)
+		}
+	}
+	return nil
+}
+
+func rows(fields row, key string) []row {
+	entries, _ := fields[key].([]any)
+	out := make([]row, 0, len(entries))
+	for _, entry := range entries {
+		if item, ok := entry.(row); ok {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func stringsField(fields row, key string) []string {
+	entries, _ := fields[key].([]any)
+	out := make([]string, 0, len(entries))
+	for _, item := range entries {
+		if value, ok := item.(string); ok {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+type references struct {
+	ids    map[string]row
+	config map[string]row
+	name   string
+}
+
+var singleReferences = []string{
+	"moduleId", "consumerId", "portId", "requirementId", "targetId",
+	"providerId", "baseTypeId", "keyTypeId", "elementTypeId", "typeId",
+	"inputTypeId", "outputTypeId", "operationId", "hostId", "payloadTypeId",
+	"producerId", "recordTypeId", "fromId", "toId",
+}
+
+var listReferences = []string{
+	"imports", "exports", "inputs", "outputs", "errorIds", "portIds",
+	"memberTypeIds", "argumentTypeIds", "operationIds", "consumerIds",
+}
+
+func (refs references) check(fields row) error {
+	for _, key := range singleReferences {
+		if key == "toId" && text(fields, "toService") != refs.name {
+			continue
+		}
+		if id := text(fields, key); id != "" && refs.ids[id] == nil {
+			return fmt.Errorf("unknown %s %s", key, id)
+		}
+	}
+	for _, key := range listReferences {
+		for _, id := range stringsField(fields, key) {
+			if refs.ids[id] == nil {
+				return fmt.Errorf("unknown %s reference %s", key, id)
+			}
+		}
+	}
+	configKeys := stringsField(fields, "configKeys")
+	if selector := text(fields, "selectorKey"); selector != "" {
+		configKeys = append(configKeys, selector)
+	}
+	if text(fields, "kind") == "config" {
+		configKeys = append(configKeys, text(fields, "key"))
+	}
+	for _, key := range configKeys {
+		if refs.config[key] == nil {
+			return fmt.Errorf("unknown configuration key %s", key)
+		}
+		if text(fields, "kind") == "config" && refs.config[key]["sensitive"] == true {
+			return fmt.Errorf("configuration expression uses sensitive key %s", key)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		switch child := fields[key].(type) {
+		case row:
+			if err := refs.check(child); err != nil {
+				return err
+			}
+		case []any:
+			for _, item := range child {
+				if object, ok := item.(row); ok {
+					if err := refs.check(object); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateTransports(model row, ids map[string]row) error {
+	type signature struct{ host, method, value string }
+	seen := map[signature]string{}
+	for _, section := range []string{"routes", "tools"} {
+		transport, key := "http", "path"
+		if section == "tools" {
+			transport, key = "mcp", "name"
+		}
+		for _, item := range rows(model, section) {
+			id, host := text(item, "id"), text(item, "hostId")
+			if text(ids[host], "transport") != transport {
+				return fmt.Errorf("%s requires a %s host", id, transport)
+			}
+			expression, _ := item[key].(row)
+			value, literal := literalExpression(expression)
+			if !literal {
+				continue
+			}
+			identity := signature{host, text(item, "method"), value}
+			if previous := seen[identity]; previous != "" {
+				return fmt.Errorf("duplicate %s registrations %s and %s", transport, previous, id)
+			}
+			seen[identity] = id
+		}
+	}
+	return nil
+}
+
+func literalExpression(expression row) (string, bool) {
+	switch text(expression, "kind") {
+	case "literal":
+		value, ok := expression["value"].(string)
+		return value, ok
+	case "concat":
+		var value strings.Builder
+		for _, part := range rows(expression, "parts") {
+			literal, ok := literalExpression(part)
+			if !ok {
+				return "", false
+			}
+			value.WriteString(literal)
+		}
+		return value.String(), true
+	default:
+		return "", false
+	}
+}
+
+func validateBindings(model row, ids map[string]row) error {
+	edges := map[string][]string{}
+	bound := map[string]bool{}
+	for _, binding := range rows(model, "bindings") {
+		requirement := text(binding, "requirementId")
+		target := text(binding, "targetId")
+		consumer := text(ids[requirement], "consumerId")
+		port := text(ids[requirement], "portId")
+		if bound[requirement] {
+			return fmt.Errorf("ambiguous binding for %s", requirement)
+		}
+		if !slices.Contains(stringsField(ids[target], "portIds"), port) {
+			return fmt.Errorf("%s does not expose %s required by %s", target, port, requirement)
+		}
+		bound[requirement] = true
+		edges[consumer] = append(edges[consumer], target)
+	}
+	for _, family := range rows(model, "families") {
+		id := text(family, "id")
+		for _, candidate := range rows(family, "candidates") {
+			edges[id] = append(edges[id], text(candidate, "providerId"))
+		}
+	}
+	if err := detectCycle(edges); err != nil {
+		return fmt.Errorf("provider graph: %w", err)
+	}
+	return nil
+}
+
+func validateFamily(family row, config, ids map[string]row) error {
+	id := text(family, "id")
+	selector := config[text(family, "selectorKey")]
+	if text(selector, "type") != "provider" || text(selector, "lifecycle") != "startup" {
+		return fmt.Errorf("%s requires a startup provider selector", id)
+	}
+	allowed := stringsField(selector, "values")
+	seen := map[string]bool{}
+	for _, candidate := range rows(family, "candidates") {
+		name := text(candidate, "name")
+		provider := text(candidate, "providerId")
+		if seen[name] || !slices.Contains(allowed, name) {
+			return fmt.Errorf("%s has invalid or duplicate candidate %s", id, name)
+		}
+		seen[name] = true
+		portIDs := stringsField(ids[provider], "portIds")
+		for _, port := range stringsField(family, "portIds") {
+			if !slices.Contains(portIDs, port) {
+				return fmt.Errorf("%s candidate %s is missing %s", id, name, port)
+			}
+		}
+	}
+	if len(seen) != len(allowed) {
+		return fmt.Errorf("%s candidates differ from selector values", id)
+	}
+	return nil
+}
+
+func detectCycle(graph map[string][]string) error {
+	state := map[string]uint8{}
+	var path []string
+	var visit func(string) error
+	visit = func(id string) error {
+		switch state[id] {
+		case 1:
+			start := slices.Index(path, id)
+			return fmt.Errorf("cycle %s", strings.Join(append(path[start:], id), " -> "))
+		case 2:
+			return nil
+		}
+		state[id] = 1
+		path = append(path, id)
+		for _, child := range graph[id] {
+			if err := visit(child); err != nil {
+				return err
+			}
+		}
+		path = path[:len(path)-1]
+		state[id] = 2
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(graph)) {
+		if err := visit(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateWorkflow(workflow row) error {
+	steps := map[string]row{}
+	incoming := map[string][]string{}
+	outgoing := map[string][]string{}
+	transactions := map[string]bool{}
+	for _, step := range rows(workflow, "steps") {
+		id := text(step, "id")
+		if steps[id] != nil {
+			return fmt.Errorf("duplicate workflow step %s", id)
+		}
+		steps[id] = step
+		if transaction := text(step, "transaction"); transaction != "" {
+			transactions[transaction] = true
+		}
+	}
+	for _, step := range steps {
+		if id := text(step, "compensateWith"); id != "" && steps[id] == nil {
+			return fmt.Errorf("unknown compensation step %s", id)
+		}
+	}
+	for _, edge := range rows(workflow, "edges") {
+		from, to := text(edge, "from"), text(edge, "to")
+		if steps[from] == nil || steps[to] == nil {
+			return fmt.Errorf("unknown workflow edge %s -> %s", from, to)
+		}
+		outgoing[from] = append(outgoing[from], to)
+		incoming[to] = append(incoming[to], from)
+	}
+	if err := detectCycle(outgoing); err != nil {
+		return err
+	}
+	for _, transaction := range slices.Sorted(maps.Keys(transactions)) {
+		if err := validateTransaction(transaction, steps, incoming); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTransaction(transaction string, steps map[string]row, incoming map[string][]string) error {
+	const (
+		initial = 1 << iota
+		active
+		committed
+		rolledBack
+	)
+	states := map[string]int{}
+	var stateAt func(string) (int, error)
+	stateAt = func(id string) (int, error) {
+		if state := states[id]; state != 0 {
+			return state, nil
+		}
+		state := 0
+		for _, predecessor := range incoming[id] {
+			previous, err := stateAt(predecessor)
+			if err != nil {
+				return 0, err
+			}
+			state |= previous
+		}
+		if state == 0 {
+			state = initial
+		}
+		step := steps[id]
+		tag := text(step, "transaction")
+		switch text(step, "kind") {
+		case "publish":
+			if tag == transaction && state != committed || tag == "" && state&active != 0 {
+				return 0, fmt.Errorf("%s publishes before transaction %s commits", id, transaction)
+			}
+		case "begin", "commit", "rollback":
+			if tag == transaction {
+				switch text(step, "kind") {
+				case "begin":
+					if state&active != 0 {
+						return 0, errors.New("transaction begins while active")
+					}
+					state = active
+				case "commit":
+					if state != active {
+						return 0, errors.New("transaction commits before beginning")
+					}
+					state = committed
+				case "rollback":
+					if state != active {
+						return 0, errors.New("transaction rolls back before beginning")
+					}
+					state = rolledBack
+				}
+			}
+		}
+		states[id] = state
+		return state, nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(steps)) {
+		if _, err := stateAt(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}

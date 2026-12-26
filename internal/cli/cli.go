@@ -19,7 +19,7 @@ const usage = `Usage:
   groot generate service|http|mcp feature/name [--dry-run [--json]]
   groot plan [--json]
   groot apply [--expect ID] [--json]
-  groot inspect [--json]
+  groot inspect [--ir-version 1.0|2.0 | --full] [--json]
   groot wire
   groot check [--json]
   groot test
@@ -45,14 +45,18 @@ func Run(args []string) error {
 	case "plan", "apply":
 		return runPlanCommand(args[0], args[1:])
 	case "inspect":
-		if len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
-			return errors.New(usage)
+		options, err := parseInspect(args[1:])
+		if err != nil {
+			return err
+		}
+		if options.version == "2.0" {
+			return inspectFull()
 		}
 		app, err := inspectProject()
 		if err != nil {
 			return err
 		}
-		if len(args) == 2 {
+		if options.json {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(app)

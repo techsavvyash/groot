@@ -185,6 +185,11 @@ export function inspect(directory: string): Application {
       const serviceCall = call(property(arg, "services"), "services")
       for (const service of serviceCall.arguments) {
         const expr = resolve(service)
+        if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "select") {
+          let cursor: ts.Expression = expr
+          while (ts.isCallExpression(cursor) && ts.isPropertyAccessExpression(cursor.expression) && cursor.expression.name.text !== "family") cursor = resolve(cursor.expression.expression)
+          if (ts.isCallExpression(cursor) && ts.isPropertyAccessExpression(cursor.expression) && cursor.expression.name.text === "family" && isGroot(cursor.expression.expression)) continue
+        }
         if (
           !ts.isCallExpression(expr) ||
           !ts.isPropertyAccessExpression(expr.expression) ||

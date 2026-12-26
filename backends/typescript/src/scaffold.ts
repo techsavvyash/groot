@@ -135,7 +135,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
   const entries = items
     .map(
       (x, i) =>
-        `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(Effect.flatMap(Port${i}, service => service.execute(value)), Context.add(context, Settings, { snapshot: Effect.succeed(snapshot) }))) }`,
+        `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(Effect.flatMap(Port${i}, service => service.execute(value)), Context.add(context, Settings, { ...store.service, snapshot: Effect.succeed(snapshot) }))) }`,
     )
     .join(",\n")
   generatedWrite(

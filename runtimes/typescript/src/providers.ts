@@ -34,7 +34,7 @@ export function provide<A, E, R>(acquire: Effect.Effect<A, E, R>) {
   }
 }
 
-type Entry = { readonly layer: Layer.Layer<never, unknown, unknown> }
+type Entry = { readonly layer: Layer.Layer<never, unknown, unknown>; readonly preflight?: Effect.Effect<unknown, unknown, unknown> }
 type Provider = Entry & {
   readonly acquire: Effect.Effect<unknown, unknown, unknown>
   readonly ports: Ports
@@ -68,8 +68,10 @@ function compose<T extends readonly [Entry, ...Entry[]]>(
   let result = entries[0].layer
   for (const next of entries.slice(1))
     result = Layer.provideMerge(next.layer, result)
-  // Iteration erases tuple positions. Inputs above tracks that same left-to-right fold.
-  return result as Composed<T>
+  // Validate every selector before opening any resource in the graph.
+  const checks = entries.flatMap(entry => entry.preflight ? [entry.preflight] : [])
+  const validated = checks.length ? Layer.unwrap(Effect.as(Effect.all(checks), result)) : result
+  return validated as Composed<T>
 }
 
 type Declaration = { readonly name: string; readonly services: Services }
@@ -98,6 +100,7 @@ function defineModule<const D extends Declaration>(declaration: D) {
   validate([declaration])
   return Object.freeze({
     ...declaration,
+    preflight: Effect.all(declaration.services.flatMap(service => service.preflight ? [service.preflight] : [])),
     layer: compose<D["services"]>(declaration.services),
   })
 }
@@ -128,17 +131,11 @@ export function family(name: string) {
             names.add(candidate.name)
           }
           return {
-            select(selection: C[number]["name"]) {
-              const selected = candidates.find(
-                (candidate) => candidate.name === selection,
-              )
-              if (!selected)
-                throw new Error(`Unknown provider for family ${name}`)
-              const acquire = selected.acquire as Effect.Effect<
-                Effect.Success<C[number]["acquire"]>,
-                Effect.Error<C[number]["acquire"]>,
-                Effect.Services<C[number]["acquire"]>
-              >
+            select<const S extends C[number]["name"] | Effect.Effect<C[number]["name"], unknown, unknown>>(selection: S) {
+              if (typeof selection === "string" && !candidates.some(candidate => candidate.name === selection)) throw new Error(`Unknown provider for family ${name}`)
+              const selected = (typeof selection === "string" ? Effect.succeed(selection) : selection) as Effect.Effect<C[number]["name"], unknown, unknown>
+              const preflight = Effect.flatMap(selected, value => candidates.some(candidate => candidate.name === value) ? Effect.succeed(value) : Effect.fail(new Error(`Unknown provider for family ${name}`)))
+              const acquire = Effect.flatMap(preflight, value => candidates.find(candidate => candidate.name === value)!.acquire) as Effect.Effect<Effect.Success<C[number]["acquire"]>, Effect.Error<C[number]["acquire"]> | SelectionError<S>, Effect.Services<C[number]["acquire"]> | SelectionServices<S>>
               type Output = Context.Service.Identifier<P[number]>
               const layer = Layer.effectContext(
                 Effect.map(acquire, (instance) => {
@@ -151,6 +148,7 @@ export function family(name: string) {
               )
               return Object.freeze({
                 acquire,
+                preflight,
                 ports: Object.freeze(ports),
                 layer,
               })
@@ -170,3 +168,6 @@ type CompatibleCandidates<P extends Ports, C extends readonly Candidate[]> = {
     ? C[I]
     : never
 }
+
+type SelectionError<S> = S extends Effect.Effect<unknown, infer E, unknown> ? E | Error : never
+type SelectionServices<S> = S extends Effect.Effect<unknown, unknown, infer R> ? R : never

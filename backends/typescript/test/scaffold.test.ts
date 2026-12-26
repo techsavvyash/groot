@@ -55,7 +55,12 @@ test("wire composes module settings and startup validates before acquisition", a
     )
     const moduleDir = path.join(project, "src/modules/payments")
     const moduleFile = path.join(moduleDir, "module.ts")
-    fs.appendFileSync(moduleFile, "// retained edit\n")
+    fs.writeFileSync(moduleFile, `import { Groot, Config } from "@groot/typescript-runtime"; import * as Context from "effect/Context"; import * as Effect from "effect/Effect"; import { Settings } from "../../settings.js"; import { CreateService } from "./app/create.js"; import { Create } from "./ports/inbound/create.js";
+class Store extends Context.Service<Store, { read(): string }>()("Store") {}
+const selector = Config.selector(Settings, "backend", "payments.backend") as Effect.Effect<"memory", Config.ConfigError, Settings>;
+const Repository = Groot.family("repository").as(Store).providers(Groot.provide(Effect.succeed({ read: () => "memory" })).named("memory")).select(selector);
+export const Module = Groot.module({ name: "payments", services: Groot.services(Groot.provide(CreateService).as(Create), Repository) }); // retained edit\n`)
+
     fs.writeFileSync(
       path.join(moduleDir, "app/create.ts"),
       `import * as fs from "node:fs"; import * as Effect from "effect/Effect"; export const CreateService = Effect.sync(() => { fs.writeFileSync("acquired", "yes"); return { execute: (value: string) => Effect.succeed(value) } })`,
@@ -63,7 +68,7 @@ test("wire composes module settings and startup validates before acquisition", a
 
     fs.writeFileSync(
       path.join(moduleDir, "config.ts"),
-      `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("payments", { limit: Config.integer("limit", { min: 1, required: true }) })\n`,
+      `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("payments", { limit: Config.integer("limit", { min: 1, required: true }), backend: Config.provider("backend", { values: ["memory", "ghost"], default: "ghost" }) })\n`,
     )
     assert.equal(run(project, "wire").status, 0)
     assert.match(fs.readFileSync(moduleFile, "utf8"), /retained edit/)
@@ -86,11 +91,16 @@ test("wire composes module settings and startup validates before acquisition", a
     assert.notEqual(result.status, 0)
     assert.match(result.stderr + result.stdout, /payments.limit/)
     assert.equal(fs.existsSync(path.join(project, "acquired")), false)
+    result = spawnSync(process.execPath, ["dist/index.js"], { cwd: project, encoding: "utf8", env: { ...process.env, GROOT_PAYMENTS__LIMIT: "10" }, timeout: 5000 })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr + result.stdout, /Unknown provider/)
+    assert.equal(fs.existsSync(path.join(project, "acquired")), false)
     const child = spawn(process.execPath, ["dist/index.js"], {
       cwd: project,
       env: {
         ...process.env,
         GROOT_PAYMENTS__LIMIT: "10",
+        GROOT_PAYMENTS__BACKEND: "memory",
         GROOT_ADDR: "127.0.0.1:0",
       },
       stdio: "ignore",

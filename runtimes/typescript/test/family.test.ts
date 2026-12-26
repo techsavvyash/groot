@@ -102,3 +102,40 @@ function types() {
     // @ts-expect-error candidates must implement both ports
     .providers(Groot.provide(Effect.succeed({ read: () => "" })).named("bad"))
 }
+
+test("top-level module chooses a family using validated injected settings", async () => {
+  class Settings extends Context.Service<Settings, Config.ConfigService<typeof settings.fields>>()("FamilySettings") {}
+  let memory = 0, postgres = 0
+  const repository = Groot.family("repository").as(Reader, Writer).providers(
+    Groot.provide(Effect.sync(() => { memory++; return { read: () => "memory", write: () => "memory" } })).named("memory"),
+    Groot.provide(Effect.sync(() => { postgres++; return { read: () => "postgres", write: () => "postgres" } })).named("postgres")
+  ).select(Config.selector(Settings, "backend", "payments.storage.provider"))
+  const module = Groot.module({ name: "payments", services: Groot.services(repository) })
+  const run = (env: Record<string, string>) => Effect.scoped(Effect.gen(function* () {
+    const store = yield* Config.make(settings, { directory: "/nonexistent", env })
+    const context = yield* Layer.build(Layer.provide(module.layer, Layer.succeed(Settings, store.service)))
+    assert.equal(Context.get(context, Reader), Context.get(context, Writer))
+    return Context.get(context, Reader).read()
+  }))
+  assert.equal(await Effect.runPromise(run({})), "memory")
+  await assert.rejects(Effect.runPromise(run({ GROOT_PAYMENTS__STORAGE__PROVIDER: "postgres" })))
+  assert.equal(await Effect.runPromise(run({ GROOT_PAYMENTS__STORAGE__PROVIDER: "postgres", GROOT_POSTGRES__DSN: "postgres://ok" })), "postgres")
+  assert.equal(memory, 1); assert.equal(postgres, 1)
+})
+
+test("all family selectors are checked before any earlier provider acquires", async () => {
+  class Early extends Context.Service<Early, { value: number }>()("Early") {}
+  class Settings extends Context.Service<Settings, Config.ConfigService<typeof choices.fields>>()("EarlySettings") {}
+  const choices = Config.group("storage", { backend: Config.provider("provider", { values: ["memory", "ghost"], default: "ghost" }) })
+  let started = 0
+  const early = Groot.module({ name: "early", services: Groot.services(Groot.provide(Effect.sync(() => { started++; return { value: 1 } })).as(Early)) })
+  const family = Groot.family("repository").as(Reader, Writer).providers(Groot.provide(Effect.succeed({ read: () => "memory", write: () => "memory" })).named("memory"))
+  // The static types require every possible selector value to have a candidate;
+  // this simulates an independently authored but incompatible schema.
+  const select = Config.selector(Settings, "backend", "storage.provider") as Effect.Effect<"memory", Config.ConfigError, Settings>
+  const later = Groot.module({ name: "later", services: Groot.services(family.select(select)) })
+  const store = await Effect.runPromise(Config.make(choices, { directory: "/nonexistent", env: {} }))
+  const graph = Layer.provide(Groot.layer(early, later), Layer.succeed(Settings, store.service))
+  await assert.rejects(Effect.runPromise(Effect.scoped(Layer.build(graph))), /Unknown provider/)
+  assert.equal(started, 0)
+})

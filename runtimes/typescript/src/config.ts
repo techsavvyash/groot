@@ -188,6 +188,8 @@ export class ConfigError extends Error {
 }
 export interface ConfigService<F extends Fields> {
   readonly snapshot: Effect.Effect<Values<F>>
+  readonly definitions: readonly Definition[]
+  readonly fieldKeys: Readonly<Record<keyof F, string>>
 }
 export interface ConfigStore<F extends Fields> {
   readonly service: ConfigService<F>
@@ -495,7 +497,7 @@ export function make<F extends Fields>(
     let current = initial
     const mutex = Semaphore.makeUnsafe(1)
     return Object.freeze({
-      service: Object.freeze({ snapshot: Effect.sync(() => current) }),
+      service: Object.freeze({ snapshot: Effect.sync(() => current), definitions: schema.definitions, fieldKeys: Object.freeze(Object.fromEntries(Object.keys(schema.fields).map((name, i) => [name, schema.definitions[i]!.key])) as Record<keyof F, string>) }),
       reload: mutex.withPermit(
         Effect.flatMap(load, (next) =>
           Effect.try({
@@ -552,4 +554,16 @@ export function watch<F extends Fields>(
       ),
     ),
   )
+}
+
+/** Resolve a provider selector from immutable startup settings. */
+export function selector<I, F extends Fields, K extends keyof F>(tag: Context.Key<I, ConfigService<F>>, field: K, key: string): Effect.Effect<Extract<Values<F>[K], string>, ConfigError, I> {
+  return Effect.flatMap(tag, service => {
+    const definition = service.definitions.find(d => d.key === key)
+    if (service.fieldKeys[field] !== key || !definition || definition.type !== "provider" || definition.lifecycle !== "startup") return Effect.fail(new ConfigError(`${key}: invalid provider selector`))
+    return Effect.flatMap(service.snapshot, snapshot => {
+      const value = snapshot[field]
+      return typeof value === "string" ? Effect.succeed(value as Extract<Values<F>[K], string>) : Effect.fail(new ConfigError(`${key}: provider selection is missing`))
+    })
+  })
 }
