@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -197,17 +198,22 @@ func exerciseServer(t *testing.T, cmd *exec.Cmd, url string) {
 	for {
 		resp, err := client.Get(url + "/healthz")
 		if err == nil {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256))
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+			// The dev proxy reserves the socket before building its first revision.
+			if readErr != nil || resp.StatusCode != http.StatusServiceUnavailable ||
+				strings.TrimSpace(string(body)) != "Development revision is preparing" {
 				t.Fatalf("health: %s", resp.Status)
 			}
-			break
 		}
 		select {
 		case <-done:
 			t.Fatalf("dev exited before startup: %v\n%s", waitErr, logs.String())
 		case <-ctx.Done():
-			t.Fatalf("waiting for dev: %v", err)
+			t.Fatalf("waiting for dev: %v, last request error: %v", ctx.Err(), err)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
