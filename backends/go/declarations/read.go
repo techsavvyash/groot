@@ -28,13 +28,14 @@ type Module struct {
 	Families      []Family
 	Registrations []Registration
 	Imports       []string
+	ImportSources map[string]token.Position
 	Exports       []Port
 	Source        token.Position
 }
 
 type Provider struct {
 	Constructor, Package, Concrete, File string
-	Line                                 int
+	Line, Column                         int
 	Ports                                []Port
 	Dependencies                         []NativeDependency
 }
@@ -286,6 +287,9 @@ func (r reader) module(obj types.Object) (Module, error) {
 func (r reader) unique(n ast.Node, kind, name string) error {
 	key := kind + " " + name
 	if first, ok := r.seen[key]; ok {
+		if kind == "provider" {
+			return &GraphError{Rule: "GRT203", Position: r.pos(n), Chain: []string{name}, Remediation: "Remove the duplicate provider declaration or give each candidate a distinct constructor and concrete type."}
+		}
 		return r.fail(n, "duplicate %s (first declared at %s)", key, first)
 	}
 	r.seen[key] = r.pos(n).String()
@@ -353,7 +357,7 @@ func (r reader) constructor(provide *ast.CallExpr) (Provider, *types.Pointer, er
 		return p, nil, r.fail(arg, "expected pointer to exported concrete type in constructor package")
 	}
 	pos := r.pos(provide)
-	p = Provider{Constructor: ctor.Name(), Package: ctor.Pkg().Path(), Concrete: base.Obj().Name(), File: pos.Filename, Line: pos.Line}
+	p = Provider{Constructor: ctor.Name(), Package: ctor.Pkg().Path(), Concrete: base.Obj().Name(), File: pos.Filename, Line: pos.Line, Column: pos.Column}
 	for param := range ctor.Signature().Params().Variables() {
 		input := types.Unalias(param.Type())
 		pointer, isPointer := input.(*types.Pointer)

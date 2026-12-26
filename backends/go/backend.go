@@ -3,15 +3,18 @@ package golang
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
 	check "github.com/techsavvyash/groot/backends/go/analysis"
+	"github.com/techsavvyash/groot/backends/go/declarations"
 	scaffold "github.com/techsavvyash/groot/backends/go/generators"
 )
 
@@ -43,13 +46,41 @@ func VerifyAt(root string, update bool) []check.Diagnostic {
 func VerifyAtContext(ctx context.Context, root string, update bool) []check.Diagnostic {
 	diagnostics, err := check.Scan(root)
 	if err != nil {
-		diagnostics = []check.Diagnostic{{Rule: "GRT100", Remediation: err.Error()}}
+		if d, ok := declarationDiagnostic(root, err); ok {
+			return []check.Diagnostic{d}
+		}
+		return []check.Diagnostic{{Rule: "GRT100", Remediation: err.Error()}}
 	} else if len(diagnostics) == 0 {
 		if err = wire(ctx, root, update); err != nil {
-			diagnostics = append(diagnostics, check.Diagnostic{Rule: "GRT201", File: "cmd/service/wire.go", Remediation: err.Error()})
+			var native *wireFailure
+			var graph []check.Diagnostic
+			if d, ok := declarationDiagnostic(root, err); ok {
+				graph = []check.Diagnostic{d}
+			} else if errors.As(err, &native) {
+				graph = wireGraphDiagnostics(root, native.output)
+			}
+			if len(graph) == 0 {
+				remediation := err.Error()
+				if native != nil {
+					remediation = "Check native provider declarations and run groot wire to regenerate the injector."
+				}
+				graph = []check.Diagnostic{{Rule: "GRT201", File: "cmd/service/wire.go", Remediation: remediation}}
+			}
+			diagnostics = append(diagnostics, graph...)
 		}
 	}
 	return diagnostics
+}
+
+func declarationDiagnostic(root string, err error) (check.Diagnostic, bool) {
+	var declaration *declarations.GraphError
+	if !errors.As(err, &declaration) {
+		return check.Diagnostic{}, false
+	}
+	d := check.Diagnostic{Rule: declaration.Rule, Chain: declaration.Chain, Remediation: declaration.Remediation}
+	absolute, _ := filepath.Abs(root)
+	setWirePosition(&d, absolute, []string{declaration.Position.Filename, strconv.Itoa(declaration.Position.Line), strconv.Itoa(declaration.Position.Column)})
+	return d, true
 }
 
 func serviceRoot(root string) error {
@@ -74,9 +105,18 @@ func wire(ctx context.Context, root string, update bool) error {
 	cmd.Dir = root
 	data, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("check providers and run groot wire (%w)\n%s", err, strings.TrimSpace(string(data)))
+		return &wireFailure{cause: err, output: strings.TrimSpace(string(data))}
 	}
 	return nil
+}
+
+type wireFailure struct {
+	cause  error
+	output string
+}
+
+func (e *wireFailure) Error() string {
+	return fmt.Sprintf("check providers and run groot wire (%v)\n%s", e.cause, e.output)
 }
 
 func Build(path string) error {

@@ -2,6 +2,7 @@ package declarations
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 )
@@ -15,6 +16,7 @@ const (
 type Registration struct {
 	Host, Package, Function string
 	Inputs                  []string
+	Source                  token.Position
 }
 
 func (r reader) transportRegistrations(module Module, host string, expr ast.Expr) ([]Registration, error) {
@@ -48,7 +50,7 @@ func (r reader) transportRegistrations(module Module, host string, expr ast.Expr
 		if err := r.unique(argument, "registration", id); err != nil {
 			return nil, err
 		}
-		rx := Registration{Host: host, Package: pkg, Function: function.Name()}
+		rx := Registration{Host: host, Package: pkg, Function: function.Name(), Source: r.pos(argument)}
 		for index := 1; index < sig.Params().Len(); index++ {
 			param := sig.Params().At(index)
 			named, ok := types.Unalias(param.Type()).(*types.Named)

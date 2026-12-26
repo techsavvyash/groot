@@ -3,10 +3,23 @@ package declarations
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
 )
+
+// GraphError identifies a failed native dependency edge.
+type GraphError struct {
+	Rule        string
+	Position    token.Position
+	Chain       []string
+	Remediation string
+}
+
+func (e *GraphError) Error() string {
+	return fmt.Sprintf("%s: %s: %s", e.Position, strings.Join(e.Chain, " → "), e.Remediation)
+}
 
 func (r reader) boundaries(module *Module, imports, exports ast.Expr) error {
 	if imports != nil {
@@ -26,6 +39,10 @@ func (r reader) boundaries(module *Module, imports, exports ast.Expr) error {
 			}
 			seen[name] = true
 			module.Imports = append(module.Imports, name)
+			if module.ImportSources == nil {
+				module.ImportSources = make(map[string]token.Position)
+			}
+			module.ImportSources[name] = r.pos(literal.Elts[index])
 		}
 		slices.Sort(module.Imports)
 	}
@@ -70,16 +87,22 @@ func validateImports(modules []Module) error {
 		switch state[module.Name] {
 		case 2:
 			return nil
-		case 1:
-			index := slices.Index(chain, module.Name)
-			return fmt.Errorf("%s: module import cycle %s → %s", module.Source, strings.Join(chain[index:], " → "), module.Name)
+
 		}
 		state[module.Name] = 1
 		chain = append(chain, module.Name)
 		for _, name := range module.Imports {
+			position := module.ImportSources[name]
+			if !position.IsValid() {
+				position = module.Source
+			}
 			imported, ok := byName[name]
 			if !ok {
-				return fmt.Errorf("%s: imported module %q has no declaration", module.Source, name)
+				return &GraphError{Rule: "GRT102", Position: position, Chain: append(slices.Clone(chain), name), Remediation: "Declare the missing imported module or remove its import."}
+			}
+			if state[name] == 1 {
+				cycle := append(slices.Clone(chain[slices.Index(chain, name):]), name)
+				return &GraphError{Rule: "GRT104", Position: position, Chain: cycle, Remediation: "Remove an edge from the module import cycle or move shared ports into an independent module."}
 			}
 			if err := visit(imported); err != nil {
 				return err
@@ -101,7 +124,11 @@ func validatePortOwner(module Module, providers []Provider) error {
 	for _, provider := range providers {
 		for _, port := range provider.Ports {
 			if !ownedPort(module.Path, port.Package) {
-				return fmt.Errorf("%s:%d: provider binding must use a port owned by module %s", provider.File, provider.Line, module.Name)
+				return &GraphError{
+					Rule: "GRT102", Position: token.Position{Filename: provider.File, Line: provider.Line, Column: provider.Column},
+					Chain:       []string{module.Name, provider.Package + "." + provider.Constructor, port.Package + "." + port.Name},
+					Remediation: "Bind the port in its owning module. Export the port and import that module where the capability is required.",
+				}
 			}
 		}
 	}

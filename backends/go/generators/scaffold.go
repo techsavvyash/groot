@@ -261,7 +261,11 @@ func Injector(dir string, update bool) error {
 					continue
 				}
 				if !legacy[port] && !declared[port] {
-					return fmt.Errorf("%s needs inbound port %s; declare a provider for that port", registration.function, port)
+					return &declarations.GraphError{
+						Rule: "GRT202", Position: registration.source,
+						Chain:       []string{registration.pkg + "." + registration.function, pkg + "/ports/inbound." + port},
+						Remediation: "Declare or bind a provider for the required inbound port in this module.",
+					}
 				}
 				if !used["ports"] {
 					fmt.Fprintf(&imports, "ports%d %q\n", i, pkg+"/ports/inbound")

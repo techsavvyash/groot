@@ -103,7 +103,7 @@ type diagnosticsError []check.Diagnostic
 func (diagnostics diagnosticsError) Error() string {
 	var messages []string
 	for _, diagnostic := range diagnostics {
-		messages = append(messages, fmt.Sprintf("%s %s", diagnostic.Rule, diagnostic.Remediation))
+		messages = append(messages, diagnostic.String())
 	}
 	return strings.Join(messages, "\n")
 }

@@ -1,10 +1,12 @@
 package model
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,8 +18,9 @@ import (
 )
 
 const (
-	humaPackage = "github.com/danielgtaylor/huma/v2"
-	mcpPackage  = "github.com/modelcontextprotocol/go-sdk/mcp"
+	operationIdentityKey = "groot.dev/operationId"
+	humaPackage          = "github.com/danielgtaylor/huma/v2"
+	mcpPackage           = "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func (r *reader) hosts() {
@@ -81,6 +84,8 @@ func (r *reader) discoverTransports(pkg *packages.Package) {
 	}
 }
 
+var canonicalOperationID = regexp.MustCompile(`^operation:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$`)
+
 type registration struct {
 	explicitID, description string
 	method                  string
@@ -143,8 +148,16 @@ func (r *reader) tool(pkg *packages.Package, module string, owner *ast.FuncDecl,
 func (r *reader) register(pkg *packages.Package, module, transport string, owner *ast.FuncDecl, call *ast.CallExpr, registered registration) {
 	r.module(module, nil, false)
 	source := r.source(pkg, call.Pos())
+	canonical, err := r.registrationIdentity(pkg, module, transport, registered)
+	if err != nil {
+		r.transportErrors = append(r.transportErrors, fmt.Errorf("%s: %w", pkg.Fset.Position(call.Pos()), err))
+		return
+	}
 	ports := r.handlerPorts(pkg, owner, registered.callback)
-	slug := r.operationSlug(module, owner, registered.explicitID, registered.expression, ports)
+	slug := strings.TrimPrefix(canonical, "operation:"+module+"/")
+	if slug == "" {
+		slug = r.operationSlug(module, owner, registered.explicitID, registered.expression, ports)
+	}
 	operationID := "operation:" + module + "/" + slug
 	op := r.operations[operationID]
 	if op == nil {
@@ -204,6 +217,54 @@ func (r *reader) register(pkg *packages.Package, module, transport string, owner
 		r.requirement(id, port, 1, source)
 	}
 	r.rows[section] = append(r.rows[section], entity)
+}
+
+func (r *reader) registrationIdentity(pkg *packages.Package, module, transport string, registered registration) (string, error) {
+	field := "Metadata"
+	if transport == "mcp" {
+		field = "Meta"
+	}
+	metadata := r.field(pkg, registered.metadata, field)
+	var canonical string
+	if metadata != nil {
+		switch value := ast.Unparen(metadata).(type) {
+		case *ast.Ident:
+			if pkg.TypesInfo.Uses[value] != types.Universe.Lookup("nil") {
+				return "", fmt.Errorf("transport operation metadata must be a literal map")
+			}
+		case *ast.CompositeLit:
+			seen := false
+			for _, entry := range value.Elts {
+				pair, ok := entry.(*ast.KeyValueExpr)
+				if !ok || literalString(pkg, pair.Key) == "" {
+					return "", fmt.Errorf("transport operation metadata must use nonempty constant string keys")
+				}
+				if literalString(pkg, pair.Key) != operationIdentityKey {
+					continue
+				}
+				if seen {
+					return "", fmt.Errorf("transport registration declares multiple operation identities")
+				}
+				seen = true
+				canonical = literalString(pkg, pair.Value)
+				if canonical == "" {
+					return "", fmt.Errorf("transport operation identity must be a nonempty constant string")
+				}
+			}
+		default:
+			return "", fmt.Errorf("transport operation metadata must be a literal map")
+		}
+	}
+	if transport == "http" && strings.HasPrefix(registered.explicitID, "operation:") {
+		if canonical != "" && canonical != registered.explicitID {
+			return "", fmt.Errorf("explicit HTTP operation identity conflicts with transport metadata")
+		}
+		canonical = registered.explicitID
+	}
+	if canonical != "" && (len(canonical) > 160 || !canonicalOperationID.MatchString(canonical) || !strings.HasPrefix(canonical, "operation:"+module+"/")) {
+		return "", fmt.Errorf("transport operation identity must be canonical and owned by the registering module")
+	}
+	return canonical, nil
 }
 
 func (r *reader) diagnoseDuplicate(section, key string, candidate row, source row) {

@@ -3,6 +3,7 @@ package scaffold
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ type registration struct {
 	function string
 	pkg      string
 	ports    []string
+	source   token.Position
 }
 
 func resolveRegistrations(g generation, feature string, explicit bool, module declarations.Module) ([]registration, error) {
@@ -35,7 +37,7 @@ func resolveRegistrations(g generation, feature string, explicit bool, module de
 		if item.Host == "mcp" {
 			host = nativeHosts[1]
 		}
-		result = append(result, registration{host: host, function: item.Function, ports: item.Inputs, pkg: item.Package})
+		result = append(result, registration{host: host, function: item.Function, ports: item.Inputs, pkg: item.Package, source: item.Source})
 	}
 	sortRegistrations(result)
 	return result, nil
@@ -68,7 +70,7 @@ func registrations(g generation, feature string) ([]registration, error) {
 			if err != nil {
 				return nil, err
 			}
-			_, parsed, err := parseSource(image.Data)
+			positions, parsed, err := parseSource(image.Data)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", file, err)
 			}
@@ -87,7 +89,9 @@ func registrations(g generation, feature string) ([]registration, error) {
 				if len(fields) == 0 || !selectorOf(fields[0].Type, aliases[host.pkg], host.typ) {
 					continue
 				}
-				entry := registration{host: host, function: fn.Name.Name, pkg: g.featurePath(feature) + "adapters/inbound/" + host.dir}
+				position := positions.Position(fn.Name.Pos())
+				position.Filename = file
+				entry := registration{source: position, host: host, function: fn.Name.Name, pkg: g.featurePath(feature) + "adapters/inbound/" + host.dir}
 				for _, field := range fields[1:] {
 					reference, ok := field.Type.(*ast.SelectorExpr)
 					if !ok {

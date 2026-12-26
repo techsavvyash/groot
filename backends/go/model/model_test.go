@@ -88,7 +88,7 @@ import (
 type ChargeInput struct{Body struct{Amount string `+"`json:\"amount\"`"+`}}
 type ChargeOutput struct{Body struct{Amount int64 `+"`json:\"amount\"`"+`}}
 func RegisterCharge(api huma.API, charge inbound.Charge, settings config.Snapshot){
- huma.Register(api,huma.Operation{OperationID:"payments_charge",Method:http.MethodPost,Path:root.Prefix.Get(settings)+"/payments"},
+ huma.Register(api,huma.Operation{OperationID:"submit_payment",Method:http.MethodPost,Path:root.Prefix.Get(settings)+"/payments",Metadata:map[string]any{"groot.dev/operationId":"operation:payments/charge"}},
  func(ctx context.Context,in *ChargeInput)(*ChargeOutput,error){
   _,err:=charge.Execute(ctx,0)
   return nil,err
@@ -104,7 +104,7 @@ import (
 type Request struct{ Amount int64 `+"`json:\"amount\"`"+` }
 type Response struct{ Result int64 `+"`json:\"result\"`"+` }
 func RegisterCharge(server *mcp.Server,charge inbound.Charge){
- mcp.AddTool(server,&mcp.Tool{Name:"payments_charge"},func(ctx context.Context,_ *mcp.CallToolRequest,value Request)(*mcp.CallToolResult, Response,error){
+ mcp.AddTool(server,&mcp.Tool{Name:"charge_account",Meta:mcp.Meta{"groot.dev/operationId":"operation:payments/charge"}},func(ctx context.Context,_ *mcp.CallToolRequest,value Request)(*mcp.CallToolResult, Response,error){
   result,err:=charge.Execute(ctx,value.Amount)
   return nil,Response{result},err
  })
@@ -163,4 +163,27 @@ func RegisterCharge(server *mcp.Server,charge inbound.Charge){
 	if len(document["diagnostics"].([]any)) != 0 {
 		t.Fatalf("unexpected diagnostics: %v", document["diagnostics"])
 	}
+	if raw, _ := json.Marshal(tool["name"]); string(raw) != `{"kind":"literal","value":"charge_account"}` {
+		t.Fatalf("MCP public name lost: %s", raw)
+	}
+	path := "internal/payments/adapters/inbound/httpapi/charge.go"
+	original, err := os.ReadFile(filepath.Join(application, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ replacement, diagnostic string }{
+		{`"operation:catalog/charge"`, "owned by the registering module"},
+		{`fmt.Sprint("operation:payments/charge")`, "must be a nonempty constant string"},
+		{`"operation:payments/../charge"`, "must be canonical"},
+	} {
+		modified := strings.Replace(string(original), `"operation:payments/charge"`, tc.replacement, 1)
+		if strings.HasPrefix(tc.replacement, "fmt.") {
+			modified = strings.Replace(modified, `"context"`, `"context"; "fmt"`, 1)
+		}
+		write(path, modified)
+		if _, err := model.Inspect(application); err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+			t.Fatalf("invalid registration identity %s was accepted: %v", tc.replacement, err)
+		}
+	}
+
 }
