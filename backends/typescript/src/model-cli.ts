@@ -1,3 +1,4 @@
+import { nativeTransports } from "./native-transports.ts"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -293,20 +294,14 @@ export function model(root: string) {
     if (typeof httpEnabled !== "boolean" || typeof mcpEnabled !== "boolean")
       throw new Error("invalid transport profile")
   }
+  const declarations = nativeTransports(root)
   const hosts = [
-    {
-      id: "host:http",
-      transport: "http",
-      enabled: httpEnabled,
-      evidence: "declared",
-    },
-    {
-      id: "host:mcp",
-      transport: "mcp",
-      enabled: mcpEnabled,
-      evidence: "declared",
-    },
-  ]
+    { id: "host:http", transport: "http", enabled: httpEnabled, evidence: "declared" },
+    { id: "host:mcp", transport: "mcp", enabled: mcpEnabled, evidence: "declared" },
+  ].filter(host => !declarations || declarations.arrays.has(host.transport))
+  for (const transport of declarations?.custom ?? []) {
+    hosts.push({ id: "host:" + transport, transport, enabled: true, evidence: "declared" })
+  }
 
   const generatedEntry = path.join(root, "src/bootstrap/composition.generated.ts")
   const entry = fs.existsSync(generatedEntry) ? generatedEntry : path.join(root, "src/index.ts")

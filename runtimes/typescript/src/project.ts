@@ -7,13 +7,15 @@ export interface StartupOptions {
   readonly mcp: boolean
   readonly configDirectory: string
 }
+function booleanFlag(name: string, value: string): boolean {
+  if (["1", "t", "T", "true", "TRUE", "True"].includes(value)) return true
+  if (["0", "f", "F", "false", "FALSE", "False"].includes(value)) return false
+  throw new Error("invalid " + name)
+}
 /** Select MCP stdio using the same boolean flag as the Go runtime. */
 export function stdioEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
   const value = env.GROOT_MCP_STDIO
-  if (value === undefined || value === "") return env.GROOT_MCP_TRANSPORT === "stdio"
-  if (["1", "t", "T", "true", "TRUE", "True"].includes(value)) return true
-  if (["0", "f", "F", "false", "FALSE", "False"].includes(value)) return false
-  throw new Error("invalid GROOT_MCP_STDIO")
+  return value === undefined ? env.GROOT_MCP_TRANSPORT === "stdio" : booleanFlag("GROOT_MCP_STDIO", value)
 }
 /** Read project profile before building the application graph. */
 export function startupOptions(
@@ -30,12 +32,9 @@ export function startupOptions(
   if (!project || typeof project !== "object" || Array.isArray(project))
     throw new Error("invalid groot.yaml")
   function flag(name: string, value: unknown): boolean {
-    const supplied = env[`GROOT_${name.toUpperCase()}_ENABLED`]
-    if (supplied !== undefined) {
-      if (supplied !== "true" && supplied !== "false")
-        throw new Error(`invalid ${name} profile`)
-      return supplied === "true"
-    }
+    const key = `GROOT_${name.toUpperCase()}_ENABLED`
+    const supplied = env[key]
+    if (supplied !== undefined) return booleanFlag(key, supplied)
     if (value !== undefined && typeof value !== "boolean")
       throw new Error(`invalid ${name} profile`)
     return value ?? true
@@ -50,10 +49,11 @@ export function startupOptions(
   )
     throw new Error("invalid configuration directory")
   const stdio = stdioEnabled(env)
+  const http = flag("http", project.transports?.http?.enabled)
   const mcp = flag("mcp", project.transports?.mcp?.enabled)
   if (stdio && !mcp) throw new Error("MCP transport is disabled")
   return Object.freeze({
-    http: stdio ? false : flag("http", project.transports?.http?.enabled),
+    http: http && !stdio,
     mcp,
     configDirectory,
   })

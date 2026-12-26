@@ -41,10 +41,30 @@ import { createRequire as makeRequire } from "node:module"
 export const unmanaged = makeRequire(import.meta.url)
 const enqueue = globalThis.queueMicrotask
 enqueue(() => {})
+import * as Context from "effect/Context"
+import { runSyncWith as withContext } from "effect/Effect"
+export const contextLaunch = withContext(Context.empty())(Effect.succeed("unmanaged"))
+export const withVariants = [
+  Effect.runForkWith(Context.empty()), Effect.runCallbackWith(Context.empty()),
+  Effect.runPromiseWith(Context.empty()), Effect.runPromiseExitWith(Context.empty()),
+  Effect.runSyncExitWith(Context.empty()),
+]
+const AmbientDate = globalThis.Date
+export const currentTime = new AmbientDate()
+export const suppliedTime = new AmbientDate(0).toISOString()
+const ambient = globalThis.process
+export const environment = ambient.env.NODE_ENV
+export const indexed = ambient["env"].NODE_ENV
+const { env: processEnvironment } = process
+export const observed = processEnvironment.NODE_ENV
+const supplied = { env: { NODE_ENV: "fixture" } }
+export const suppliedEnvironment = supplied.env.NODE_ENV
 const local = { now: () => 42, resolve: () => 42, runSync: () => 42 }
 export const looksSimilar = [local.now(), local.resolve(), local.runSync()]
 `)
     const diagnostics = check(root).map(x => x.chain.at(-1))
-    deepEqual(diagnostics, ["Effect.runSync", "Effect.runSync", "Effect.runSync", "Promise.resolve", "Effect.runSync", "Effect.runSync", "ManagedRuntime.runSync", "DateConstructor.now", "getBuiltinModule", "createRequire", "queueMicrotask"])
+    deepEqual(diagnostics, ["Effect.runSync", "Effect.runSync", "Effect.runSync", "Promise.resolve", "Effect.runSync", "Effect.runSync", "ManagedRuntime.runSync", "DateConstructor.now", "getBuiltinModule", "createRequire", "queueMicrotask",
+      "Effect.runSyncWith", "Effect.runForkWith", "Effect.runCallbackWith", "Effect.runPromiseWith", "Effect.runPromiseExitWith", "Effect.runSyncExitWith",
+      "Date", "process.env", "process.env", "process.env"])
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })

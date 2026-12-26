@@ -13,7 +13,7 @@ import (
 func domainPurity(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	var patterns []string
 	for _, pkg := range graph {
-		if pkg.layer().name == "domain" && slices.ContainsFunc(pkg.Imports, func(path string) bool { return path == "fmt" || path == "time" }) {
+		if pkg.layer().name == "domain" {
 			patterns = append(patterns, pkg.ImportPath)
 		}
 	}
@@ -36,18 +36,14 @@ func domainPurity(root string, graph map[string]pkg) ([]Diagnostic, error) {
 				if !ok {
 					return true
 				}
-				function, ok := pkg.TypesInfo.Uses[identifier].(*types.Func)
-				if !ok || function.Pkg() == nil || function.Parent() != function.Pkg().Scope() {
-					return true
-				}
-				path, name := function.Pkg().Path(), function.Name()
-				if !impureFunction(path, name) {
+				capability := domainCapability(pkg.TypesInfo.Uses[identifier])
+				if capability == "" {
 					return true
 				}
 				position := pkg.Fset.Position(identifier.Pos())
 				relative, err := filepath.Rel(root, position.Filename)
 				if err == nil {
-					diagnostics = append(diagnostics, Diagnostic{"GRT101", filepath.ToSlash(relative), position.Line, position.Column, []string{pkg.PkgPath, path + "." + name}, fixes["domain"]})
+					diagnostics = append(diagnostics, Diagnostic{"GRT101", filepath.ToSlash(relative), position.Line, position.Column, []string{pkg.PkgPath, capability}, fixes["domain"]})
 				}
 				return true
 			})
@@ -63,6 +59,20 @@ func domainPurity(root string, graph map[string]pkg) ([]Diagnostic, error) {
 		return a.Column - b.Column
 	})
 	return diagnostics, nil
+}
+
+func domainCapability(object types.Object) string {
+	switch function := object.(type) {
+	case *types.Builtin:
+		if function.Name() == "print" || function.Name() == "println" {
+			return function.Name()
+		}
+	case *types.Func:
+		if pkg := function.Pkg(); pkg != nil && function.Parent() == pkg.Scope() && impureFunction(pkg.Path(), function.Name()) {
+			return pkg.Path() + "." + function.Name()
+		}
+	}
+	return ""
 }
 
 func impureFunction(path, name string) bool {

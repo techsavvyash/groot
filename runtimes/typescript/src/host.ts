@@ -212,7 +212,7 @@ export interface Startup { readonly operations: readonly Operation[]; readonly h
 export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly telemetry?: Layer.Layer<unknown, never, never>; readonly access?: Access.Policy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
   const program = Effect.scoped(Effect.gen(function* () {
     const stdio = stdioEnabled()
-    const address = listenAddress(process.env.GROOT_ADDR || "127.0.0.1:8080")
+    const address = listenAddress(stdio ? "127.0.0.1:0" : process.env.GROOT_ADDR || "127.0.0.1:8080")
     const limit = (value: number | undefined, fallback: number) => { const result = value ?? fallback; if (!Number.isSafeInteger(result) || result <= 0) throw new Error("invalid runtime limit"); return result }
     const state: RuntimeState = { inflight: 0, draining: false, bodyBytes: limit(options.limits?.bodyBytes, 1048576), concurrent: limit(options.limits?.concurrent, 128), requestTimeoutMs: limit(options.limits?.requestTimeoutMs, 30000), drainTimeoutMs: limit(options.limits?.drainTimeoutMs, 10000) }
     const readyTimeoutMs = limit(options.limits?.readyTimeoutMs, 1000)

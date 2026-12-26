@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -242,18 +241,6 @@ func Run(build func(Config) (*Runtime, func(), error)) error {
 		return err
 	}
 	return rt.Serve(ctx, listener)
-}
-
-func environmentBool(name string, fallback bool) (bool, error) {
-	raw, ok := os.LookupEnv(name)
-	if !ok {
-		return fallback, nil
-	}
-	value, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, fmt.Errorf("%s must be a boolean (true or false)", name)
-	}
-	return value, nil
 }
 
 func reportConfigurationErrors(errors <-chan error) {

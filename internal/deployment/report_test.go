@@ -47,3 +47,39 @@ func TestBuildResolvesStartupRoutesAndRedactsSecrets(t *testing.T) {
 		t.Fatalf("colliding deployment paths: %v", err)
 	}
 }
+
+func TestDeploymentIsRestrictedToRegisteredTransports(t *testing.T) {
+	dir := t.TempDir()
+	row := modelquery.Record{
+		"configuration": []config.Definition{},
+		"hosts": []any{
+			modelquery.Record{"id": "host:http", "transport": "http", "enabled": true},
+			modelquery.Record{"id": "host:mcp", "transport": "mcp", "enabled": true},
+		},
+		"routes": []any{modelquery.Record{"id": "route:shop/get", "hostId": "host:http", "method": "GET", "path": modelquery.Record{"kind": "literal", "value": "/get"}}},
+		"tools":  []any{modelquery.Record{"id": "tool:shop/get", "hostId": "host:mcp", "name": modelquery.Record{"kind": "literal", "value": "shop_get"}}},
+	}
+	manifest := project.Default("shop", "go")
+	t.Setenv("GROOT_HTTP_ENABLED", "TRUE")
+	t.Setenv("GROOT_MCP_ENABLED", "1")
+	t.Setenv("GROOT_MCP_STDIO", "t")
+	report, err := Build(dir, "test", manifest, row)
+	if err != nil || len(report.Routes) != 0 || report.Hosts[0].Enabled || len(report.Tools) != 1 {
+		t.Fatalf("unexpected stdio profile: %+v, %v", report, err)
+	}
+	t.Setenv("GROOT_MCP_ENABLED", "false")
+	if _, err := Build(dir, "test", manifest, row); err == nil {
+		t.Fatal("accepted stdio with MCP disabled")
+	}
+	t.Setenv("GROOT_MCP_ENABLED", "true")
+	row["hosts"] = row["hosts"].([]any)[:1]
+	if _, err := Build(dir, "test", manifest, row); err == nil {
+		t.Fatal("invented a missing MCP host")
+	}
+	t.Setenv("GROOT_MCP_STDIO", "0")
+	t.Setenv("GROOT_MCP_TRANSPORT", "stdio")
+	report, err = Build(dir, "test", manifest, row)
+	if err != nil || len(report.Routes) != 1 || len(report.Tools) != 0 {
+		t.Fatalf("explicit flag must win without adding an absent host: %+v, %v", report, err)
+	}
+}

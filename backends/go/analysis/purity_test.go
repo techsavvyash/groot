@@ -42,4 +42,14 @@ var _ = localClock{}.Now()
 	if diagnostics, err := Scan(root); err != nil || len(diagnostics) != 0 {
 		t.Fatalf("pure lookalikes: %+v, %v", diagnostics, err)
 	}
+	if err := os.WriteFile(path, []byte(`package domain
+func emit() { print("a"); println("b") }
+func shadowed() { println := func(string) {}; println("pure") }
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if diagnostics, err := Scan(root); err != nil || len(diagnostics) != 2 ||
+		diagnostics[0].Chain[1] != "print" || diagnostics[1].Chain[1] != "println" {
+		t.Fatalf("builtin output detection: %+v, %v", diagnostics, err)
+	}
 }

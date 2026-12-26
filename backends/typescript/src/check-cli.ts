@@ -342,9 +342,17 @@ export function check(root: string): Diagnostic[] {
         issue("GRT103", source, node, [relative(file), "async function"],
           "Unmanaged async execution in application code",
           "Represent asynchronous work as an Effect or move I/O to an adapter.")
+      const environmentReference = ts.isPropertyAccessExpression(node) && node.name.text === "env" || ts.isElementAccessExpression(node)
+        ? node
+        : ts.isBindingElement(node) && ts.isIdentifier(node.name) ? node.name : undefined
+      if (environmentReference && executionCapability(checker, environmentReference)?.read) {
+        issue("GRT101", source, node, [relative(file), "process.env"],
+          "Ambient environment access is outside the application boundary",
+          "Declare and inject typed configuration instead of reading the process environment.")
+      }
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const capability = executionCapability(checker, node.expression)
-        if (capability)
+        if (capability && !capability.read && (!capability.date || ts.isCallExpression(node) || !node.arguments?.length))
           issue(
             capability.category === "ambient" ? "GRT101" : "GRT103",
             source, node, [relative(file), capability.name],

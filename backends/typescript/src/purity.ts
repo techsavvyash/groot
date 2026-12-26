@@ -1,8 +1,8 @@
 import ts from "typescript"
 
-type Capability = { name: string; category: "ambient" | "async" | "effect" }
+type Capability = { name: string; category: "ambient" | "async" | "effect"; read?: true; date?: true }
 
-const executors = /^(runPromise|runSync|runFork|runCallback|runPromiseExit|runSyncExit)$/
+const executors = /^(runPromise|runSync|runFork|runCallback|runPromiseExit|runSyncExit)(With)?$/
 export function executionCapability(checker: ts.TypeChecker, expression: ts.Expression): Capability | undefined {
   const active = new Set<ts.Symbol>()
   function follow(symbol: ts.Symbol | undefined): Capability | undefined {
@@ -28,6 +28,9 @@ export function executionCapability(checker: ts.TypeChecker, expression: ts.Expr
         const source = declaration.getSourceFile().fileName.replaceAll("\\", "/")
         if (source.includes("/effect/") && /\/(Effect|ManagedRuntime|Runtime)\.d\.[cm]?ts$/.test(source) && executors.test(name))
           return { name: source.includes("/ManagedRuntime.") ? "ManagedRuntime." + name : "Effect." + name, category: "effect" }
+        if (name === "env" && /\/@types\/node\/process\.d\.ts$/.test(source) &&
+            ts.isInterfaceDeclaration(declaration.parent) && declaration.parent.name.text === "Process")
+          return { name: "process.env", category: "ambient", read: true }
         if (/\/@types\/node\/(?:process|globals|module)\.d\.ts$/.test(source) && ["getBuiltinModule", "require", "createRequire", "registerHooks"].includes(name))
           return { name, category: "ambient" }
         if ((/\/@types\/node\/timers\.d\.ts$/.test(source) || /\/typescript\/lib\/lib\.[^/]+\.d\.ts$/.test(source)) &&
@@ -35,6 +38,8 @@ export function executionCapability(checker: ts.TypeChecker, expression: ts.Expr
           return { name, category: "async" }
         if (/\/typescript\/lib\/lib\.[^/]+\.d\.ts$/.test(source)) {
           const owner = ts.isInterfaceDeclaration(declaration.parent) ? declaration.parent.name.text : ""
+          if (name === "Date" && ts.isVariableDeclaration(declaration))
+            return { name: "Date", category: "ambient", date: true }
           if ((owner === "DateConstructor" || owner === "Performance") && name === "now")
             return { name: owner + ".now", category: "ambient" }
           if (owner === "Math" && name === "random") return { name: "Math.random", category: "ambient" }

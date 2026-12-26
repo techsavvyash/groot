@@ -111,8 +111,12 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest) error 
 	if action == "test" {
 		return runNativeCommand(".", "npm", "test")
 	}
-	if err := runNativeCommand(".", "npm", "run", "build"); err != nil {
-		return err
+	// Keep stdin and stdout reserved for the service. Even npm's default
+	// script banner is invalid on a JSON-RPC stream.
+	build := exec.Command("npm", "run", "build")
+	build.Stdout, build.Stderr = os.Stderr, os.Stderr
+	if err := build.Run(); err != nil {
+		return fmt.Errorf("npm run build: %w", err)
 	}
 	if action == "build" {
 		return nil

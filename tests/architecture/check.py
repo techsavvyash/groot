@@ -75,13 +75,43 @@ def verify(cli, temp, language):
     )
     check_failed(source)
     source.unlink()
-    if not go:
+    if go:
+        source.write_text('package domain\nfunc report() { print("ambient"); println("ambient") }\n')
+        rows = json.loads(check_failed(source))
+        assert {"print", "println"} <= {item["chain"][-1] for item in rows}
+        for action in ("build", "run", "dev"):
+            out, err = run(action, fail=True)
+            assert "GRT101" in out + err, (language, action, out, err)
+        source.write_text('package domain\nfunc report() { println := func(string) {}; println("local") }\n')
+        run("check")
+        source.unlink()
+    else:
         service = base / "shipping/app/quote.ts"
         original = service.read_text()
-        service.write_text(original + '\nimport { runSync as execute } from "effect/Effect"\nexport const bad = execute(Effect.succeed(1))\n')
+        service.write_text(original + '''
+import { runSyncWith as execute } from "effect/Effect"
+import * as Context from "effect/Context"
+export const bad = execute(Context.empty())(Effect.succeed("unmanaged"))
+''')
+        source.write_text('''
+const Clock = globalThis.Date
+export const independent = () => process.env.NODE_ENV || new Clock().toISOString()
+''')
         diagnostics = json.loads(run("check", "--json", fail=True)[0])
-        assert any("Effect" in row["remediation"] and row.get("line") for row in diagnostics), diagnostics
+        assert {("GRT103", "Effect.runSyncWith"), ("GRT101", "process.env"), ("GRT101", "Date")} <= {
+            (row["rule"], row["chain"][-1]) for row in diagnostics
+        }, diagnostics
+        for action in ("build", "run", "dev"):
+            out, err = run(action, fail=True)
+            assert "GRT101" in out + err and "GRT103" in out + err, (language, action, out, err)
         service.write_text(original)
+        source.write_text('''
+const Clock = globalThis.Date
+const supplied = {env: {NODE_ENV: "fixture"}}
+export const fixed = () => supplied.env.NODE_ENV + new Clock(0).toISOString()
+''')
+        run("check")
+        source.unlink()
     assert json.loads(run("check", "--json")[0]) == []
 
 

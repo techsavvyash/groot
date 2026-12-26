@@ -28,6 +28,7 @@ import (
 	"github.com/techsavvyash/groot/internal/live"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 const devPoll = 400 * time.Millisecond
@@ -62,11 +63,20 @@ func (revision *devRevision) stop() {
 }
 
 func runDev(manifest project.Manifest) error {
-	if manifest.Language == "go" && os.Getenv("GROOT_MCP_STDIO") == "true" {
+	selected, err := transport.ResolveProfile(manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled)
+	if err != nil {
+		return err
+	}
+	// A stdio client owns one child session. A proxy listener or background
+	// restart would break the negotiated JSON-RPC stream.
+	if selected.Stdio {
+		if manifest.Language == "typescript" {
+			return runTypeScript("dev", false, manifest)
+		}
 		if err := verify(true, false); err != nil {
 			return err
 		}
-		return serveGoStdio(manifest)
+		return backend.Serve(runtimeEnvironment(manifest)...)
 	}
 	absolute, err := filepath.Abs(".")
 	if err != nil {
@@ -249,10 +259,6 @@ func runDev(manifest project.Manifest) error {
 			fmt.Fprintln(os.Stderr, "groot dev activated a healthy revision")
 		}
 	}
-}
-
-func serveGoStdio(manifest project.Manifest) error {
-	return backend.Serve(runtimeEnvironment(manifest)...)
 }
 
 func prepareRevision(ctx context.Context, dir, executable string, manifest project.Manifest) (*devRevision, error) {

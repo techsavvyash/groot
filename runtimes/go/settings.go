@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/techsavvyash/groot/runtimes/go/config"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 	"gopkg.in/yaml.v3"
 )
 
@@ -32,20 +33,9 @@ func hostConfig(ctx context.Context) (Config, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		return Config{}, errors.New("groot.yaml: could not read startup settings")
 	}
-	httpEnabled, err := environmentBool("GROOT_HTTP_ENABLED", profile.Transports.HTTP.Enabled)
+	selected, err := transport.ResolveProfile(profile.Transports.HTTP.Enabled, profile.Transports.MCP.Enabled)
 	if err != nil {
 		return Config{}, err
-	}
-	mcpEnabled, err := environmentBool("GROOT_MCP_ENABLED", profile.Transports.MCP.Enabled)
-	if err != nil {
-		return Config{}, err
-	}
-	stdio, err := environmentBool("GROOT_MCP_STDIO", false)
-	if err != nil {
-		return Config{}, err
-	}
-	if stdio && !mcpEnabled {
-		return Config{}, errors.New("GROOT_MCP_STDIO requires MCP to be enabled")
 	}
 	name := os.Getenv("GROOT_NAME")
 	if name == "" {
@@ -60,9 +50,9 @@ func hostConfig(ctx context.Context) (Config, error) {
 		Name:             name,
 		Addr:             os.Getenv("GROOT_ADDR"),
 		DisableDocs:      os.Getenv("GROOT_ENV") == "production",
-		DisableHTTP:      !httpEnabled,
-		DisableMCP:       !mcpEnabled,
-		MCPStdio:         stdio,
+		DisableHTTP:      !selected.HTTP,
+		DisableMCP:       !selected.MCP,
+		MCPStdio:         selected.Stdio,
 		configDirectory:  directory,
 		nameFromManifest: profile.Name,
 	}, nil

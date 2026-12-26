@@ -73,6 +73,9 @@ func TestLiveOperationOverlay(t *testing.T) {
 				t.Fatal(err)
 			}
 			run(false, "wire")
+			t.Run("stdio", func(t *testing.T) {
+				checkStdio(t, cli, dir, env)
+			})
 			args := []string{"inspect", "service", "shipping/quote", "--live", "--json"}
 			run(true, args...)
 			static := run(false, "inspect", "--full", "--json")
@@ -162,6 +165,47 @@ func TestLiveOperationOverlay(t *testing.T) {
 					t.Fatal(err)
 				}
 				run(true, args...)
+			}
+		})
+	}
+}
+
+func checkStdio(t *testing.T, cli, dir string, env []string) {
+	t.Helper()
+	// Any HTTP bind or accidental npm / Wire stdout breaks this session.
+	flags := append(append([]string{}, env...), "GROOT_ADDR=invalid", "GROOT_MCP_STDIO=1", "GROOT_HTTP_ENABLED=true")
+	report := exec.CommandContext(t.Context(), cli, "routes", "--env", "test", "--json")
+	report.Dir, report.Env = dir, flags
+	data, err := report.CombinedOutput()
+	if err != nil || string(bytes.TrimSpace(data)) != "[]" {
+		t.Fatalf("stdio still advertised HTTP: %v %s", err, data)
+	}
+	for _, action := range []string{"run", "dev"} {
+		t.Run(action, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, cli, action)
+			command.Dir, command.Env, command.Stderr = dir, flags, os.Stderr
+			sdk := mcp.NewClient(&mcp.Implementation{Name: "groot-stdio", Version: "1"}, nil)
+			session, err := sdk.Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			list, err := session.ListTools(ctx, nil)
+			if err != nil || len(list.Tools) != 1 || list.Tools[0].Name != "shipping_quote" {
+				t.Fatalf("stdio discovery: %v, %v", list, err)
+			}
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shipping_quote", Arguments: map[string]string{"value": "parcel"}})
+			if err != nil || result.IsError {
+				t.Fatalf("stdio invocation: %+v, %v", result, err)
+			}
+			output, err := json.Marshal(result)
+			if err != nil || !bytes.Contains(output, []byte("parcel")) {
+				t.Fatalf("wrong stdio result: %s %v", output, err)
+			}
+			if err := session.Close(); err != nil || command.ProcessState == nil || !command.ProcessState.Success() {
+				t.Fatalf("unclean stdio shutdown: %v, %v", command.ProcessState, err)
 			}
 		})
 	}

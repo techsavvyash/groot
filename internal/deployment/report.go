@@ -16,6 +16,7 @@ import (
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/runtimes/go/config"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 type Host struct {
@@ -54,6 +55,10 @@ type Report struct {
 
 func Build(root, environment string, manifest project.Manifest, model modelquery.Record) (Report, error) {
 	report := Report{Name: manifest.Name, Environment: environment, Hosts: []Host{}, Routes: []Registration{}, Tools: []Registration{}, Families: []Selection{}}
+	selected, err := transport.ResolveProfile(manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled)
+	if err != nil {
+		return report, err
+	}
 	data, err := json.Marshal(model["configuration"])
 	if err != nil {
 		return report, errors.New("invalid configuration declaration projection")
@@ -80,31 +85,25 @@ func Build(root, environment string, manifest project.Manifest, model modelquery
 		settings[definition.Key] = definition
 	}
 	hosts := map[string]Host{}
+	hasMCP := false
 	for _, item := range modelquery.Rows(model, "hosts") {
 		host := Host{ID: modelquery.Text(item, "id"), Transport: modelquery.Text(item, "transport"), Profile: environment}
 		host.Enabled, _ = item["enabled"].(bool)
-		var flag string
 		switch host.Transport {
 		case "http":
-			host.Enabled, flag = manifest.Transports.HTTP.Enabled, "GROOT_HTTP_ENABLED"
+			host.Enabled = selected.HTTP
 		case "mcp":
-			host.Enabled, flag = manifest.Transports.MCP.Enabled, "GROOT_MCP_ENABLED"
+			hasMCP = true
+			host.Enabled = selected.MCP
 		}
 		if host.Profile == "" {
 			host.Profile = modelquery.Text(item, "profile")
 		}
-		if value, found := os.LookupEnv(flag); flag != "" && found {
-			switch value {
-			case "true":
-				host.Enabled = true
-			case "false":
-				host.Enabled = false
-			default:
-				return report, fmt.Errorf("%s must be true or false", flag)
-			}
-		}
 		report.Hosts = append(report.Hosts, host)
 		hosts[host.ID] = host
+	}
+	if selected.Stdio && !hasMCP {
+		return report, errors.New("MCP stdio requires a registered MCP host")
 	}
 
 	seen := map[string]string{}
