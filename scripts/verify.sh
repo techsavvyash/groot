@@ -16,6 +16,9 @@ case ${1:-} in
     echo "Public Groot revision $(git rev-parse HEAD)"
     # Use the cloned script so verification follows the specified revision.
     ./scripts/verify.sh --clean
+    if [[ -f tests/delivery/releases.py ]]; then
+      python3 tests/delivery/releases.py --revision "$(git rev-parse HEAD)"
+    fi
     test -z "$(git status --porcelain)"
     exit 0
     ;;
