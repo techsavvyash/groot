@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,5 +38,30 @@ func TestDevFingerprintIgnoresLogsAndDeploymentValues(t *testing.T) {
 	got, err = devFingerprint(dir, "config")
 	if err != nil || got == original {
 		t.Fatalf("source edit failed to change fingerprint: %v", err)
+	}
+}
+
+func TestDevProxyRejectsSpoofedForwarding(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	handler := devProxyAdmission(next)
+	for name, configure := range map[string]func(*http.Request){
+		"direct":    func(r *http.Request) { r.RemoteAddr = "127.0.0.1:1234" },
+		"forwarded": func(r *http.Request) { r.RemoteAddr = "127.0.0.1:1234"; r.Header.Set("X-Forwarded-For", "127.0.0.1") },
+		"external":  func(r *http.Request) { r.RemoteAddr = "198.51.100.30:1234" },
+		"rebound":   func(r *http.Request) { r.RemoteAddr = "127.0.0.1:1234"; r.Host = "example.test" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/healthz", nil)
+			configure(request)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			want := http.StatusUnauthorized
+			if name == "direct" {
+				want = http.StatusNoContent
+			}
+			if response.Code != want {
+				t.Fatalf("status %d, want %d", response.Code, want)
+			}
+		})
 	}
 }

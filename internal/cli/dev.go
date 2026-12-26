@@ -79,6 +79,33 @@ func runDev(manifest project.Manifest) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	address := os.Getenv("GROOT_ADDR")
+	if address == "" {
+		address = "127.0.0.1:8080"
+	}
+	bind, err := net.ResolveTCPAddr("tcp", address)
+	if err != nil {
+		if manifest.Language == "go" {
+			if diagnostic := verify(false, false); diagnostic != nil {
+				return diagnostic
+			}
+		}
+		return err
+	}
+	if !bind.IP.IsLoopback() {
+		return errors.New("groot dev requires a loopback address")
+	}
+	listener, err := net.ListenTCP("tcp", bind)
+	if err != nil {
+		if manifest.Language == "go" {
+			if diagnostic := verify(false, false); diagnostic != nil {
+				return diagnostic
+			}
+		}
+		return err
+	}
+	defer listener.Close()
+
 	var active *devRevision
 	var observed string
 	for {
@@ -115,21 +142,6 @@ func runDev(manifest project.Manifest) error {
 
 	defer func() { cancel(); active.stop(); workers.Wait() }()
 
-	address := os.Getenv("GROOT_ADDR")
-	if address == "" {
-		address = "127.0.0.1:8080"
-	}
-	bind, err := net.ResolveTCPAddr("tcp", address)
-	if err != nil {
-		return err
-	}
-	if !bind.IP.IsLoopback() {
-		return errors.New("groot dev requires a loopback address")
-	}
-	listener, err := net.ListenTCP("tcp", bind)
-	if err != nil {
-		return err
-	}
 	activate(active)
 	projectRoot, err := os.OpenRoot(absolute)
 	if err != nil {
@@ -153,11 +165,11 @@ func runDev(manifest project.Manifest) error {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.SetURL(target.Load())
-			request.SetXForwarded()
+			request.Out.Host = request.In.Host
 		},
 		FlushInterval: -1,
 	}
-	server := &http.Server{Handler: proxy, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: devProxyAdmission(proxy), ReadHeaderTimeout: 5 * time.Second}
 	frontErrors := make(chan error, 1)
 	go func() { frontErrors <- server.Serve(listener) }()
 	defer server.Close()
@@ -477,4 +489,36 @@ func liveCatalog(model modelquery.Record) live.Catalog {
 		catalog.Codes = append(catalog.Codes, modelquery.Text(item, "code"))
 	}
 	return catalog
+}
+
+func devProxyAdmission(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, _, err := net.SplitHostPort(r.RemoteAddr)
+		address := net.ParseIP(peer)
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		host = strings.Trim(host, "[]")
+		localHost := strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+		if err != nil || !address.IsLoopback() || !localHost || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			http.Error(w, "Authentication required", http.StatusUnauthorized)
+			return
+		}
+		for key := range r.Header {
+			key = strings.ToLower(key)
+			if key == "forwarded" || key == "via" || key == "x-real-ip" || strings.HasPrefix(key, "x-forwarded-") {
+				http.Error(w, "Authentication required", http.StatusUnauthorized)
+				return
+			}
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			parsed, err := url.Parse(origin)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || !strings.EqualFold(parsed.Host, r.Host) {
+				http.Error(w, "Authentication required", http.StatusUnauthorized)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

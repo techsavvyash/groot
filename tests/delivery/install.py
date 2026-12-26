@@ -59,6 +59,12 @@ def exercise(cli, work, env, lang):
     run(moved, env, cli, "test")
     run(moved, env, cli, "build")
     assert json.loads(run(moved, env, cli, "doctor", "--json"))["valid"]
+    ledger = moved / ".groot/runtime/manifest.json"
+    ledger_contents = ledger.read_bytes()
+    ledger.unlink()
+    for command in ("check", "build", "doctor"):
+        run(moved, env, cli, command, fail=True)
+    ledger.write_bytes(ledger_contents)
     doc = json.loads((moved / "dist/contracts/openapi.json").read_text())
     assert "/v1/shipping/quote" in doc["paths"]
     print(lang, "rebuilt from tracked files after moving project and toolkit", flush=True)
@@ -87,6 +93,14 @@ def main():
         keep.write_text("unrelated data")
         run(work, env, entry, "--prefix", prefix, "--revision", revision)
         run(work, env, entry, "--prefix", prefix, "--revision", "not-a-real-revision", fail=True)
+        binary = prefix / "bin/groot"
+        binary_data = binary.read_bytes()
+        protocol = prefix / "lib/groot" / revision / "backends/typescript/src/protocol-cli.ts"
+        protocol_data = protocol.read_bytes()
+        protocol.unlink()
+        run(work, env, entry, "--prefix", prefix, "--revision", revision, fail=True)
+        assert binary.read_bytes() == binary_data, "reinstall replaced the prior executable on failure"
+        protocol.write_bytes(protocol_data)
         assert keep.read_text() == "unrelated data"
         checkout.rename(work / "unused-checkout")
         moved = work / "relocated toolkit"

@@ -177,12 +177,46 @@ func pinDependency(root *os.Root, language string) (filetree.Change, error) {
 
 func VerifyBundle(root *os.Root, language string) error {
 	file, err := filetree.Read(root, filepath.FromSlash(bundleManifest))
-	if err != nil || !file.Exists() {
+	if err != nil {
 		return err
+	}
+	pinned, err := referencesBundle(root, language)
+	if err != nil {
+		return err
+	}
+	_, dirErr := root.Lstat(filepath.FromSlash(BundleDir))
+	if dirErr != nil && !os.IsNotExist(dirErr) {
+		return dirErr
+	}
+	if !file.Exists() {
+		if pinned || dirErr == nil {
+			return errors.New("pinned Groot runtime manifest is missing")
+		}
+		return nil
+	}
+	if !pinned {
+		return errors.New("project dependency does not point to its pinned Groot runtime")
 	}
 	var meta bundle
 	if json.Unmarshal(file.Data, &meta) != nil || meta.Version != 1 || meta.Language != language || len(meta.Files) == 0 {
 		return errors.New("invalid pinned Groot runtime manifest")
+	}
+	if meta.Toolkit != "" {
+		if _, err := hex.DecodeString(meta.Toolkit); err != nil || (len(meta.Toolkit) != 40 && len(meta.Toolkit) != 64) {
+			return errors.New("invalid pinned Groot toolkit revision")
+		}
+	}
+	if Revision != "" && meta.Toolkit != Revision {
+		return errors.New("pinned Groot runtime requires its matching toolkit revision")
+	}
+	required := []string{"go.mod"}
+	if language == "typescript" {
+		required = []string{"package.json", "dist/index.js", "dist/index.d.ts"}
+	}
+	for _, path := range required {
+		if meta.Files[BundleDir+"/"+language+"/"+path] == "" {
+			return errors.New("pinned Groot runtime manifest omits required package files")
+		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(meta.Files)) {
 		local := filepath.FromSlash(path)
@@ -248,4 +282,66 @@ func InstalledTypeScriptRuntime(root *os.Root) (string, error) {
 		return "", err
 	}
 	return bundle, nil
+}
+
+func referencesBundle(root *os.Root, language string) (bool, error) {
+	if language == "go" {
+		file, err := filetree.Read(root, "go.mod")
+		if err != nil || !file.Exists() {
+			return false, err
+		}
+		mod, err := modfile.Parse("go.mod", file.Data, nil)
+		if err != nil {
+			return false, err
+		}
+		matches := 0
+		for _, replacement := range mod.Replace {
+			if replacement.Old.Path == goRuntimeModule && filepath.Clean(replacement.New.Path) == filepath.FromSlash(BundleDir+"/go") {
+				if replacement.Old.Version != "" || replacement.New.Version != "" {
+					return false, errors.New("invalid pinned Go runtime replacement")
+				}
+				matches++
+			}
+		}
+		if matches > 0 {
+			for _, replacement := range mod.Replace {
+				if replacement.Old.Path == goRuntimeModule && filepath.Clean(replacement.New.Path) != filepath.FromSlash(BundleDir+"/go") {
+					return false, errors.New("Go runtime replacement bypasses the pinned bundle")
+				}
+			}
+		}
+		return matches == 1, nil
+	}
+	file, err := filetree.Read(root, "package.json")
+	if err != nil || !file.Exists() {
+		return false, err
+	}
+	var pkg struct{ Dependencies map[string]string }
+	if err := json.Unmarshal(file.Data, &pkg); err != nil {
+		return false, errors.New("invalid TypeScript package manifest")
+	}
+	dependency := pkg.Dependencies["@groot/typescript-runtime"]
+	pinned := strings.HasPrefix(dependency, "file:") && filepath.Clean(strings.TrimPrefix(dependency, "file:")) == filepath.FromSlash(BundleDir+"/typescript")
+	if !pinned {
+		return false, nil
+	}
+	lock, err := filetree.Read(root, "package-lock.json")
+	if err != nil {
+		return false, err
+	}
+	var pkgLock struct {
+		Packages map[string]struct {
+			Resolved     string
+			Link         bool
+			Dependencies map[string]string
+		}
+	}
+	if !lock.Exists() || json.Unmarshal(lock.Data, &pkgLock) != nil {
+		return false, errors.New("pinned TypeScript runtime requires package-lock.json")
+	}
+	locked := pkgLock.Packages["node_modules/@groot/typescript-runtime"]
+	if !locked.Link || filepath.Clean(locked.Resolved) != filepath.FromSlash(BundleDir+"/typescript") || pkgLock.Packages[""].Dependencies["@groot/typescript-runtime"] != dependency {
+		return false, errors.New("package-lock.json does not point to the pinned TypeScript runtime")
+	}
+	return true, nil
 }

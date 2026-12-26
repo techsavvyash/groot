@@ -129,6 +129,9 @@ func Run(args []string) error {
 		if err != nil {
 			return err
 		}
+		if err := verifyPinnedRuntime(manifest); err != nil {
+			return err
+		}
 		if err := checkAuthoredModel(manifest.Language); err != nil {
 			return err
 		}
@@ -148,6 +151,9 @@ func Run(args []string) error {
 		}
 		manifest, err := project.Load(".")
 		if err != nil {
+			return err
+		}
+		if err := verifyPinnedRuntime(manifest); err != nil {
 			return err
 		}
 		if err := checkAuthoredModel(manifest.Language); err != nil {
@@ -354,4 +360,13 @@ func runtimeEnvironment(manifest project.Manifest) []string {
 		}
 	}
 	return env
+}
+
+func verifyPinnedRuntime(manifest project.Manifest) error {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return toolkit.VerifyBundle(root, manifest.Language)
 }

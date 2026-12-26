@@ -101,6 +101,13 @@ tar -xf "$stage/source.tar" -C "$stage/source"
 )
 "$stage/groot" version --json > /dev/null
 
+mkdir -p "$stage/toolkit/backends" "$stage/toolkit/runtimes"
+cp "$stage/source/package.json" "$stage/source/package-lock.json" "$stage/toolkit/"
+cp -R "$stage/source/backends/typescript" "$stage/toolkit/backends/"
+cp -R "$stage/source/runtimes/go" "$stage/source/runtimes/typescript" "$stage/toolkit/runtimes/"
+mv "$stage/source/node_modules" "$stage/toolkit/node_modules"
+printf '%s\n' "$commit" > "$stage/toolkit/TOOLKIT_VERSION"
+
 target="$registry/$commit"
 if [ -e "$target" ] || [ -L "$target" ]; then
     if [ ! -d "$target" ] || [ -L "$target" ] ||
@@ -109,16 +116,43 @@ if [ -e "$target" ] || [ -L "$target" ]; then
         printf 'Refusing to replace an unrelated toolkit: %s\n' "$target" >&2
         exit 1
     fi
+    if ! node - "$stage/toolkit" "$target" <<'JS'
+const fs = require("node:fs")
+const path = require("node:path")
+const crypto = require("node:crypto")
+function fingerprint(root) {
+  const digest = crypto.createHash("sha256")
+  function visit(dir, relative) {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const file = path.join(dir, name)
+      const key = path.join(relative, name)
+      const info = fs.lstatSync(file)
+      if (info.isDirectory()) {
+        digest.update(JSON.stringify([key, "directory"]))
+        visit(file, key)
+      } else if (info.isSymbolicLink()) {
+        digest.update(JSON.stringify([key, "link", fs.readlinkSync(file)]))
+      } else if (info.isFile()) {
+        digest.update(JSON.stringify([key, "file", crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex")]))
+      } else {
+        throw Error("unsupported toolkit file")
+      }
+    }
+  }
+  visit(root, "")
+  return digest.digest("hex")
+}
+process.exitCode = fingerprint(process.argv[2]) === fingerprint(process.argv[3]) ? 0 : 1
+JS
+    then
+        printf 'Installed toolkit does not match revision %s. Use a clean installation prefix.\n' "$commit" >&2
+        exit 1
+    fi
 else
-    mkdir -p "$stage/toolkit/backends" "$stage/toolkit/runtimes"
-    cp "$stage/source/package.json" "$stage/source/package-lock.json" "$stage/toolkit/"
-    cp -R "$stage/source/backends/typescript" "$stage/toolkit/backends/"
-    cp -R "$stage/source/runtimes/go" "$stage/source/runtimes/typescript" "$stage/toolkit/runtimes/"
-    mv "$stage/source/node_modules" "$stage/toolkit/node_modules"
-    printf '%s\n' "$commit" > "$stage/toolkit/TOOLKIT_VERSION"
     mv "$stage/toolkit" "$target"
     added=$target
 fi
+
 if [ ! -e "$install_marker" ]; then
     printf '%s\n' 'Groot toolkit installation v1' > "$install_marker"
     markerAdded=$install_marker
