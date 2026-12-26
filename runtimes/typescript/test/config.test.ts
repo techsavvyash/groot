@@ -213,3 +213,25 @@ test("strict mode rejects unknown file and external keys", async () => {
   )
   assert.equal((await Effect.runPromise(store.service.snapshot)).count, 2)
 })
+
+test("rejects duplicate flattened keys, quoted integers and YAML tags without leaking", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-yaml-"))
+  const schema = Config.group("payments", {
+    amount: Config.integer("amount", { required: true }),
+  })
+  try {
+    for (const content of [
+      "payments: {amount: 1}\npayments.amount: 2\n",
+      "payments: {amount: '1'}\n",
+      "payments: {amount: !secret private-token}\n",
+    ]) {
+      fs.writeFileSync(path.join(dir, "default.yaml"), content)
+      await assert.rejects(
+        Effect.runPromise(Config.make(schema, { directory: dir, env: {} })),
+        (e) => !String(e).includes("private-token"),
+      )
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

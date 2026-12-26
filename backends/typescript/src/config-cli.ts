@@ -33,6 +33,10 @@ export function inspectConfig(root: string): Definition[] {
         `${path.relative(root, file)}:${p.line + 1}:${p.character + 1}: ${message}`,
       )
     }
+    const diagnostics = (
+      source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }
+    ).parseDiagnostics
+    if (diagnostics?.length) fail(source, "invalid TypeScript source")
     const variables = new Map<string, ts.Expression>()
     const mutable = new Set<string>()
     const configNames = new Set<string>()
@@ -56,6 +60,59 @@ export function inspectConfig(root: string): Definition[] {
             else mutable.add(d.name.text)
           }
     }
+    function rootName(node: ts.Node): string | undefined {
+      while (
+        ts.isPropertyAccessExpression(node) ||
+        ts.isElementAccessExpression(node)
+      )
+        node = node.expression
+      return ts.isIdentifier(node) ? node.text : undefined
+    }
+    function rejectMutation(node: ts.Node): void {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) {
+        const name = rootName(node.left)
+        if (name && variables.has(name))
+          fail(node, "configuration constant may be mutated")
+      }
+      if (
+        (ts.isPrefixUnaryExpression(node) ||
+          ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+          node.operator === ts.SyntaxKind.MinusMinusToken)
+      ) {
+        const name = rootName(node.operand)
+        if (name && variables.has(name))
+          fail(node, "configuration constant may be mutated")
+      }
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression)
+      ) {
+        const name = rootName(node.expression.expression)
+        if (
+          name &&
+          variables.has(name) &&
+          [
+            "push",
+            "pop",
+            "shift",
+            "unshift",
+            "splice",
+            "sort",
+            "reverse",
+            "fill",
+            "copyWithin",
+          ].includes(node.expression.name.text)
+        )
+          fail(node, "configuration constant may be mutated")
+      }
+      ts.forEachChild(node, rejectMutation)
+    }
+    rejectMutation(source)
     function unwrap(expr: ts.Expression): ts.Expression {
       while (
         ts.isParenthesizedExpression(expr) ||
@@ -236,7 +293,8 @@ export function inspectConfig(root: string): Definition[] {
 }
 if (
   process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+  fs.realpathSync(process.argv[1]) ===
+    fs.realpathSync(fileURLToPath(import.meta.url))
 ) {
   try {
     if (!process.argv[2]) throw new Error("usage: config-cli.ts <project-dir>")

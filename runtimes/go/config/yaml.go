@@ -5,10 +5,14 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
+
+var decimalInteger = regexp.MustCompile(`^[+-]?[0-9]+$`)
 
 func readYAML(path, source string) (map[string]any, error) {
 	file, err := os.Open(path)
@@ -42,9 +46,16 @@ func readYAML(path, source string) (map[string]any, error) {
 }
 
 func flatten(values map[string]any, node *yaml.Node, prefix string) error {
+	if node.Anchor != "" || node.Style&yaml.TaggedStyle != 0 {
+		return errors.New("configuration YAML cannot use anchors or explicit tags")
+	}
 	seen := make(map[string]bool, len(node.Content)/2)
 	for index := 0; index < len(node.Content); index += 2 {
 		name, value := node.Content[index], node.Content[index+1]
+		if name.Anchor != "" || value.Anchor != "" || value.Kind == yaml.AliasNode ||
+			name.Style&yaml.TaggedStyle != 0 || value.Style&yaml.TaggedStyle != 0 {
+			return errors.New("configuration YAML cannot use anchors, aliases or explicit tags")
+		}
 		if name.Kind != yaml.ScalarNode || name.Tag != "!!str" || !keyPattern.MatchString(name.Value) {
 			return errors.New("invalid YAML configuration key")
 		}
@@ -65,10 +76,18 @@ func flatten(values map[string]any, node *yaml.Node, prefix string) error {
 		if value.Kind != yaml.ScalarNode {
 			return errors.New("configuration values must be YAML scalars")
 		}
+		if value.Style == 0 && decimalInteger.MatchString(value.Value) {
+			integer, err := strconv.ParseInt(value.Value, 10, 64)
+			if err != nil {
+				return errors.New("expected an integer within the supported range")
+			}
+			values[key] = integer
+			continue
+		}
 		switch value.Tag {
 		case "!!str":
 			values[key] = value.Value
-		case "!!int", "!!bool", "!!null":
+		case "!!bool", "!!null":
 			var scalar any
 			if err := value.Decode(&scalar); err != nil {
 				return errors.New("invalid YAML scalar")

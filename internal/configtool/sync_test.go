@@ -129,3 +129,44 @@ func readTestFile(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+func TestSyncRejectsSymlinkAncestorsAndTargets(t *testing.T) {
+	outside := t.TempDir()
+	for _, kind := range []string{"ancestor", "target", "read-input"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "config")
+			destination := filepath.Join(outside, "unwritten")
+			if kind == "ancestor" {
+				if err := os.Symlink(outside, dir); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Mkdir(dir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, filepath.Join(dir, "default.yaml"), "# original\n")
+				name := "schema.json"
+				if kind == "read-input" {
+					name = "production.yaml"
+				}
+				if err := os.Symlink(destination, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			defs := []config.Definition{{Key: "service.enabled", Type: "bool", Default: true, Lifecycle: "startup"}}
+			if _, err := Sync(root, "config", defs); err == nil {
+				t.Fatal("sync accepted a symlink")
+			}
+			if _, err := os.Stat(destination); !os.IsNotExist(err) {
+				t.Fatalf("sync wrote outside the project: %v", err)
+			}
+			if kind != "ancestor" && readTestFile(t, filepath.Join(dir, "default.yaml")) != "# original\n" {
+				t.Fatal("sync modified the defaults before detecting the conflict")
+			}
+			if _, err := os.Stat(filepath.Join(root, ".env.example")); !os.IsNotExist(err) {
+				t.Fatalf("sync wrote an env example: %v", err)
+			}
+		})
+	}
+}

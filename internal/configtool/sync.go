@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 	"gopkg.in/yaml.v3"
 )
@@ -36,9 +38,18 @@ func Sync(root, directory string, definitions []config.Definition) (SyncResult, 
 	if err := config.ValidateDefinitions(definitions); err != nil {
 		return result, err
 	}
-	dir := filepath.Join(root, directory)
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return result, err
+	}
+	defer tree.Close()
+	if err := filetree.CheckDirectory(tree, directory); err != nil {
+		return result, err
+	}
+	dir := filepath.Clean(directory)
 	defaultPath := filepath.Join(dir, "default.yaml")
-	contents, document, existing, err := readOverlay(defaultPath)
+	defaultFile, document, existing, err := readOverlay(tree, defaultPath)
+	contents := defaultFile.Data
 	if err != nil {
 		return result, err
 	}
@@ -50,7 +61,7 @@ func Sync(root, directory string, definitions []config.Definition) (SyncResult, 
 		}
 	}
 	reportObsolete(&result, "default.yaml", existing, known)
-	entries, err := os.ReadDir(dir)
+	entries, err := fs.ReadDir(tree.FS(), dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, fmt.Errorf("read configuration directory: %w", err)
 	}
@@ -59,7 +70,7 @@ func Sync(root, directory string, definitions []config.Definition) (SyncResult, 
 		if file.IsDir() || name == "default.yaml" || !environmentFile.MatchString(name) {
 			continue
 		}
-		_, _, keys, err := readOverlay(filepath.Join(dir, name))
+		_, _, keys, err := readOverlay(tree, filepath.Join(dir, name))
 		if err != nil {
 			return result, err
 		}
@@ -109,34 +120,38 @@ func Sync(root, directory string, definitions []config.Definition) (SyncResult, 
 	if err != nil {
 		return result, errors.New("could not encode configuration schema")
 	}
-	envPath := filepath.Join(root, ".env.example")
-	nextEnv, err := updateEnvExample(envPath, definitions)
+	envPath := ".env.example"
+	envFile, err := filetree.Read(tree, envPath)
 	if err != nil {
 		return result, err
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	nextEnv := updateEnvExample(envFile, definitions)
+	schemaPath := filepath.Join(dir, "schema.json")
+	schemaFile, err := filetree.Read(tree, schemaPath)
+	if err != nil {
 		return result, err
 	}
-	for _, file := range []struct {
-		path string
-		data []byte
-	}{
-		{defaultPath, nextDefaults},
-		{filepath.Join(dir, "schema.json"), append(nextSchema, '\n')},
-		{envPath, nextEnv},
-	} {
-		if err := replaceIfChanged(file.path, file.data); err != nil {
-			return result, err
-		}
-	}
-	return result, nil
+	return result, filetree.Apply(tree, []filetree.Change{
+		change(defaultPath, defaultFile, nextDefaults),
+		change(schemaPath, schemaFile, append(nextSchema, '\n')),
+		change(envPath, envFile, nextEnv),
+	})
 }
 
-func readOverlay(path string) ([]byte, *yaml.Node, map[string]bool, error) {
-	contents, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil, err
+func change(path string, old filetree.File, data []byte) filetree.Change {
+	mode := os.FileMode(0644)
+	if old.Exists() {
+		mode = old.Mode.Perm()
 	}
+	return filetree.Change{Path: path, Old: old, New: filetree.ExistingFile(data, mode)}
+}
+
+func readOverlay(tree *os.Root, path string) (filetree.File, *yaml.Node, map[string]bool, error) {
+	file, err := filetree.Read(tree, path)
+	if err != nil {
+		return filetree.File{}, nil, nil, err
+	}
+	contents := file.Data
 	var document yaml.Node
 	keys := map[string]bool{}
 	source := filepath.Base(path)
@@ -145,21 +160,21 @@ func readOverlay(path string) ([]byte, *yaml.Node, map[string]bool, error) {
 	if errors.Is(err, io.EOF) {
 		// Retain comment-only files when adding their first key.
 		root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", HeadComment: strings.TrimSpace(string(contents))}
-		return contents, root, keys, nil
+		return file, root, keys, nil
 	}
 	if err != nil {
-		return nil, nil, nil, config.Diagnostic{Source: source, Message: "invalid YAML"}
+		return filetree.File{}, nil, nil, config.Diagnostic{Source: source, Message: "invalid YAML"}
 	}
 	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
-		return nil, nil, nil, config.Diagnostic{Source: source, Message: "expected a single YAML document"}
+		return filetree.File{}, nil, nil, config.Diagnostic{Source: source, Message: "expected a single YAML document"}
 	}
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
-		return nil, nil, nil, config.Diagnostic{Source: source, Message: "expected a YAML mapping"}
+		return filetree.File{}, nil, nil, config.Diagnostic{Source: source, Message: "expected a YAML mapping"}
 	}
 	if err := collectOverlayKeys(document.Content[0], "", keys); err != nil {
-		return nil, nil, nil, config.Diagnostic{Source: source, Message: err.Error()}
+		return filetree.File{}, nil, nil, config.Diagnostic{Source: source, Message: err.Error()}
 	}
-	return contents, document.Content[0], keys, nil
+	return file, document.Content[0], keys, nil
 }
 
 func collectOverlayKeys(node *yaml.Node, prefix string, keys map[string]bool) error {
@@ -243,12 +258,9 @@ func appendYAML(node *yaml.Node, key string, value *yaml.Node) {
 	node.Content = append(node.Content, field, value)
 }
 
-func updateEnvExample(path string, definitions []config.Definition) ([]byte, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+func updateEnvExample(file filetree.File, definitions []config.Definition) []byte {
+	data := bytes.Clone(file.Data)
+	if !file.Exists() {
 		data = []byte("# Supply values in your deployment environment.\n")
 	}
 	present := map[string]bool{}
@@ -266,43 +278,5 @@ func updateEnvExample(path string, definitions []config.Definition) ([]byte, err
 			data = append(data, name+"=\n"...)
 		}
 	}
-	return data, nil
-}
-
-func replaceIfChanged(path string, data []byte) error {
-	info, err := os.Lstat(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	mode := os.FileMode(0644)
-	if info != nil {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("%s must be a regular file", filepath.Base(path))
-		}
-		mode = info.Mode().Perm()
-		old, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if bytes.Equal(data, old) {
-			return nil
-		}
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".groot-config-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return data
 }

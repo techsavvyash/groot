@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { test } from "node:test"
 import * as fs from "node:fs"
 import * as os from "node:os"
@@ -35,6 +36,34 @@ test("extracts static typed definitions matching the portable example", () => {
       `import { Config } from "@groot/typescript-runtime"; let options = {default: 1}; export const Settings = Config.group("payments", { x: Config.integer("x", options) });`,
     )
     assert.throws(() => inspectConfig(root), /immutable/)
+    fs.writeFileSync(
+      path.join(payments, "config.ts"),
+      `import { Config } from "@groot/typescript-runtime"; const options = {sensitive: false}; options.sensitive = true; export const Settings = Config.group("payments", { x: Config.string("x", options) });`,
+    )
+    assert.throws(() => inspectConfig(root), /may be mutated/)
+    fs.writeFileSync(
+      path.join(payments, "config.ts"),
+      `import { Config } from "@groot/typescript-runtime"; export const Settings = Config.group("payments", {}); export const bad = ;`,
+    )
+    assert.throws(() => inspectConfig(root), /invalid TypeScript/)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("CLI runs through a symlinked source path", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-config-link-"))
+  try {
+    const link = path.join(root, "config-cli.ts")
+    fs.symlinkSync(
+      path.resolve(import.meta.dirname, "../src/config-cli.ts"),
+      link,
+    )
+    const result = spawnSync(process.execPath, [link, root], {
+      encoding: "utf8",
+    })
+    assert.equal(result.status, 0)
+    assert.deepEqual(JSON.parse(result.stdout), [])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

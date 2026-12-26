@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer"
 import * as Redacted from "effect/Redacted"
 import * as Semaphore from "effect/Semaphore"
 import type * as Scope from "effect/Scope"
-import { parse } from "yaml"
+import { parseDocument, isAlias, isMap, isScalar, isSeq } from "yaml"
 
 export type Kind =
   "string" | "bool" | "int" | "int64" | "duration" | "enum" | "provider"
@@ -30,6 +30,7 @@ type Options = Omit<Definition, "key" | "type" | "lifecycle"> & {
 export interface Key<T> {
   readonly definition: Definition
   readonly _type?: T
+  validate?(value: T): boolean
 }
 function field<T>(type: Kind, key: string, options: Options = {}): Key<T> {
   return Object.freeze({
@@ -102,6 +103,13 @@ export function provider<
   const O extends Options & { readonly values: V },
 >(key: string, options: O): Key<Result<O["values"][number], O>> {
   return field("provider", key, options)
+}
+/** Add a value predicate; validation errors never contain the rejected value. */
+export function refine<T>(
+  key: Key<T>,
+  validate: (value: T) => boolean,
+): Key<T> {
+  return Object.freeze({ ...key, validate })
 }
 type Fields = Readonly<Record<string, Key<unknown>>>
 export type Values<F extends Fields> = {
@@ -228,7 +236,7 @@ function durationValue(value: unknown): number {
   return result
 }
 function convert(d: Definition, raw: unknown): unknown {
-  if (raw === undefined || raw === null) {
+  if (raw === undefined || raw === null || (raw === "" && d.required)) {
     if (d.required) throw new Error("required value is missing")
     return undefined
   }
@@ -305,9 +313,30 @@ function readFiles(sources: Sources): unknown[] {
   ].map((file) => {
     const full = path.join(directory, file)
     if (!fs.existsSync(full)) return {}
-    const value: unknown = parse(fs.readFileSync(full, "utf8"), {
+    const document = parseDocument(fs.readFileSync(full, "utf8"), {
       intAsBigInt: true,
+      logLevel: "silent",
     })
+    if (document.errors.length || document.warnings.length)
+      throw new ConfigError(`invalid configuration file ${file}`)
+    function checkNode(node: unknown): void {
+      if (isAlias(node))
+        throw new ConfigError(`invalid configuration file ${file}`)
+      if (isMap(node)) {
+        for (const item of node.items) {
+          if (!isScalar(item.key) || typeof item.key.value !== "string")
+            throw new ConfigError(`invalid configuration file ${file}`)
+          checkNode(item.value)
+        }
+      } else if (isSeq(node)) for (const item of node.items) checkNode(item)
+      else if (
+        isScalar(node) &&
+        (node.value === null || typeof node.value === "number")
+      )
+        throw new ConfigError(`invalid configuration file ${file}`)
+    }
+    if (document.contents) checkNode(document.contents)
+    const value: unknown = document.toJS()
     if (value === null) return {}
     if (typeof value !== "object" || Array.isArray(value))
       throw new ConfigError(`invalid configuration file ${file}`)
@@ -344,47 +373,61 @@ export function make<F extends Fields>(
               envNames.add(envName)
             }
           }
-          const layers = [...readFiles(sources), external]
-          if (sources.strict) {
-            const allowed = new Set(
-              schema.definitions.flatMap((d) => [
-                d.key,
-                ...(d.aliases ?? []).filter((a) => !a.startsWith("GROOT_")),
-              ]),
-            )
-            const check = (value: unknown, prefix = ""): void => {
+          const rawLayers = [...readFiles(sources), external]
+          const allowed = new Set(
+            schema.definitions.flatMap((d) => [
+              d.key,
+              ...(d.aliases ?? []).filter((a) => !a.startsWith("GROOT_")),
+            ]),
+          )
+          const layers = rawLayers.map((layer) => {
+            const result: Record<string, unknown> = Object.create(null)
+            const flatten = (value: unknown, prefix = ""): void => {
               if (!value || typeof value !== "object" || Array.isArray(value))
                 throw new ConfigError("invalid configuration object")
               for (const [key, child] of Object.entries(value)) {
                 const full = prefix ? `${prefix}.${key}` : key
-                if (allowed.has(full)) continue
-                if (
-                  [...allowed].some((k) => k.startsWith(`${full}.`)) &&
-                  child &&
-                  typeof child === "object" &&
-                  !Array.isArray(child)
-                )
-                  check(child, full)
-                else throw new ConfigError(`${full}: unknown configuration key`)
+                if (child && typeof child === "object" && !Array.isArray(child))
+                  flatten(child, full)
+                else {
+                  if (Object.hasOwn(result, full))
+                    throw new ConfigError(
+                      `${full}: duplicate configuration key`,
+                    )
+                  if (sources.strict && !allowed.has(full))
+                    throw new ConfigError(`${full}: unknown configuration key`)
+                  result[full] = child
+                }
               }
             }
-            for (const layer of layers) check(layer)
-          }
+            flatten(layer)
+            return result
+          })
           const env = sources.env ?? process.env
           const raw = new Map<string, unknown>()
           for (const d of schema.definitions) {
             let value: unknown = d.default
-            for (const layer of layers) {
+            for (const [layerIndex, layer] of layers.entries()) {
               const entries = [
                 d.key,
                 ...(d.aliases ?? []).filter((a) => !a.startsWith("GROOT_")),
               ]
-                .map(
-                  (key) =>
-                    lookup(layer, key) ??
-                    (layer as Record<string, unknown>)[key],
-                )
+                .map((key) => layer[key])
                 .filter((v) => v !== undefined)
+              if (
+                layerIndex < layers.length - 1 &&
+                entries.length &&
+                (d.type === "int" || d.type === "int64") &&
+                typeof entries[0] !== "bigint"
+              )
+                throw new ConfigError(`${d.key}: expected integer`)
+              if (
+                layerIndex < layers.length - 1 &&
+                entries.length &&
+                d.type === "bool" &&
+                typeof entries[0] !== "boolean"
+              )
+                throw new ConfigError(`${d.key}: expected boolean`)
               if (entries.length > 1)
                 throw new ConfigError(`${d.key}: conflicting aliases`)
               if (entries.length) value = entries[0]
@@ -412,10 +455,18 @@ export function make<F extends Fields>(
             const active =
               !d.when || String(raw.get(d.when.key)) === d.when.equals
             try {
-              output[name] = convert(
+              const value = convert(
                 active ? d : { ...d, required: false },
                 raw.get(d.key),
               )
+              if (value !== undefined && entries[i]![1].validate) {
+                let valid = false
+                try {
+                  valid = entries[i]![1].validate!(value)
+                } catch {}
+                if (!valid) throw new Error("invalid value")
+              }
+              output[name] = value
             } catch (e) {
               throw new ConfigError(
                 `${d.key}: ${e instanceof Error ? e.message : "invalid value"}`,
