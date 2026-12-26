@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "operation": "inventory.reserve.v1",
+  "seed": [
+    {"workspace":"north","sku":"red","available":10,"version":0},
+    {"workspace":"north","sku":"blue","available":2,"version":7},
+    {"workspace":"south","sku":"red","available":6,"version":0}
+  ],
+  "cases": [
+    {
+      "name":"a denied command reserves nothing and does not claim the key",
+      "actor":"alex","workspace":"north","authorized":false,
+      "intent":{"key":"order1","sku":"red","units":3,"version":0},
+      "expect":{"outcome":"forbidden","commits":0}
+    },
+    {
+      "name":"first command consumes stock once",
+      "actor":"alex","workspace":"north","authorized":true,
+      "intent":{"key":"order1","sku":"red","units":3,"version":0},
+      "expect":{"outcome":"committed","available":7,"version":1,"commits":1}
+    },
+    {
+      "name":"a lost response is resolved from the committed receipt",
+      "actor":"alex","workspace":"north","authorized":true,
+      "intent":{"key":"order1","sku":"red","units":3,"version":0},
+      "expect":{"outcome":"replayed","available":7,"version":1,"commits":1}
+    },
+    {
+      "name":"revoked permission is checked before reading a receipt",
+      "actor":"alex","workspace":"north","authorized":false,
+      "intent":{"key":"order1","sku":"red","units":3,"version":0},
+      "expect":{"outcome":"forbidden","commits":1}
+    },
+    {
+      "name":"same scoped key with a different intent conflicts",
+      "actor":"alex","workspace":"north","authorized":true,
+      "intent":{"key":"order1","sku":"red","units":2,"version":0},
+      "expect":{"outcome":"key_conflict","commits":1}
+    },
+    {
+      "name":"another principal cannot replay the first receipt",
+      "actor":"jo","workspace":"north","authorized":true,
+      "intent":{"key":"order1","sku":"red","units":3,"version":0},
+      "expect":{"outcome":"version_conflict","commits":1}
+    },
+    {
+      "name":"another principal may use the key after a failed command",
+      "actor":"jo","workspace":"north","authorized":true,
+      "intent":{"key":"order1","sku":"red","units":2,"version":1},
+      "expect":{"outcome":"committed","available":5,"version":2,"commits":2}
+    },
+    {
+      "name":"another workspace has independent keys and stock",
+      "actor":"alex","workspace":"south","authorized":true,
+      "intent":{"key":"order1","sku":"red","units":3,"version":0},
+      "expect":{"outcome":"committed","available":3,"version":1,"commits":3}
+    },
+    {
+      "name":"a receipt retains the original outcome after another write",
+      "actor":"alex","workspace":"north","authorized":true,
+      "intent":{"key":"order1","sku":"red","units":3,"version":0},
+      "expect":{"outcome":"replayed","available":7,"version":1,"commits":3}
+    },
+    {
+      "name":"workspace membership does not grant access to a foreign record",
+      "actor":"alex","workspace":"south","authorized":true,
+      "intent":{"key":"order2","sku":"blue","units":1,"version":7},
+      "expect":{"outcome":"not_found","commits":3}
+    },
+    {
+      "name":"insufficient stock rolls back every write",
+      "actor":"alex","workspace":"north","authorized":true,
+      "intent":{"key":"order2","sku":"blue","units":3,"version":7},
+      "expect":{"outcome":"insufficient_stock","commits":3}
+    },
+    {
+      "name":"a non-positive quantity is invalid",
+      "actor":"alex","workspace":"north","authorized":true,
+      "intent":{"key":"order2","sku":"blue","units":0,"version":7},
+      "expect":{"outcome":"invalid","commits":3}
+    },
+    {
+      "name":"an exact reservation leaves a present zero balance",
+      "actor":"alex","workspace":"north","authorized":true,
+      "intent":{"key":"order2","sku":"blue","units":2,"version":7},
+      "expect":{"outcome":"committed","available":0,"version":8,"commits":4}
+    }
+  ],
+  "final": [
+    {"workspace":"north","sku":"blue","available":0,"version":8},
+    {"workspace":"north","sku":"red","available":5,"version":2},
+    {"workspace":"south","sku":"red","available":3,"version":1}
+  ]
+}

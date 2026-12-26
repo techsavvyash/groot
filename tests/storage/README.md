@@ -1,0 +1,20 @@
+# Storage and recovery conformance
+
+This is a fixture for Groot. Inventory rules belong to the fixture. The runtime provides transaction and delivery primitives, and the application owns the narrow interfaces used inside a transaction. No service or real database connection is needed to run the recovery verifier.
+
+```sh
+python3 tests/storage/recovery.py
+python3 tests/storage/postgres.py --restore -- psql -X -c 'SELECT current_database()'
+```
+
+The harness creates a fresh cluster in a private temporary directory, uses a Unix socket, ignores existing PostgreSQL and Groot credentials, and tears down the cluster after each run. Specify a PostgreSQL server installation with `--bindir` or set `GROOT_PG_BINDIR` for the verifier. The child receives `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `GROOT_TEST_POSTGRES`. The optional `--after-restore 'command arg'` runs with the restored database as the target. The command is parsed into arguments without invoking a shell.
+
+## Command contract
+
+`scenarios.json` supplies a common dataset and ordered cases for both languages. Treat actor, workspace and the authorization result as trusted outputs of a policy service in the test harness. The only client input is `intent`. Authorize before looking up a receipt, including on replay. Store stable business outcomes separately from the transport response.
+
+The receipt identity is the tuple of workspace, actor, operation including version, and retry key. Compare the SHA-256 digest of the compact UTF-8 JSON array `[operation,sku,units,version]`. The fixture uses ASCII identifiers and bounded integers. Represent the digest as lowercase hex. For example, the first successful command has canonical input `["inventory.reserve.v1","red",3,0]`.
+
+A successful commit saves the stock version, receipt, audit record and versioned outbox event together. After each case, the receipt, audit and outbox counts must each equal `expect.commits`. A failed command cannot consume its retry key. A replay returns the original available units and version even if subsequent commits have changed the current state. Check the final snapshot in workspace and SKU order. No cross-workspace query belongs in the public service.
+
+Keep delivery outside the command transaction. Reclaim only expired leases, reject out-of-date acknowledgments, preserve event IDs during replay, and commit the inbox and consumer's local change together. Local transaction guarantees do not cover external providers. Record ambiguous external results for reconciliation.
