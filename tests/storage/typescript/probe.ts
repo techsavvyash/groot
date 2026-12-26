@@ -4,6 +4,9 @@ import { createInterface } from "node:readline"
 import * as Effect from "effect/Effect"
 import { reserve } from "./command.ts"
 import type { Case } from "./command.ts"
+import { readInventory } from "./read.ts"
+import { presentInventory } from "./read-present.ts"
+import type { ReadRequest } from "./read.ts"
 import { fromDSN, isolatedPostgres } from "./postgres.ts"
 
 try {
@@ -15,15 +18,23 @@ try {
     throw new Error("Storage fixture requires a private Unix socket")
   }
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  const cases: Case[] = []
-  for await (const line of lines) if (line.trim()) cases.push(JSON.parse(line))
-  await Effect.runPromise(Effect.provide(Effect.gen(function* () {
-    const unit = yield* isolatedPostgres
-    for (const request of cases) {
-      const result = yield* reserve(unit, request)
-      process.stdout.write(JSON.stringify(result) + "\n")
-    }
-  }), fromDSN(dsn)))
+  const input = lines[Symbol.asyncIterator]()
+  try {
+    await Effect.runPromise(Effect.provide(Effect.gen(function* () {
+      const { unit, reader } = yield* isolatedPostgres
+      while (true) {
+        const line = yield* Effect.tryPromise(() => input.next())
+        if (line.done) return
+        if (!line.value.trim()) continue
+        const request: Case | ReadRequest = JSON.parse(line.value)
+        const result = "query" in request ? presentInventory(yield* readInventory(reader, request)) : yield* reserve(unit, request)
+        yield* Effect.tryPromise(() => new Promise<void>((resolve, reject) =>
+          process.stdout.write(JSON.stringify(result) + "\n", error => error ? reject(error) : resolve())))
+      }
+    }), fromDSN(dsn)))
+  } finally {
+    lines.close()
+  }
 } catch {
   process.stderr.write("TypeScript storage probe failed\n")
   process.exitCode = 1

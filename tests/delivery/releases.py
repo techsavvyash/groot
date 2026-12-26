@@ -96,6 +96,13 @@ def main():
         for target in ("go", "typescript") if args.language == "both" else (args.language,):
             exercise(work, env, *binaries, target)
 
+        if args.published and os.environ.get("GROOT_VERIFY_POSTGRES") == "1":
+            postgres_env = dict(env)
+            if "GROOT_PG_BINDIR" in os.environ:
+                postgres_env["GROOT_PG_BINDIR"] = os.environ["GROOT_PG_BINDIR"]
+            print(run(work, postgres_env, sys.executable, ROOT / "tests/storage/generated.py",
+                      "--cli", binaries[-1], "--language", args.language, timeout=900), end="", flush=True)
+
 
 if __name__ == "__main__":
     main()

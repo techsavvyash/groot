@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import type { SqlClient } from "effect/sql"
 
 export interface Event {
@@ -69,11 +70,13 @@ export function outbox(sql: SqlClient.SqlClient) {
     `, rows => rows.length === 1 ? Effect.void : Effect.fail(new LeaseLost("Outbox lease is no longer current")))
   }
 
-  const claim = (limit: number, leaseMilliseconds: number) => Effect.suspend(() => {
+  const claim = (limit: number, leaseMilliseconds: number) => Effect.gen(function* () {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000 || !Number.isSafeInteger(leaseMilliseconds) || leaseMilliseconds < 1)
-      return Effect.fail(new Error("Outbox claim requires a bounded batch and positive lease duration"))
+      return yield* Effect.fail(new Error("Outbox claim requires a bounded batch and positive lease duration"))
+    if (Option.isSome(yield* Effect.serviceOption(sql.transactionService)))
+      return yield* Effect.fail(new Error("Outbox claim must commit before delivery can begin"))
     const token = randomUUID()
-    return Effect.map(sql<LeaseRow>`
+    return yield* Effect.map(sql<LeaseRow>`
       WITH due AS (
         SELECT event_id FROM groot_outbox
         WHERE published_at IS NULL AND quarantined_at IS NULL AND available_at<=statement_timestamp()

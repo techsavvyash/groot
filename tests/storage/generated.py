@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import re
 import socket
 import subprocess
 import sys
@@ -195,6 +196,22 @@ def check(work, cli, pg, language, development):
         (app / "test/payments-quote.test.mjs").write_text(TS_TEST)
         subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=app,
                        env=env, timeout=180, check=True)
+    lockfile = app / ("go.sum" if go else "package-lock.json")
+    lock = lockfile.read_bytes()
+    if go:
+        assert "github.com/jackc/pgx/v5 v" in lock.decode()
+        if not development:
+            assert "./.groot/runtime/go" in (app / "go.mod").read_text()
+        subprocess.run(["go", "mod", "verify"], cwd=app, env=env, timeout=180, check=True)
+    else:
+        packages = json.loads(lock)["packages"]
+        assert packages["node_modules/@effect/sql-pg"]["version"]
+        storage_lock = packages["node_modules/@groot/typescript-storage"]
+        if not development:
+            assert storage_lock["link"] and storage_lock["resolved"] == ".groot/runtime/typescript/storage"
+        else:
+            assert "typescript-storage" in storage_lock["resolved"]
+
     run("wire")
     run("config", "sync")
     run("check")
@@ -240,14 +257,68 @@ def check(work, cli, pg, language, development):
     serve(detached, binary, {**env, **db}, [("read", "saved")])
     serve(detached, binary, env, [("temporary", "temporary")])
     assert pg.sql("SELECT store_value FROM payments_postgres_entries WHERE store_key='invoice'") == "saved"
+    assert lockfile.read_bytes() == lock, "build rewrote the generated lock"
+    assert json.loads(run("doctor", "--json"))["valid"]
+    if not go and not development:
+        corrupted = json.loads(lock)
+        corrupted["packages"]["node_modules/@groot/typescript-storage"]["resolved"] = ".groot/runtime/typescript/missing"
+        lockfile.write_text(json.dumps(corrupted))
+        try:
+            run("doctor", "--json", fail=True)
+            run("build", fail=True)
+        finally:
+            lockfile.write_bytes(lock)
+        assert json.loads(run("doctor", "--json"))["valid"]
+
+    expansion = migration.with_name("002_add_writer_revision.sql")
+    expansion.write_text("ALTER TABLE payments_postgres_entries ADD COLUMN writer_revision text;\n")
+    run("doctor", "--json", fail=True)
+    expanded_plan = json.loads(migrate("plan"))
+    earlier, additive = expanded_plan["migrations"]
+    assert earlier == step and not additive["requiresDestructiveReview"]
+    assert additive["file"] == expansion.relative_to(app).as_posix()
+    assert json.loads(migrate("status"))["pending"] == [additive]
+    migrate("verify", fail=True)
+    migrate("apply", "--expect", plan["id"], fail=True)
+    assert pg.sql("SELECT count(*) FROM groot_schema_migrations") == "1"
+    migrate("apply", "--expect", expanded_plan["id"])
+    assert len(json.loads(migrate("verify"))["applied"]) == 2
+    assert pg.sql("SELECT coalesce(writer_revision, 'old') FROM payments_postgres_entries WHERE store_key='invoice'") == "old"
+    serve(detached, binary, {**env, **db}, [("read", "saved"), ("old-window", "old-window")])
+
+    adapter = migration.parent / "postgres.go" if go else migration.parent.with_suffix(".ts")
+    updated, count = re.subn(
+        r"(INSERT INTO payments_postgres_entries\(store_key,store_value)\)(\s+VALUES\s*\([^)]*)\)",
+        r"\1,writer_revision)\2,'v2')", adapter.read_text(),
+    )
+    assert count == 1, "generated adapter no longer uses the expected static INSERT"
+    assert updated.count("SET store_value=EXCLUDED.store_value") == 1
+    adapter.write_text(updated.replace("SET store_value=EXCLUDED.store_value",
+                                       "SET store_value=EXCLUDED.store_value,writer_revision=EXCLUDED.writer_revision"))
+    run("doctor", "--json", fail=True)
+    run("build")
+    assert json.loads(run("doctor", "--json"))["valid"]
+    assert lockfile.read_bytes() == lock, "expanded build rewrote the generated lock"
+    newer = work / "expanded app"
+    shutil.copytree(app / "dist/app", newer)
+    assert not any(p.is_symlink() for p in newer.rglob("*"))
+    newer_binary = [newer / "service"] if go else ["node", "index.js"]
+    serve(newer, newer_binary, {**env, **db}, [("read", "old-window"), ("new-window", "new-window")])
+    serve(detached, binary, {**env, **db}, [("read", "new-window"), ("rollback-window", "rollback-window")])
+    serve(newer, newer_binary, {**env, **db}, [("read", "rollback-window")])
+    assert pg.sql("SELECT store_value,writer_revision FROM payments_postgres_entries WHERE store_key='invoice'") == "rollback-window|v2"
+
     pg.backup_and_restore()
     pg.compare_restore()
     restored = pg.env["GROOT_TEST_RESTORED"]
     operator["GROOT_MIGRATION_DSN"] = restored
-    migrate("verify")
-    serve(detached, binary, {**env, **db, SECRET: restored}, [("read", "saved")])
-    print(language, "generated service passed memory identity, migration review, persistence and restore", flush=True)
-
+    restored_ledger = json.loads(migrate("verify"))["applied"]
+    assert len(restored_ledger) == 2
+    for release, command in ((detached, binary), (newer, newer_binary)):
+        serve(release, command, {**env, **db, SECRET: restored}, [("read", "rollback-window")])
+    assert pg.sql("SELECT store_value,writer_revision FROM payments_postgres_entries WHERE store_key='invoice'",
+                  db="restored") == "rollback-window|v2"
+    print(language, "generated service passed memory identity, additive rollback window and restore", flush=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -255,7 +326,10 @@ if __name__ == "__main__":
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--cli", type=Path)
     options = parser.parse_args()
-    bindir = os.environ.get("GROOT_PG_BINDIR") or str(Path(shutil.which("initdb")).parent)
+    binary = shutil.which("initdb")
+    bindir = os.environ.get("GROOT_PG_BINDIR") or (str(Path(binary).parent) if binary else None)
+    if not bindir:
+        parser.error("install PostgreSQL server tools or set GROOT_PG_BINDIR")
     with TemporaryDirectory(prefix="grapp-", dir="/tmp") as scratch:
         work = Path(scratch)
         cli = options.cli.resolve() if options.cli else work / "groot"

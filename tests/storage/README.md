@@ -32,3 +32,13 @@ The independent `cross.py` verifier checks the rows with SQL. It holds a row loc
 Run `npm ci` at the repository root before using the TypeScript probe. The harness alternates languages on the same database, swaps caller order and replays receipts after restoration. The standalone `generated.py` exercise also compiles an application, switches between a shared memory adapter and PostgreSQL and checks migration history through the CLI.
 
 Each probe reads a single JSON line containing `workspace`, `actor`, `authorized` and `intent`. It returns a JSON line with the stable outcome and, for a successful command or replay, the original available quantity and version. Probes use the test harness's private PostgreSQL socket.
+
+## Read and presentation contract
+
+The same probes accept a separate read request containing trusted `workspace`, `actor`, `authorized` and `canReserve` plus a client `query`. A denied request returns `{"outcome":"forbidden"}` before touching the read port. Callers cannot narrow or widen the authenticated workspace through the query.
+
+Query mode `strong` reads one page of the committed stock table. Mode `projected` explicitly uses the asynchronously refreshed local projection. Rows can be missing or older in that mode, so each result carries its source and each item carries its version. Both modes accept an optional ASCII SKU `prefix`, an exclusive SKU `after` boundary and a `limit` from 1 through 100. Pages use bytewise SKU order within one workspace. The `after` boundary is an ordering parameter, so a subsequent request authorizes the workspace again.
+
+The data presenter supplies quantity, version and currently allowed actions. The screen presenter formats a stock label and supplies the same version and Reserve control. The tool presenter returns concise structured stock entries. All three use one authorized page. A Reserve control still requires a fresh authorized write, and a zero quantity never exposes the control.
+
+The cross-language verifier compares all three presenters with independent SQL state, reads across a known projection lag, and checks convergence after refresh. It also checks that filtering and paging cannot leak another workspace and that reads leave the command write counts unchanged. The generated application drill applies a reviewed additive migration, uses both the older and newer detached artifacts on the expanded database, and restores the schema, data and migration ledger.

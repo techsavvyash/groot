@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { LeaseLost } from "./outbox.ts"
@@ -52,6 +53,8 @@ export function relayOnce<E, R, Q>(options: RelayOptions<Q>, publish: (event: Ev
       if (remaining < 1) { report.leaseLost++; continue }
       const delivery = yield* Effect.result(Effect.suspend(() => publish(lease.event)).pipe(
         Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.fail(new UncertainEffect("Delivery deadline expired")) }),
+        Effect.catchCause(cause => Cause.hasDies(cause)
+          ? Effect.fail(new UncertainEffect("Delivery terminated unexpectedly")) : Effect.failCause(cause)),
       ))
       const failure = Result.isFailure(delivery) ? failureFor(retry, lease, delivery.failure) : undefined
       const acknowledgement = yield* Effect.result(failure === undefined

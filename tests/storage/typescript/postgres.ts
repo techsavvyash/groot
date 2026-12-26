@@ -5,6 +5,7 @@ import type { SqlClient } from "effect/sql"
 import { CommitUnknown, enqueue, transaction } from "../../../runtimes/typescript-storage/src/index.ts"
 import { digest, Uncertain } from "./command.ts"
 import type { Key, Ports, Unit } from "./command.ts"
+import type { ReadPort } from "./read.ts"
 
 function ports(sql: SqlClient.SqlClient): Ports {
   const scoped = (key: Key) => sql`workspace=${key[0]} AND actor=${key[1]} AND operation=${key[2]} AND retry_key=${key[3]}`
@@ -64,6 +65,21 @@ export function postgres(sql: SqlClient.SqlClient): Unit {
   return { with: work => Effect.mapError(withTransaction(work), error => error instanceof CommitUnknown ? new Uncertain() : error) }
 }
 
+function postgresReader(sql: SqlClient.SqlClient): ReadPort {
+  return {
+    list(workspace, query) {
+      const table = query.mode === "projected" ? "inventory_projection" : "inventory_stock"
+      const prefix = query.prefix ?? ""
+      return Effect.map(sql<{ sku: string; available: number; version: bigint }>`
+        SELECT sku,available,version FROM ${sql(table)}
+        WHERE workspace=${workspace} AND left(sku,length(${prefix}::text))=${prefix}
+          AND sku COLLATE "C">${query.after ?? ""}
+        ORDER BY sku COLLATE "C" LIMIT ${query.limit}
+      `, rows => rows.map(row => ({ workspace, ...row, version: Number(row.version) })))
+    },
+  }
+}
+
 export const fromDSN = (dsn: string) => PgClient.layer({
   url: Redacted.make(dsn), maxConnections: 8, acquireTimeout: "3 seconds", connectTimeout: "3 seconds",
 })
@@ -74,5 +90,5 @@ export const isolatedPostgres = Effect.gen(function* () {
     SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses') = '' AS isolated
   `
   if (!rows[0]?.isolated) return yield* Effect.fail(new Error("Storage fixture requires an isolated Unix socket"))
-  return postgres(sql)
+  return { unit: postgres(sql), reader: postgresReader(sql) }
 })

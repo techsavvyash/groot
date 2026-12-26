@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { PgClient } from "@effect/sql-pg"
 import { consume, enqueue, LeaseLost, NotReplayable, outbox, relayOnce, transaction, TransactionEnded, UncertainEffect } from "../src/index.ts"
+import { projectInventory } from "../../../tests/storage/typescript/projection.ts"
 import { fromDSN } from "../../../tests/storage/typescript/postgres.ts"
 
 const dsn = process.env.GROOT_TEST_POSTGRES
@@ -27,7 +28,8 @@ test("PostgreSQL delivery fences leases, audits reconciliation and consumes exac
   await Effect.runPromise(Effect.provide(setup, fromDSN(dsn)))
   url.searchParams.set("options", `-c search_path=${schema}`)
   try {
-    const migration = readFileSync(new URL("../../go/storage/postgres.sql", import.meta.url), "utf8")
+    const migration = readFileSync(new URL("../../go/storage/postgres.sql", import.meta.url), "utf8") +
+      readFileSync(new URL("../../../tests/storage/migrations/001_inventory.sql", import.meta.url), "utf8")
     await Effect.runPromise(Effect.provide(Effect.gen(function* () {
       const sql = yield* PgClient.PgClient
       for (const statement of migration.split(";").map(value => value.trim()).filter(Boolean)) yield* sql.unsafe(statement)
@@ -74,6 +76,14 @@ test("PostgreSQL delivery fences leases, audits reconciliation and consumes exac
         SELECT (SELECT count(*)::int FROM groot_reconciliation_audit) AS decisions,
           (SELECT count(*)::int FROM groot_replay_audit) AS replays`
       assert.deepEqual(audit, { decisions: 2, replays: 1 })
+      const projection = (version: number, available: number) => ({
+        ...second, id: "projected-" + version, payload: { sku: "red", available, version },
+      })
+      assert.equal(yield* projectInventory(sql, projection(2, 5)), true)
+      assert.equal(yield* projectInventory(sql, projection(1, 7)), true)
+      assert.equal(yield* projectInventory(sql, projection(2, 5)), false)
+      const [stock] = yield* sql`SELECT available,version::int AS version FROM inventory_projection WHERE workspace='north' AND sku='red'`
+      assert.deepEqual(stock, { available: 5, version: 2 })
     }), fromDSN(url.toString())))
   } finally {
     await Effect.runPromise(Effect.provide(Effect.gen(function* () {

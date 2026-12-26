@@ -70,13 +70,15 @@ def verify_facts(server, committed, db="groot"):
 
 
 def run(probe, case, env):
-    request = {k: case[k] for k in ("workspace", "actor", "authorized", "intent")}
+    keys = ("workspace", "actor", "authorized", "intent", "query", "canReserve")
+    request = {key: case[key] for key in keys if key in case}
     result = subprocess.run(probe, env=env, input=json.dumps(request) + "\n",
                             text=True, capture_output=True, timeout=40, cwd=HERE)
     if result.returncode or len(result.stdout.splitlines()) != 1:
         raise AssertionError(f"{Path(probe[0]).name} probe failed or violated its JSON stream contract (exit {result.returncode})")
     actual = json.loads(result.stdout)
-    assert set(actual).issubset({"outcome", "available", "version"}), "unexpected detail in public result"
+    public = {"outcome", "mode", "data", "screen", "tool"} if "query" in request else {"outcome", "available", "version"}
+    assert set(actual).issubset(public), "unexpected detail in public result"
     return actual
 
 
@@ -184,6 +186,51 @@ def check_restore(server, probes, committed):
     print("Restored receipts support authorized replay without changing committed effects", flush=True)
 
 
+def check_reads(server, probes):
+    prepare(server)
+    server.sql("INSERT INTO inventory_projection(workspace,sku,available,version) VALUES ('north','red',10,0)")
+    expect(probes[0], FIXTURE["cases"][1], server.env)
+    assert server.sql("SELECT available,version FROM inventory_stock WHERE workspace='north' AND sku='red'") == "7|1"
+    assert server.sql("SELECT available,version FROM inventory_projection WHERE workspace='north' AND sku='red'") == "10|0"
+
+    def expected(mode, rows, can_reserve=True):
+        facts, screen, tool = [], [], []
+        for sku, quantity, version in rows:
+            reserve = can_reserve and quantity > 0
+            facts.append(dict(sku=sku, available=quantity, version=version,
+                              actions=["reserve"] if reserve else []))
+            screen.append(dict(label=f"{sku} · {quantity} available", version=version, reserve=reserve))
+            tool.append(dict(sku=sku, available=quantity, version=version, reserve=reserve))
+        return dict(outcome="ok", mode=mode, data=facts, screen=screen, tool=tool)
+
+    def request(probe, mode="strong", *, workspace="north", can_reserve=True, allowed=True, **query):
+        return run(probe, dict(actor="reader", workspace=workspace, authorized=allowed, canReserve=can_reserve,
+                               query={"mode": mode, "limit": 20, **query}), server.env)
+
+    for probe in probes:
+        assert request(probe, allowed=False) == {"outcome": "forbidden"}
+        assert request(probe, limit=0) == {"outcome": "invalid"}
+        assert request(probe, mode="unknown") == {"outcome": "invalid"}
+        assert request(probe, prefix="' OR true") == {"outcome": "invalid"}
+        assert request(probe) == expected("strong", [("blue", 2, 7), ("red", 7, 1)])
+        assert request(probe, limit=1) == expected("strong", [("blue", 2, 7)])
+        assert request(probe, after="blue") == expected("strong", [("red", 7, 1)])
+        assert request(probe, prefix="bl", can_reserve=False) == expected("strong", [("blue", 2, 7)], False)
+        assert request(probe, workspace="south") == expected("strong", [("red", 6, 0)])
+        assert request(probe, workspace="south", prefix="blue") == expected("strong", [])
+        assert request(probe, mode="projected") == expected("projected", [("red", 10, 0)])
+        assert request(probe, mode="projected", workspace="south") == expected("projected", [])
+
+    server.sql("""UPDATE inventory_projection p SET
+        available=(event.payload->>'available')::integer,
+        version=(event.payload->>'version')::bigint
+        FROM groot_outbox event WHERE p.workspace=event.workspace AND p.sku=event.payload->>'sku'""")
+    for probe in probes:
+        assert request(probe, mode="projected") == expected("projected", [("red", 7, 1)])
+    check_counts(server, 1)
+    print("Scoped read, freshness, ordering and all three presentations agreed", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", choices=("go", "typescript", "both"), default="both")
@@ -221,6 +268,7 @@ def main():
                 # durable results to verify both clients after a real restore.
                 committed = ordered(server, list(reversed(probes)))
             check_restore(server, probes, committed)
+            check_reads(server, probes)
 
 
 if __name__ == "__main__":
