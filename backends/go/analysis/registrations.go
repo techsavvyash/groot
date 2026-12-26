@@ -99,12 +99,16 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	}
 	slices.SortFunc(pkgs, func(a, b *packages.Package) int { return strings.Compare(a.PkgPath, b.PkgPath) })
 	var reachable map[*ast.CallExpr]bool
+	var protected map[*ast.CallExpr][]string
 	if app.Explicit {
 		modules, err := declarations.Read(root)
 		if err != nil {
 			return nil, err
 		}
 		reachable = declarations.ReachableCalls(pkgs, modules)
+		if app.ProtectedAccess {
+			protected = accessRequirements(pkgs, modules)
+		}
 	}
 	var result []Diagnostic
 	seen := map[registration]string{}
@@ -114,6 +118,21 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 		}
 		if err := source.Ready(p); err != nil {
 			return nil, err
+		}
+		if app.ProtectedAccess {
+			for _, file := range p.Syntax {
+				for node := range ast.Preorder(file) {
+					call, ok := node.(*ast.CallExpr)
+					if !ok {
+						continue
+					}
+					if required, exists := protected[call]; exists {
+						if diagnostic := checkRegistrationAccess(root, p, call, required); diagnostic != nil {
+							result = append(result, *diagnostic)
+						}
+					}
+				}
+			}
 		}
 		visitRegistrations(p, func(call *ast.CallExpr, pos token.Position, host types.Object, rule, kind, value string) {
 			key := registration{services[p.PkgPath], host, rule, value}

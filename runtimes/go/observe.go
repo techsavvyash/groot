@@ -302,7 +302,12 @@ func authorizeOperations(ctx context.Context, operation string, uses []string) a
 	if decision := access.Check(ctx, operation); decision != access.Allow {
 		return decision
 	}
+	seen := map[string]bool{operation: true}
 	for _, required := range uses {
+		if seen[required] {
+			continue
+		}
+		seen[required] = true
 		if decision := access.Check(ctx, required); decision != access.Allow {
 			return decision
 		}

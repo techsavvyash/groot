@@ -16,7 +16,7 @@ import (
 )
 
 type transportOptions struct {
-	ports                              []string
+	ports, operations                  []string
 	controller, method, path, toolName string
 }
 
@@ -114,11 +114,16 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 	if err := g.noType(dir, "Register"+title(name)); err != nil {
 		return nil, err
 	}
-	ports, echo, err := g.verifyInboundPorts(feature, opts.ports)
+	ports, operations, echo, err := g.verifyInboundPorts(feature, opts.ports)
 	if err != nil {
 		return nil, err
 	}
-	if len(args) == 0 && pkg == fallback && echo {
+	for _, operation := range operations {
+		if operation != declarations.OperationID(feature, name) && !slices.Contains(opts.operations, operation) {
+			opts.operations = append(opts.operations, operation)
+		}
+	}
+	if len(args) == 0 && pkg == fallback && echo && len(opts.operations) == 0 {
 		files := httpFiles
 		if kind == "mcp" {
 			files = mcpFiles
@@ -159,16 +164,23 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 	return g.transportChanges(feature, kind, g.featurePath(feature)+"adapters/inbound/"+host, "Register"+title(name), changes)
 }
 
-func (g generation) verifyInboundPorts(feature string, names []string) (string, bool, error) {
+func (g generation) verifyInboundPorts(feature string, names []string) (string, []string, bool, error) {
 	path := g.featurePath(feature) + "ports/inbound"
 	modules, err := declarations.Read(g.dir)
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	provided := inboundPorts(modules, path)
+	var module declarations.Module
+	for _, candidate := range modules {
+		if candidate.Path+"/ports/inbound" == path {
+			module = candidate
+			break
+		}
+	}
 	files, err := g.packageFiles(featureDir(feature))
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	for _, file := range files {
 		slug, ok := strings.CutPrefix(filepath.Base(file), "providers_")
@@ -179,25 +191,25 @@ func (g generation) verifyInboundPorts(feature string, names []string) (string, 
 	}
 	for _, name := range names {
 		if !provided[name] {
-			return "", false, fmt.Errorf("no declared provider for inbound port %s; generate or bind its service first", name)
+			return "", nil, false, fmt.Errorf("no declared provider for inbound port %s; generate or bind its service first", name)
 		}
 	}
 	packages, err := gosource.Load(g.dir, path)
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	pkg := packages[0]
 	if len(pkg.Errors) != 0 {
-		return "", false, fmt.Errorf("load inbound ports: %s", pkg.Errors[0])
+		return "", nil, false, fmt.Errorf("load inbound ports: %s", pkg.Errors[0])
 	}
 	if err := gosource.Ready(pkg); err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
 	echo := true
 	for _, name := range names {
 		object := pkg.Types.Scope().Lookup(name)
 		if object == nil || !types.IsInterface(object.Type()) {
-			return "", false, fmt.Errorf("inbound port %s is not a named interface", name)
+			return "", nil, false, fmt.Errorf("inbound port %s is not a named interface", name)
 		}
 		method := types.NewMethodSet(object.Type()).Lookup(nil, "Execute")
 		if method == nil {
@@ -209,7 +221,15 @@ func (g generation) verifyInboundPorts(feature string, names []string) (string, 
 			sig.Params().At(0).Type().String() == "context.Context" && types.Identical(sig.Params().At(1).Type(), types.Typ[types.String]) &&
 			types.Identical(sig.Results().At(0).Type(), types.Typ[types.String]) && types.Identical(sig.Results().At(1).Type(), types.Universe.Lookup("error").Type())
 	}
-	return path, echo, nil
+	operations := make([]string, 0, len(names))
+	for _, name := range names {
+		operation := declarations.InboundOperation(module, name)
+		if operation == "" {
+			operation = declarations.OperationID(feature, name)
+		}
+		operations = append(operations, operation)
+	}
+	return path, operations, echo, nil
 }
 
 func arguments(ports []string) (declared, values, fields string) {
@@ -278,8 +298,8 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		inputValue = "input.Body.Value"
 	}
 	var usecases []string
-	for _, port := range opts.ports {
-		usecases = append(usecases, fmt.Sprintf("%q", "operation:"+feature+"/"+portOperation(port)))
+	for _, operation := range opts.operations {
+		usecases = append(usecases, fmt.Sprintf("%q", operation))
 	}
 	capabilities := strings.Join(usecases, ",")
 	declared, values, _ := arguments(opts.ports)
@@ -364,18 +384,4 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 	}
 	src.WriteString("})\n}\n")
 	return src.String()
-}
-
-func portOperation(name string) string {
-	var result strings.Builder
-	for i, character := range name {
-		if character >= 'A' && character <= 'Z' {
-			if i > 0 {
-				result.WriteByte('-')
-			}
-			character += 'a' - 'A'
-		}
-		result.WriteRune(character)
-	}
-	return result.String()
 }

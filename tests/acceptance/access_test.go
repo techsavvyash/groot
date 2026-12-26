@@ -27,6 +27,7 @@ export const policy: Access.Policy = {
     switch (credentials.bearer) {
       case "reader":
       case "editor":
+      case "preview-only":
         return Effect.succeed({ subject: credentials.bearer, workspace: "verified" })
       case "outage":
         return Effect.fail(new Error("private-auth-diagnostic"))
@@ -35,11 +36,11 @@ export const policy: Access.Policy = {
     }
   },
   authorize: (principal, operation) => Effect.succeed(
-    principal.workspace === "verified" && (
-      operation === "operation:shipping/quote" ||
-      operation === "operation:shipping/compare" ||
-      operation === "operation:shipping/tax" && principal.subject === "editor"
-    )
+    principal.workspace === "verified" && (principal.subject === "preview-only"
+      ? operation === "operation:shipping/preview"
+      : operation === "operation:shipping/quote" ||
+        operation === "operation:shipping/compare" ||
+        (operation === "operation:shipping/tax" || operation === "operation:shipping/preview") && principal.subject === "editor")
   )
 }
 `
@@ -55,7 +56,7 @@ import (
 var policy = access.Policy{
   Authenticate: func(ctx context.Context, credentials access.Credentials) (access.Principal, error) {
     switch credentials.Bearer {
-      case "reader", "editor":
+      case "reader", "editor", "preview-only":
         return access.Principal{Subject: credentials.Bearer, Workspace: "verified"}, nil
       case "outage":
         return access.Principal{}, errors.New("private-auth-diagnostic")
@@ -64,10 +65,13 @@ var policy = access.Policy{
     }
   },
   Authorize: func(ctx context.Context, actor access.Principal, operation string) (bool, error) {
+    if actor.Subject == "preview-only" {
+      return operation == "operation:shipping/preview", nil
+    }
     switch operation {
     case "operation:shipping/quote", "operation:shipping/compare":
       return actor.Workspace == "verified", nil
-    case "operation:shipping/tax":
+    case "operation:shipping/tax", "operation:shipping/preview":
       return actor.Subject == "editor", nil
     }
     return false, nil
@@ -125,8 +129,11 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			run("generate", "service", "shipping/tax")
 			run("generate", "http", "shipping/quote")
 			run("generate", "mcp", "shipping/quote")
-			run("generate", "http", "shipping/compare", "--uses", "Quote,Tax")
-			run("generate", "mcp", "shipping/compare", "--uses", "Quote,Tax")
+			run("generate", "port", "inbound", "shipping/preview", "--implementation", "Quote")
+			run("generate", "http", "shipping/preview", "--uses", "Preview")
+			run("generate", "mcp", "shipping/preview", "--uses", "Preview")
+			run("generate", "http", "shipping/compare", "--uses", "Preview,Tax")
+			run("generate", "mcp", "shipping/compare", "--uses", "Preview,Tax")
 			run("generate", "error", "shipping/invalid-order", "--kind", "invalid")
 			configureGeneratedFault(t, work, lang)
 			bootstrap := filepath.Join(work, "internal", "bootstrap")
@@ -157,6 +164,9 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			}
 			run("wire")
 			run("check")
+			if lang == "go" {
+				verifyGoAuthorizationMetadata(t, cli, work, env)
+			}
 			openapi := run("openapi")
 			tools := run("mcp", "tools")
 			verifyProtectedContracts(t, openapi, tools)
@@ -173,6 +183,43 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			})
 			verifyPolicy(t, url)
 		})
+	}
+}
+
+func verifyGoAuthorizationMetadata(t *testing.T, cli, project string, env []string) {
+	t.Helper()
+	file := filepath.Join(project, "internal/shipping/adapters/inbound/httpapi/preview.go")
+	original, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.WriteFile(file, original, 0644); err != nil {
+			t.Error(err)
+		}
+	}()
+	required := `[]string{"operation:shipping/quote"}`
+	if !bytes.Contains(original, []byte(required)) {
+		t.Fatalf("alias registration does not require its underlying operation: %s", original)
+	}
+	for _, edit := range []struct{ before, after, detail string }{
+		{required, `[]string{}`, "operation:shipping/quote"},
+		{`Metadata: map[string]any{`, `Metadata: hideAccessMap(map[string]any{`, "cannot resolve the Metadata map"},
+	} {
+		source := bytes.Replace(original, []byte(edit.before), []byte(edit.after), 1)
+		if strings.HasPrefix(edit.after, "Metadata") {
+			source = bytes.Replace(source, []byte(required+"}}"), []byte(required+"})}"), 1)
+			source = append(source, []byte("\nfunc hideAccessMap(metadata map[string]any) map[string]any { return metadata }\n")...)
+		}
+		if err := os.WriteFile(file, source, 0644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), cli, "check", "--json")
+		cmd.Dir, cmd.Env = project, env
+		output, err := cmd.Output()
+		if err == nil || !bytes.Contains(output, []byte("GRT305")) || !bytes.Contains(output, []byte(edit.detail)) {
+			t.Fatalf("protected metadata tampering was not diagnosed: %v: %s", err, output)
+		}
 	}
 }
 
@@ -246,7 +293,7 @@ func verifyProtectedContracts(t *testing.T, openapi, tools []byte) {
 	if err := json.Unmarshal(tools, &discovery); err != nil {
 		t.Fatal(err)
 	}
-	if len(discovery.Tools) != 2 {
+	if len(discovery.Tools) != 3 {
 		t.Fatalf("static discovery has wrong surface: %s", tools)
 	}
 	for _, tool := range discovery.Tools {
@@ -275,6 +322,8 @@ func verifyPolicy(t *testing.T, url string) {
 	}{
 		{"", "/healthz", 200}, {"", "/readyz", 200}, {"", "/v1/shipping/quote", 401},
 		{"outage", "/v1/shipping/quote", 503}, {"reader", "/v1/shipping/quote", 200},
+		{"reader", "/v1/shipping/preview", 403}, {"preview-only", "/v1/shipping/preview", 403},
+		{"editor", "/v1/shipping/preview", 200},
 		{"reader", "/v1/shipping/compare", 403}, {"editor", "/v1/shipping/compare", 200},
 		{"editor", "/openapi.json", 404}, {"editor", "/docs", 404},
 	} {
@@ -314,7 +363,7 @@ func verifyPolicy(t *testing.T, url string) {
 		t.Fatalf("unsafe or missing HTTP fault: %d %s %v", response.StatusCode, body, err)
 	}
 
-	for _, token := range []string{"reader", "editor"} {
+	for _, token := range []string{"reader", "editor", "preview-only"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		sdk := mcp.NewClient(&mcp.Implementation{Name: "access-check", Version: "1"}, nil)
 		session, err := sdk.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: url + "/mcp", HTTPClient: &http.Client{Transport: policyClient{token}}}, nil)
@@ -333,13 +382,14 @@ func verifyPolicy(t *testing.T, url string) {
 			names[tool.Name] = true
 		}
 		full := token == "editor"
-		if !names["shipping_quote"] || names["shipping_compare"] != full || names["shipping_tax"] {
+		if names["shipping_quote"] != (token != "preview-only") || names["shipping_preview"] != full ||
+			names["shipping_compare"] != full || names["shipping_tax"] {
 			cancel()
 			t.Fatalf("unexpected tools for %q: %v", token, names)
 		}
-		for _, tool := range []string{"shipping_quote", "shipping_compare"} {
+		for _, tool := range []string{"shipping_quote", "shipping_compare", "shipping_preview"} {
 			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: map[string]string{"value": "parcel"}})
-			deny := tool == "shipping_compare" && !full
+			deny := token == "preview-only" || tool != "shipping_quote" && !full
 			if err != nil || result.IsError != deny {
 				cancel()
 				t.Fatalf("unexpected call result for %q using %s: %v", token, tool, err)
