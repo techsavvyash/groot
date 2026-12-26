@@ -53,6 +53,7 @@ test("wire composes module settings and startup validates before acquisition", a
       run(project, "generate", "service", "payments/create").status,
       0,
     )
+    assert.equal(run(project, "generate", "http", "payments/create").status, 0)
     assert.equal(run(project, "generate", "errors", "payments").status, 0)
     assert.equal(run(project, "generate", "error", "payments/invalid-payment", "--kind", "invalid").status, 0)
     const moduleDir = path.join(project, "src/modules/payments")
@@ -60,15 +61,18 @@ test("wire composes module settings and startup validates before acquisition", a
     fs.writeFileSync(
       moduleFile,
       `import { Groot, Config } from "@groot/typescript-runtime"; import * as Context from "effect/Context"; import * as Effect from "effect/Effect"; import { PaymentsSettings as Settings } from "../../settings.js"; import { CreateService } from "./app/create.js"; import { Create } from "./ports/inbound/create.js";
-class Store extends Context.Service<Store, { read(): string }>()("Store") {}
+import { Store } from "./ports/outbound/store.js";
 const selector = Config.selector(Settings, "backend", "payments.backend") as Effect.Effect<"memory", Config.ConfigError, Settings>;
-const Repository = Groot.family("repository").as(Store).providers(Groot.provide(Effect.succeed({ read: () => "memory" })).named("memory")).select(selector);
-export const Module = Groot.module({ name: "payments", services: Groot.services(Groot.provide(CreateService).as(Create), Repository) }); // retained edit\n`,
+const MemoryService = Effect.succeed({ read: () => "memory" });
+const Repository = Groot.family("repository").as(Store).providers(Groot.provide(MemoryService).named("memory")).select(selector);
+export const Module = Groot.module({ name: "payments", services: Groot.services(Repository, Groot.provide(CreateService).as(Create)) }); // retained edit\n`,
     )
 
+    fs.mkdirSync(path.join(moduleDir, "ports/outbound"), { recursive: true })
+    fs.writeFileSync(path.join(moduleDir, "ports/outbound/store.ts"), `import * as Context from "effect/Context"; export class Store extends Context.Service<Store, { read(): string }>()("Store") {}`)
     fs.writeFileSync(
       path.join(moduleDir, "app/create.ts"),
-      `import * as fs from "node:fs"; import * as Effect from "effect/Effect"; export const CreateService = Effect.sync(() => { fs.writeFileSync("acquired", "yes"); return { execute: (value: string) => Effect.succeed(value) } })`,
+      `import * as fs from "node:fs"; import * as Effect from "effect/Effect"; import { Store } from "../ports/outbound/store.js"; export const CreateService = Effect.gen(function* () { yield* Store; fs.writeFileSync("acquired", "yes"); return { execute: (value: string) => Effect.succeed(value) } })`,
     )
 
     fs.writeFileSync(
@@ -85,6 +89,7 @@ export const Module = Groot.module({ name: "payments", services: Groot.services(
       encoding: "utf8",
     })
     assert.equal(result.status, 0, result.stderr)
+    assert.equal(run(project, "wire").status, 0)
     result = spawnSync("npm", ["run", "build"], {
       cwd: project,
       encoding: "utf8",
@@ -175,4 +180,50 @@ test("module, config, ports and layout refactor preserve handwritten files", () 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("native transport declarations govern exposure and metadata edits fail closed", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-native-bootstrap-"))
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    assert.equal(run(project, "generate", "service", "shipping/quote").status, 0)
+    assert.equal(run(project, "generate", "http", "shipping/quote").status, 0)
+    const native = path.join(project, "src/bootstrap/transports.ts")
+    const source = fs.readFileSync(native, "utf8")
+    assert.match(source, /shipping/)
+    const registrations = path.join(project, "src/modules/shipping/adapters/inbound/http/registrations.ts")
+    assert.match(fs.readFileSync(registrations, "utf8"), /shipping/)
+    fs.writeFileSync(registrations, "export const Registrations = [] as const\n")
+    assert.notEqual(run(project, "check-wire").status, 0)
+    assert.equal(run(project, "wire").status, 0)
+    assert.doesNotMatch(fs.readFileSync(path.join(project, "src/bootstrap/composition.generated.ts"), "utf8"), /http: true &&/)
+    const metadata = path.join(project, ".groot.json")
+    const data = JSON.parse(fs.readFileSync(metadata, "utf8")); data[0].http = true
+    fs.writeFileSync(metadata, JSON.stringify(data))
+    assert.notEqual(run(project, "wire").status, 0)
+    assert.doesNotMatch(fs.readFileSync(path.join(project, "src/bootstrap/composition.generated.ts"), "utf8"), /http: true &&/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("bootstrap ignores dead declarations and refuses unverifiable reachability", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-bootstrap-dead-"))
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    assert.equal(run(project, "generate", "service", "shipping/quote").status, 0)
+    assert.equal(run(project, "generate", "http", "shipping/quote").status, 0)
+    const transport = path.join(project, "src/bootstrap/transports.ts")
+    const source = fs.readFileSync(transport, "utf8")
+    const call = source.match(/Http\.transport\(\[.*?\]\)/)![0]
+    fs.writeFileSync(transport, source.replace(/Groot\.transports\(.*\)/, "Groot.transports()") + `\nfunction unused() { return ${call} }\n`)
+    const app = path.join(project, "src/bootstrap/application.ts")
+    fs.appendFileSync(app, `\nconst unused = Groot.application({ name: "unused", modules: [], transports: Transports })\n`)
+    assert.equal(run(project, "wire").status, 0)
+    const composition = fs.readFileSync(path.join(project, "src/bootstrap/composition.generated.ts"), "utf8")
+    assert.match(composition, /http: false &&/)
+    assert.match(composition, /Cannot safely determine reachable providers/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

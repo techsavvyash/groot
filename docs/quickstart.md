@@ -85,6 +85,6 @@ The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/de
 
 ## Current limits
 
-Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations and TypeScript types. Its starter exposes a simple string input and result. Keep its `.groot.json` and `.groot-generated.json` files under version control. The generator owns the TypeScript module and entry point and stops when those files have been manually changed.
+Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations and native types. Its default operation accepts a string and returns a string. Keep `.groot.json` and `.groot-generated.json` under version control. Edit [native application and transport declarations](generation.md) and run `groot wire` to refresh the generated composition. Editing the bookkeeping files alone cannot register an operation.
 
 This introductory service uses no authentication or durable storage. Keep it on loopback. Separate [provider selection](providers.md) from data migration.

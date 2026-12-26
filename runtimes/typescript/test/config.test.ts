@@ -235,3 +235,32 @@ test("rejects duplicate flattened keys, quoted integers and YAML tags without le
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("pinned operation keeps values and provenance across concurrent reload", async () => {
+  const env: Record<string, string> = {}
+  const spec = Config.group("app", { amount: Config.integer("amount", { default: 1, lifecycle: "reloadable" }) })
+  const store = await Effect.runPromise(Config.make(spec, { directory: "/nonexistent", env }))
+  const pinned = await Effect.runPromise(store.service.pin)
+  assert.equal((await Effect.runPromise(pinned.snapshot)).amount, 1)
+  env.GROOT_APP__AMOUNT = "2"
+  await Effect.runPromise(store.reload)
+  assert.equal((await Effect.runPromise(pinned.snapshot)).amount, 1)
+  assert.equal((await Effect.runPromise(pinned.explain("app.amount")))?.source, "default")
+  assert.equal((await Effect.runPromise(store.service.snapshot)).amount, 2)
+  assert.equal((await Effect.runPromise(store.service.explain("app.amount")))?.source, "GROOT_APP__AMOUNT")
+})
+
+test("watch reports a bounded redacted failure and preserves the last snapshot", async () => {
+  const env: Record<string, string> = {}
+  const spec = Config.group("app", { amount: Config.integer("amount", { default: 1, min: 1, lifecycle: "reloadable" }) })
+  const store = await Effect.runPromise(Config.make(spec, { directory: "/nonexistent", env }))
+  const errors: string[] = []
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    yield* Config.watch(store, 5, error => { errors.push(error.message) })
+    env.GROOT_APP__AMOUNT = "secret-invalid-value"
+    yield* Effect.sleep(30)
+  })))
+  assert.ok(errors.length > 0)
+  assert.ok(errors.every(error => error === "configuration reload failed"))
+  assert.equal((await Effect.runPromise(store.service.snapshot)).amount, 1)
+})

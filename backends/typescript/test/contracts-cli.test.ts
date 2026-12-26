@@ -34,7 +34,7 @@ test("exports generated contracts without executing project code and rejects sta
       result.tools.tools.map((tool) => tool.name),
       ["shipping_quote"],
     )
-    fs.appendFileSync(path.join(root, "src/index.ts"), "// stale\n")
+    fs.appendFileSync(path.join(root, "src/bootstrap/composition.generated.ts"), "// stale\n")
     await assert.rejects(contracts(root), /stale/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })

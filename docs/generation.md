@@ -30,12 +30,32 @@ groot inspect --json
 
 | Owner | Go | Effect TypeScript |
 | --- | --- | --- |
+| Application | `internal/bootstrap/application.go` | `src/bootstrap/application.ts` |
+| Available transports | `internal/bootstrap/transports.go` | `src/bootstrap/transports.ts` |
 | Module entry | `internal/shipping/module.go` | `src/modules/shipping/module.ts` |
 | Split service declarations | `internal/shipping/services.go` | `src/modules/shipping/services.ts` |
 | Business rule | `internal/shipping/app/quote.go` | `src/modules/shipping/app/quote.ts` |
 | Settings | `internal/shipping/config.go` | `src/modules/shipping/config.ts` |
 
 The providers and ports keep their identities. Source locations can change. To move back, use `groot refactor module shipping --layout compact`. Inspect the diff before committing.
+
+### Follow the application declaration
+
+In Go the exported `bootstrap.Application` lists modules with `groot.Modules(shipping.Module)` and uses `Transports` from the adjacent file. In TypeScript the equivalent application holds one imported module and the transport declarations.
+
+```typescript
+import { Groot } from "@groot/typescript-runtime"
+import { Module as Shipping } from "../modules/shipping/module.js"
+import { Transports } from "./transports.js"
+
+export const Application = Groot.application({
+  name: "dispatch",
+  modules: [Shipping],
+  transports: Transports
+})
+```
+
+In an Effect project, `src/index.ts` loads `src/bootstrap/composition.generated.ts`. The application and transport files are editable. Keep the exported constants statically readable. The compiler follows the named exports and the module-owned `Registrations` arrays in `adapters/inbound/http/registrations.ts` and `adapters/inbound/mcp/registrations.ts`. Each array lists the handlers for that transport. Removing a registration and running `groot wire` removes that exposure while keeping the service and its other handlers. An unused declaration elsewhere cannot expose the operation.
 
 ## Add adapters independently
 

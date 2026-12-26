@@ -196,3 +196,15 @@ export function reachable<const M extends readonly [Declaration & Entry, ...(Dec
   for (const port of roots) visit(port)
   return compose(services.filter(service => selected.has(service))) as Composed<M>
 }
+
+/** Explicit application and transport declarations for the native bootstrap. */
+export type Transport = { readonly kind: "http" | "mcp" }
+export function transports(...entries: readonly Transport[]) {
+  if (new Set(entries.map(entry => entry.kind)).size !== entries.length) throw new Error("Duplicate transport declaration")
+  return Object.freeze({ http: entries.some(entry => entry.kind === "http"), mcp: entries.some(entry => entry.kind === "mcp") })
+}
+export function application<const M extends readonly (Declaration & Entry)[]>(declaration: { readonly name: string; readonly modules: M; readonly transports: ReturnType<typeof transports> }) {
+  if (!declaration.name.trim()) throw new Error("An application requires a name")
+  validate(declaration.modules)
+  return Object.freeze({ ...declaration, modules: Object.freeze([...declaration.modules]) as unknown as M })
+}

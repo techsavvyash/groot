@@ -12,3 +12,5 @@ export * as Config from "./config.ts"
 export { startupOptions, type StartupOptions } from "./project.ts"
 
 export * as Fault from "./fault.ts"
+
+export { Http, Mcp } from "./transports.ts"

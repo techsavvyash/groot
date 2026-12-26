@@ -73,6 +73,19 @@ export const Settings = Config.group("payments", {
 
 An Effect can acquire a store with `yield* Config.make(Settings, { strict: true })`. Read `yield* store.service.snapshot` once per operation. The amount is a `bigint`. Use an exact decimal string when exchanging an amount beyond JavaScript's safe integer range. Secrets use Effect's `Redacted` type.
 
+If a request needs both the value and its provenance, pin one version. The generated handler provides a pinned service to a request. Manually composed Effects can do the same.
+
+```typescript
+const requestSettings = yield* store.service.pin
+const snapshot = yield* requestSettings.snapshot
+const amount = snapshot.maxAmount
+const origin = yield* requestSettings.explain("payments.max_amount")
+```
+
+In Go, use `store.Pin(ctx)` and `config.FromContext(ctx)` with the returned context. The snapshot's `Explain` method includes the winning source. Sensitive entries expose a redacted marker. Changes to startup-only fields require a restart. When an update is invalid, readers keep the entire prior version.
+
+The [shared native tests](https://github.com/techsavvyash/groot/blob/main/tests/config/native.py) exercise precedence, aliases, exact integers, conditional credentials, YAML shape and redacted explanations. An empty `GROOT_ENV` selects development. The names `local` and `default` are reserved for overlay files. An explicitly quoted integer is a string in YAML. A higher-priority source can replace it before the winning value is validated.
+
 ### Check the result
 
 ```sh

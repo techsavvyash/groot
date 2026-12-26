@@ -113,8 +113,13 @@ export function model(root: string) {
               familyCall.expression.expression.text === groot &&
               familyCall.expression.name.text === "family"
             ) {
-              const familyName = familyCall.arguments[0],
-                selector = node.arguments[0]
+              const familyName = familyCall.arguments[0]
+              let selector = node.arguments[0]
+              if (selector && ts.isIdentifier(selector)) {
+                const declaration = source.statements.filter(ts.isVariableStatement).flatMap(s => [...s.declarationList.declarations]).find(d => ts.isIdentifier(d.name) && d.name.text === (selector as ts.Identifier).text)
+                selector = declaration?.initializer
+              }
+              while (selector && (ts.isAsExpression(selector) || ts.isParenthesizedExpression(selector))) selector = selector.expression
               if (
                 !familyName ||
                 !ts.isStringLiteral(familyName) ||
@@ -298,7 +303,9 @@ export function model(root: string) {
     },
   ]
 
-  const entry = path.join(root, "src/index.ts")
+  const generatedEntry = path.join(root, "src/bootstrap/composition.generated.ts")
+  const entry = fs.existsSync(generatedEntry) ? generatedEntry : path.join(root, "src/index.ts")
+  const entryRelative = path.relative(root, entry).split(path.sep).join("/")
   if (fs.existsSync(entry)) {
     const source = ts.createSourceFile(
       entry,
@@ -377,7 +384,7 @@ export function model(root: string) {
             kind: "operation",
             portIds,
             source: {
-              file: "src/index.ts",
+              file: entryRelative,
               line:
                 source.getLineAndCharacterOfPosition(operation.getStart())
                   .line + 1,
@@ -385,7 +392,7 @@ export function model(root: string) {
             evidence: "generated",
           })
           const sourceLocation = {
-            file: "src/index.ts",
+            file: entryRelative,
             line:
               source.getLineAndCharacterOfPosition(operation.getStart()).line +
               1,

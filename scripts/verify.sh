@@ -39,6 +39,7 @@ python3 tests/model/native.py
 python3 tests/model/query_regressions.py
 python3 tests/architecture/check.py
 python3 tests/config/check.py
+python3 tests/config/native.py
 python3 tests/config/test_regressions.py
 python3 tests/planning/check.py
 python3 tests/planning/intent.py

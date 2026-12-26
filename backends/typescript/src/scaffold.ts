@@ -54,6 +54,146 @@ function generatedWrite(root: string, file: string, content: string) {
   } else write(file, content)
   generated[path.relative(root, file)] = digest(content)
 }
+function writeTracked(root: string, file: string, content: string) {
+  write(file, content)
+  generated[path.relative(root, file)] = digest(content)
+}
+type NativeRegistration = { feature: string; name: string; uses: string[]; controller?: string; transport: "http" | "mcp" }
+function nativeTransports(root: string): { file: string; source: ts.SourceFile; arrays: Map<string, ts.ArrayLiteralExpression>; registrations: NativeRegistration[] } | undefined {
+  const file = path.join(root, "src/bootstrap/transports.ts")
+  if (!fs.existsSync(file)) return undefined
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true)
+  if ((source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length) throw new Error("invalid native transports source")
+  const arrays = new Map<string, ts.ArrayLiteralExpression>(), registrations: NativeRegistration[] = []
+  const imports = new Map<string, { feature: string; transport: string; file: string }>()
+  for (const statement of source.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+    const match = /^\.\.\/modules\/([^/]+)\/adapters\/inbound\/(http|mcp)\/registrations\.js$/.exec(statement.moduleSpecifier.text)
+    if (match && statement.importClause?.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) for (const item of statement.importClause.namedBindings.elements) if ((item.propertyName?.text ?? item.name.text) === "Registrations") imports.set(item.name.text, { feature: match[1]!, transport: match[2]!, file: path.join(root, "src/modules", match[1]!, "adapters/inbound", match[2]!, "registrations.ts") })
+  }
+  function parseEntries(elements: ts.NodeArray<ts.Expression>, transport: "http" | "mcp", owner?: string) {
+    for (const entry of elements) {
+      if (ts.isSpreadElement(entry) && ts.isIdentifier(entry.expression) && !owner) {
+        const imported = imports.get(entry.expression.text)
+        if (!imported || imported.transport !== transport || !fs.existsSync(imported.file)) throw new Error("unsupported native registration import")
+        const module = ts.createSourceFile(imported.file, fs.readFileSync(imported.file, "utf8"), ts.ScriptTarget.Latest, true)
+        const declarations = module.statements.filter(ts.isVariableStatement).filter(s => s.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) && (s.declarationList.flags & ts.NodeFlags.Const)).flatMap(s => [...s.declarationList.declarations]).filter(d => ts.isIdentifier(d.name) && d.name.text === "Registrations")
+        if (declarations.length !== 1) throw new Error("expected one exported module Registrations declaration")
+        let initializer = declarations[0]!.initializer
+        if (initializer && ts.isAsExpression(initializer)) initializer = initializer.expression
+        if (!initializer || !ts.isArrayLiteralExpression(initializer)) throw new Error("unsupported module registrations")
+        parseEntries(initializer.elements, transport, imported.feature); continue
+      }
+      if (!ts.isObjectLiteralExpression(entry)) throw new Error("unsupported native registration")
+      const attrs = new Map<string, ts.Expression>()
+      for (const prop of entry.properties) { if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) || attrs.has(prop.name.text)) throw new Error("unsupported native registration"); attrs.set(prop.name.text, prop.initializer) }
+      if ([...attrs.keys()].some(key => !["feature", "name", "uses", "controller"].includes(key))) throw new Error("unsupported native registration field")
+      const feature = attrs.get("feature"), name = attrs.get("name"), uses = attrs.get("uses"), controller = attrs.get("controller")
+      if (!feature || !name || !uses || !ts.isStringLiteral(feature) || !slug.test(feature.text) || owner && owner !== feature.text || !ts.isStringLiteral(name) || !slug.test(name.text) || !ts.isArrayLiteralExpression(uses) || !uses.elements.length || uses.elements.some(e => !ts.isStringLiteral(e) || !/^[A-Z][A-Za-z0-9_]*$/.test(e.text)) || controller && (!ts.isStringLiteral(controller) || !/^[A-Z][A-Za-z0-9_]*$/.test(controller.text))) throw new Error("invalid native registration")
+      const symbols = uses.elements.map(e => (e as ts.StringLiteral).text)
+      if (new Set(symbols).size !== symbols.length || registrations.some(r => r.transport === transport && r.feature === feature.text && r.name === name.text)) throw new Error("duplicate native registration")
+      registrations.push({ feature: feature.text, name: name.text, uses: symbols, ...(controller && ts.isStringLiteral(controller) ? { controller: controller.text } : {}), transport })
+    }
+  }
+  const runtimeImports = new Map<string, string>()
+  for (const statement of source.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === "@groot/typescript-runtime" && statement.importClause?.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) for (const item of statement.importClause.namedBindings.elements) runtimeImports.set(item.name.text, item.propertyName?.text ?? item.name.text)
+  const declarations = source.statements.filter(ts.isVariableStatement).filter(s => s.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) && (s.declarationList.flags & ts.NodeFlags.Const)).flatMap(s => [...s.declarationList.declarations]).filter(d => ts.isIdentifier(d.name) && d.name.text === "Transports")
+  if (declarations.length !== 1) throw new Error("expected one exported Transports declaration")
+  const init = declarations[0]!.initializer
+  if (!init || !ts.isCallExpression(init) || !ts.isPropertyAccessExpression(init.expression) || !ts.isIdentifier(init.expression.expression) || runtimeImports.get(init.expression.expression.text) !== "Groot" || init.expression.name.text !== "transports") throw new Error("unsupported native Transports declaration")
+  for (const node of init.arguments) {
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression) || node.expression.name.text !== "transport") throw new Error("unsupported native transport declaration")
+    const exported = runtimeImports.get(node.expression.expression.text)
+    if (exported !== "Http" && exported !== "Mcp") throw new Error("unsupported native transport provider")
+    const transport = exported.toLowerCase() as "http" | "mcp"
+    if (arrays.has(transport) || node.arguments.length !== 1 || !ts.isArrayLiteralExpression(node.arguments[0]!)) throw new Error("unsupported native transport declaration")
+    const array = node.arguments[0]!; arrays.set(transport, array); parseEntries(array.elements, transport)
+  }
+  return { file, source, arrays, registrations }
+}
+function addNativeRegistration(root: string, item: Item, transport: "http" | "mcp") {
+  const native = nativeTransports(root); if (!native) return
+  if (native.registrations.some(r => r.feature === item.feature && r.name === item.name && r.transport === transport)) throw new Error("native registration already exists")
+  const array = native.arrays.get(transport)
+  if (!array) throw new Error(`transport ${transport} is not declared in bootstrap`)
+  const target = path.join(root, "src/modules", item.feature, "adapters/inbound", transport, "registrations.ts")
+  const alias = `Registrations_${item.feature.replaceAll("-", "_")}_${transport}`
+  const record = JSON.stringify({ feature: item.feature, name: item.name, uses: item.uses ?? [pascal(item.name)], ...(item.controller ? { controller: item.controller } : {}) })
+  if (!fs.existsSync(target)) {
+    write(target, `export const Registrations = [${record}] as const\n`)
+    const text = fs.readFileSync(native.file, "utf8"), at = array.getEnd() - 1
+    const prefix = `import { Registrations as ${alias} } from "../modules/${item.feature}/adapters/inbound/${transport}/registrations.js"\n`
+    write(native.file, prefix + text.slice(0, at) + (array.elements.length ? ", " : "") + `...${alias}` + text.slice(at))
+  } else {
+    const source = ts.createSourceFile(target, fs.readFileSync(target, "utf8"), ts.ScriptTarget.Latest, true)
+    const variable = source.statements.filter(ts.isVariableStatement).flatMap(s => [...s.declarationList.declarations]).find(d => ts.isIdentifier(d.name) && d.name.text === "Registrations")
+    let init = variable?.initializer; if (init && ts.isAsExpression(init)) init = init.expression
+    if (!init || !ts.isArrayLiteralExpression(init)) throw new Error("unsupported module registrations")
+    const text = fs.readFileSync(target, "utf8"), at = init.getEnd() - 1
+    write(target, text.slice(0, at) + (init.elements.length ? ", " : "") + record + text.slice(at))
+  }
+}
+function reconcileNative(root: string, items: Item[]): Item[] {
+  const native = nativeTransports(root); if (!native) return items
+  const result = items.map(item => ({ ...item, http: false, mcp: false }))
+  for (const registration of native.registrations) {
+    const item = result.find(item => item.feature === registration.feature && item.name === registration.name)
+    if (!item) throw new Error(`native operation ${registration.feature}/${registration.name} requires an existing handler`)
+    const expected = item.uses ?? [pascal(item.name)]
+    if (JSON.stringify(expected) !== JSON.stringify(registration.uses) || item.controller !== registration.controller) throw new Error(`native operation ${registration.feature}/${registration.name} does not match its handler`)
+    item[registration.transport] = true
+  }
+  return result
+}
+function applicationModules(root: string, requested: readonly string[], update: boolean): string[] {
+  const file = path.join(root, "src/bootstrap/application.ts")
+  if (!fs.existsSync(file)) return [...requested]
+  let text = fs.readFileSync(file, "utf8")
+  let source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  const parsed = () => {
+    if ((source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length) throw new Error("invalid native application source")
+    const imports = new Map<string, string>()
+    for (const statement of source.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      const match = /^\.\.\/modules\/([^/]+)\/module\.js$/.exec(statement.moduleSpecifier.text)
+      if (match && statement.importClause?.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) for (const item of statement.importClause.namedBindings.elements) if ((item.propertyName?.text ?? item.name.text) === "Module") imports.set(item.name.text, match[1]!)
+    }
+    const runtimeImports = new Map<string, string>()
+    let transportsLocal: string | undefined
+    for (const statement of source.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && statement.importClause?.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) for (const item of statement.importClause.namedBindings.elements) {
+      if (statement.moduleSpecifier.text === "@groot/typescript-runtime") runtimeImports.set(item.name.text, item.propertyName?.text ?? item.name.text)
+      if (statement.moduleSpecifier.text === "./transports.js" && (item.propertyName?.text ?? item.name.text) === "Transports") transportsLocal = item.name.text
+    }
+    const declarations = source.statements.filter(ts.isVariableStatement).filter(s => s.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) && (s.declarationList.flags & ts.NodeFlags.Const)).flatMap(s => [...s.declarationList.declarations]).filter(d => ts.isIdentifier(d.name) && d.name.text === "Application")
+    if (declarations.length !== 1) throw new Error("expected one exported Application declaration")
+    const initializer = declarations[0]!.initializer
+    if (!initializer || !ts.isCallExpression(initializer) || !ts.isPropertyAccessExpression(initializer.expression) || !ts.isIdentifier(initializer.expression.expression) || runtimeImports.get(initializer.expression.expression.text) !== "Groot" || initializer.expression.name.text !== "application" || initializer.arguments.length !== 1 || !ts.isObjectLiteralExpression(initializer.arguments[0]!)) throw new Error("unsupported application bootstrap declaration")
+    let modules: ts.ArrayLiteralExpression | undefined, transports: ts.Expression | undefined
+    const seenProperties = new Set<string>()
+    for (const prop of initializer.arguments[0]!.properties) {
+      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
+      seenProperties.add(prop.name.text)
+      if (prop.name.text === "modules" && ts.isArrayLiteralExpression(prop.initializer)) modules = prop.initializer
+      if (prop.name.text === "transports") transports = prop.initializer
+    }
+    if (seenProperties.size !== 3) throw new Error("incomplete application bootstrap declaration")
+    if (!modules || !transports || !ts.isIdentifier(transports) || !transportsLocal || transports.text !== transportsLocal) throw new Error("unsupported application bootstrap declaration")
+    const names = modules.elements.map(element => { if (!ts.isIdentifier(element) || !imports.has(element.text)) throw new Error("unsupported application module reference"); return imports.get(element.text)! })
+    if (new Set(names).size !== names.length) throw new Error("duplicate application module")
+    return { modules, names }
+  }
+  let state = parsed()
+  const missing = requested.filter(name => !state.names.includes(name))
+  if (missing.length && !update) throw new Error(`application is missing module ${missing[0]}`)
+  if (missing.length) {
+    const aliases = missing.map(name => `Module_${name.replaceAll("-", "_")}`)
+    if (aliases.some(alias => new RegExp(`\\b${alias}\\b`).test(text))) throw new Error("application module alias collision")
+    const prefix = missing.map((name, i) => `import { Module as ${aliases[i]} } from "../modules/${name}/module.js"\n`).join("")
+    const at = state.modules.getEnd() - 1
+    text = prefix + text.slice(0, at) + (state.modules.elements.length ? ", " : "") + aliases.join(", ") + text.slice(at)
+    write(file, text)
+    source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true); state = parsed()
+  }
+  return state.names
+}
 function render(root: string, items: Item[], wiringOnly = false) {
   const moduleDir = path.join(root, "src/modules")
   const familyManifest = path.join(root, ".groot-families.json")
@@ -136,7 +276,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
     : []
   const bindingFile = path.join(root, ".groot-port-bindings.json")
   const portBindings = fs.existsSync(bindingFile) ? JSON.parse(fs.readFileSync(bindingFile, "utf8")) as {feature:string; port:string; portFile:string; implementation:string; implementationFile:string}[] : []
-  const features = [
+  let features = [
     ...new Set([
       ...items.map((x) => x.feature),
       ...adapters.map((a) => a.feature),
@@ -144,8 +284,10 @@ function render(root: string, items: Item[], wiringOnly = false) {
       ...portBindings.map(b => b.feature),
     ]),
   ].sort()
+  features = applicationModules(root, features, !wiringOnly).sort()
   if (!wiringOnly)
     for (const feature of features) {
+      if (!items.some(x => x.feature === feature) && !adapters.some(a => a.feature === feature) && !families.some(f => f.feature === feature)) continue
       const services = items.filter((x) => x.feature === feature && !x.uses)
       const dir = path.join(root, "src/modules", feature)
       for (const item of services) {
@@ -332,6 +474,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
         `import { Module as Module${i} } from "./modules/${x}/module.js"`,
     )
     .join("\n")
+  const nativeBootstrap = fs.existsSync(path.join(root, "src/bootstrap/application.ts"))
   const layers = features.map((_, i) => `Module${i}`).join(", ")
   const scopedImports = configs.map((feature, i) => `${pascal(feature)}Settings, ModuleSchema${i}`).join(", ")
   const scopedLayers = configs.map((feature, i) => `Layer.succeed(${pascal(feature)}Settings, Config.scope(store.service, ModuleSchema${i}${scoped ? `, "${feature}"` : ""}))`).join(", ")
@@ -361,6 +504,7 @@ function render(root: string, items: Item[], wiringOnly = false) {
         ) {
           const projection = model(root),
             imports = new Map<string, string>()
+          if (projection.diagnostics.some(d => d.severity === "error")) throw new Error("unresolved provider requirements")
           function alias(portId: string): string {
             const existing = imports.get(portId)
             if (existing) return existing
@@ -424,24 +568,25 @@ function render(root: string, items: Item[], wiringOnly = false) {
     })
     .join(", ")
   const graphExpression = canPrune
-    ? `Groot.reachable([${layers}], [${rootPorts}], [${dependencies}])`
-    : `Groot.layer(${layers})`
+    ? `Groot.reachable(${nativeBootstrap ? "Application.modules" : `[${layers}]`}, [${rootPorts}], [${dependencies}])`
+    : `Groot.layer(...${nativeBootstrap ? "Application.modules" : `[${layers}]`})`
 
-  const pinned = `{ ...store.service, snapshot: Effect.succeed(snapshot) }`
+  const pruneCheck = items.length && !canPrune ? `  yield* Effect.fail(new Error("Cannot safely determine reachable providers; install dependencies and run groot wire"))` : ""
+  const pinned = `pinned`
   const pinnedContext = configs.reduce((context, feature, i) => `Context.add(${context}, ${pascal(feature)}Settings, Config.scope(${pinned}, ModuleSchema${i}${scoped ? `, "${feature}"` : ""}))`, `Context.add(context, Settings, ${pinned})`)
   const entries = items
     .map((x, i) => {
       const effect = x.uses
         ? `Effect.gen(function* () { ${x.uses.map((_, j) => `const service${j} = yield* Port${i}_${j};`).join(" ")} return yield* Handler${i}(${x.uses.map((_, j) => `service${j}`).join(", ")}, value) })`
         : `Effect.flatMap(Port${i}_0, service => service.execute(value))`
-      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${x.uses ? `faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: Declared${i}, ` : ""}execute: (value: string) => Effect.flatMap(store.service.snapshot, snapshot => Effect.provide(${effect}, ${pinnedContext})) }`
+      return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${x.uses ? `faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: Declared${i}, ` : ""}execute: (value: string) => Effect.flatMap(store.service.pin, pinned => Effect.provide(${effect}, ${pinnedContext})) }`
     })
     .join(",\n")
-  generatedWrite(
-    root,
-    path.join(root, "src/index.ts"),
-    `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n  ${items.length ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`,
-  )
+  const compositionFile = path.join(root, nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts")
+  if (nativeBootstrap && !fs.existsSync(path.join(root, "src/index.ts")) && !checkingWire) write(path.join(root, "src/index.ts"), `import "./bootstrap/composition.generated.js"\n`)
+  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${errorChecks}\n${pruneCheck}\n  ${items.length ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n}))\n`
+  const adjusted = nativeBootstrap ? entrySource.replaceAll('"./modules/', '"../modules/').replaceAll('"./settings.js"', '"../settings.js"').replace('const options = yield* Effect.sync(() => startupOptions())', 'const rawOptions = yield* Effect.sync(() => startupOptions())\n  const options = { ...rawOptions, http: rawOptions.http && Application.transports.http, mcp: rawOptions.mcp && Application.transports.mcp }') : entrySource
+  generatedWrite(root, compositionFile, nativeBootstrap ? `import { Application } from "./application.js"\n${adjusted}` : adjusted)
 }
 function special(): boolean {
   const [action, kind, value, ...args] = process.argv.slice(2)
@@ -581,8 +726,9 @@ function special(): boolean {
       ...(controller ? { controller } : {}),
     })
     items.sort((a, b) => byOperation(a, b))
+    addNativeRegistration(root, items.find(item => item.feature === feature && item.name === name)!, kind as "http" | "mcp")
     render(root, items)
-    write(itemsPath, JSON.stringify(items, null, 2) + "\n")
+    writeTracked(root, itemsPath, JSON.stringify(items, null, 2) + "\n")
   } else if (kind === "module") {
     if (!value || !slug.test(value)) throw new Error("expected module slug")
     const layoutIndex = args.indexOf("--layout")
@@ -758,7 +904,7 @@ function special(): boolean {
       catalog,
       `import { Fault } from "@groot/typescript-runtime"\nexport const Errors = Fault.catalog([\n${definitions}\n])\n`,
     )
-    write(manifest, JSON.stringify(entries, null, 2) + "\n")
+    writeTracked(root, manifest, JSON.stringify(entries, null, 2) + "\n")
   } else if (kind === "adapter") {
     if (action !== "generate" || value !== "outbound" || !args[0])
       throw new Error("expected generate adapter outbound FEATURE/NAME")
@@ -876,10 +1022,10 @@ function special(): boolean {
         config,
         `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("${prefix}", { ${field}: Config.provider("${key}", { values: [${family.candidates.map((x) => `"${x}"`).join(", ")}], default: "${family.default}" }) })\n`,
       )
-      write(familyPath, JSON.stringify(families, null, 2) + "\n")
+      writeTracked(root, familyPath, JSON.stringify(families, null, 2) + "\n")
     } else if (bind) {
       adapters.push({ feature, name, port: ports[0]!.symbol, portFile: ports[0]!.file })
-      write(manifest, JSON.stringify(adapters, null, 2) + "\n")
+      writeTracked(root, manifest, JSON.stringify(adapters, null, 2) + "\n")
     }
     const acquisition =
       name === "memory"
@@ -887,7 +1033,7 @@ function special(): boolean {
         : `Effect.fail(new Error("Configure the ${name} adapter before use"))`
     write(
       target,
-      `import * as Effect from "effect/Effect"\nexport const ${pascal(name)} = ${acquisition}\n`,
+      `import * as Effect from "effect/Effect"\nimport type * as Context from "effect/Context"\n${ports.map(p => `import type { ${p.symbol} } from "../../ports/outbound/${p.file}.js"`).join("\n")}\nexport const ${pascal(name)}: Effect.Effect<${ports.map(p => `Context.Service.Shape<typeof ${p.symbol}>`).join(" & ")}, Error> = ${acquisition}\n`,
     )
     render(root, items)
   } else if (kind === "config") {
@@ -943,10 +1089,11 @@ function special(): boolean {
     if (binding) {
       const bindingFile = path.join(root, ".groot-port-bindings.json")
       const list = fs.existsSync(bindingFile) ? JSON.parse(fs.readFileSync(bindingFile, "utf8")) as typeof binding[] : []
-      list.push(binding); write(bindingFile, JSON.stringify(list, null, 2) + "\n")
+      list.push(binding); writeTracked(root, bindingFile, JSON.stringify(list, null, 2) + "\n")
       render(root, JSON.parse(fs.readFileSync(path.join(root, ".groot.json"), "utf8")) as Item[])
     }
   }
+  if (kind === "module" && action === "generate" && value) applicationModules(root, [value], true)
   write(metadata, JSON.stringify(generated, null, 2) + "\n")
   return true
 }
@@ -1004,7 +1151,9 @@ function main() {
         2,
       ) + "\n",
     )
-    write(path.join(root, ".groot.json"), "[]\n")
+    write(path.join(root, "src/bootstrap/transports.ts"), `import { Groot, Http, Mcp } from "@groot/typescript-runtime"\nexport const Transports = Groot.transports(Http.transport([]), Mcp.transport([]))\n`)
+    write(path.join(root, "src/bootstrap/application.ts"), `import { Groot } from "@groot/typescript-runtime"\nimport { Transports } from "./transports.js"\nexport const Application = Groot.application({ name: "${name}", modules: [], transports: Transports })\n`)
+    writeTracked(root, path.join(root, ".groot.json"), "[]\n")
     write(path.join(root, ".gitignore"), "node_modules/\ndist/\n.env\n")
     write(path.join(root, ".npmrc"), "install-links=true\n")
     render(root, [])
@@ -1032,7 +1181,7 @@ function main() {
     }
     const root = process.cwd(),
       metadata = path.join(root, ".groot.json")
-    const items = JSON.parse(fs.readFileSync(metadata, "utf8")) as Item[]
+    let items = JSON.parse(fs.readFileSync(metadata, "utf8")) as Item[]
     if (
       !Array.isArray(items) ||
       items.some(
@@ -1055,8 +1204,8 @@ function main() {
     for (const [file, hash] of Object.entries(generated)) {
       if (
         action === "wire" &&
-        file !== "src/index.ts" &&
-        file !== "src/settings.ts"
+        file !== "src/index.ts" && file !== "src/bootstrap/composition.generated.ts" &&
+        file !== "src/settings.ts" && !file.startsWith(".groot")
       )
         continue
       const target = path.resolve(root, file)
@@ -1067,6 +1216,7 @@ function main() {
       )
         throw new Error(`generated file modified: ${file}`)
     }
+    if (action !== "generate") items = reconcileNative(root, items)
     if (action === "generate") {
       const [feature, name] = value!.split("/") as [string, string]
       const normalized = (x: Item) =>
@@ -1095,13 +1245,13 @@ function main() {
         items.push(item)
       } else if (kind === "service" || item[kind as "http" | "mcp"])
         throw new Error(`already exists: ${kind} ${value}`)
-      if (kind === "http" || kind === "mcp") item[kind] = true
+      if (kind === "http" || kind === "mcp") { item[kind] = true; addNativeRegistration(root, item, kind) }
     }
     items.sort((a, b) =>
       `${a.feature}/${a.name}`.localeCompare(`${b.feature}/${b.name}`),
     )
     const targets = [
-      path.join(root, "src/index.ts"),
+      path.join(root, fs.existsSync(path.join(root, "src/bootstrap/application.ts")) ? "src/bootstrap/composition.generated.ts" : "src/index.ts"),
       path.join(root, "src/settings.ts"),
       ...new Set(
         items.map((x) =>
@@ -1129,7 +1279,7 @@ function main() {
       }
       const rel = path.relative(root, target)
       if (
-        (rel === "src/index.ts" ||
+        (rel === "src/index.ts" || rel === "src/bootstrap/composition.generated.ts" ||
           rel === "src/settings.ts" ||
           (action === "generate" && rel.endsWith("/module.ts"))) &&
         fs.existsSync(target) &&
@@ -1140,7 +1290,7 @@ function main() {
     checkingWire = action === "check-wire"
     render(root, items, action !== "generate")
     if (checkingWire) return
-    write(metadata, JSON.stringify(items, null, 2) + "\n")
+    writeTracked(root, metadata, JSON.stringify(items, null, 2) + "\n")
     write(manifest, JSON.stringify(generated, null, 2) + "\n")
   } else
     throw new Error(

@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer"
 import * as Redacted from "effect/Redacted"
 import * as Semaphore from "effect/Semaphore"
 import type * as Scope from "effect/Scope"
-import { parseDocument, isAlias, isMap, isScalar, isSeq } from "yaml"
+import { parseAllDocuments, isAlias, isMap, isScalar, isSeq } from "yaml"
 
 export type Kind =
   "string" | "bool" | "int" | "int64" | "duration" | "enum" | "provider"
@@ -186,8 +186,11 @@ export function combine<const G extends readonly Group<Fields>[]>(
 export class ConfigError extends Error {
   override readonly name = "ConfigError"
 }
+export interface Explanation { readonly key: string; readonly value: unknown; readonly present: boolean; readonly source: string; readonly sensitive: boolean }
 export interface ConfigService<F extends Fields> {
   readonly snapshot: Effect.Effect<Values<F>>
+  readonly explain: (key: string) => Effect.Effect<Explanation | undefined>
+  readonly pin: Effect.Effect<ConfigService<F>>
   readonly definitions: readonly Definition[]
   readonly fieldKeys: Readonly<Record<keyof F, string>>
 }
@@ -255,7 +258,7 @@ function convert(d: Definition, raw: unknown): unknown {
       if (
         typeof raw !== "bigint" &&
         typeof raw !== "number" &&
-        (typeof raw !== "string" || !/^-?\d+$/.test(raw))
+        (typeof raw !== "string" || !/^[+-]?\d+$/.test(raw))
       )
         throw new Error("expected integer")
       const n = BigInt(raw as string | number | bigint)
@@ -273,7 +276,7 @@ function convert(d: Definition, raw: unknown): unknown {
       if (
         typeof raw !== "number" &&
         typeof raw !== "bigint" &&
-        (typeof raw !== "string" || !/^-?\d+$/.test(raw))
+        (typeof raw !== "string" || !/^[+-]?\d+$/.test(raw))
       )
         throw new Error("expected integer")
       result = Number(raw)
@@ -304,9 +307,8 @@ function readFiles(sources: Sources): unknown[] {
   const directory = sources.directory ?? "config",
     env =
       sources.environment ??
-      (sources.env ?? process.env).GROOT_ENV ??
-      "development"
-  if (!/^[a-z][a-z0-9_-]*$/.test(env))
+      ((sources.env ?? process.env).GROOT_ENV || "development")
+  if (env === "local" || env === "default" || !/^[a-z][a-z0-9_-]*$/.test(env))
     throw new ConfigError("invalid environment name")
   return [
     "default.yaml",
@@ -315,15 +317,14 @@ function readFiles(sources: Sources): unknown[] {
   ].map((file) => {
     const full = path.join(directory, file)
     if (!fs.existsSync(full)) return {}
-    const document = parseDocument(fs.readFileSync(full, "utf8"), {
-      intAsBigInt: true,
-      logLevel: "silent",
-    })
+    const documents = parseAllDocuments(fs.readFileSync(full, "utf8"), { intAsBigInt: true, logLevel: "silent" })
+    if (documents.length > 1) throw new ConfigError(`invalid configuration file ${file}`)
+    const document = documents[0]
+    if (!document) return {}
     if (document.errors.length || document.warnings.length)
       throw new ConfigError(`invalid configuration file ${file}`)
     function checkNode(node: unknown): void {
-      if (isAlias(node))
-        throw new ConfigError(`invalid configuration file ${file}`)
+      if (isAlias(node) || node && typeof node === "object" && ("tag" in node && !!node.tag || "anchor" in node && !!node.anchor)) throw new ConfigError(`invalid configuration file ${file}`)
       if (isMap(node)) {
         for (const item of node.items) {
           if (!isScalar(item.key) || typeof item.key.value !== "string")
@@ -375,6 +376,8 @@ export function make<F extends Fields>(
               envNames.add(envName)
             }
           }
+          const environment = sources.environment ?? ((sources.env ?? process.env).GROOT_ENV || "development")
+          const layerSources = ["default.yaml", `${environment}.yaml`, ...(environment === "development" ? ["local.yaml"] : []), "external[1]"]
           const rawLayers = [...readFiles(sources), external]
           const allowed = new Set(
             schema.definitions.flatMap((d) => [
@@ -406,9 +409,9 @@ export function make<F extends Fields>(
             return result
           })
           const env = sources.env ?? process.env
-          const raw = new Map<string, unknown>()
+          const raw = new Map<string, unknown>(), origins = new Map<string, string>(), fromYaml = new Map<string, boolean>()
           for (const d of schema.definitions) {
-            let value: unknown = d.default
+            let value: unknown = d.default, origin = d.default === undefined ? "" : "default", yaml = false
             for (const [layerIndex, layer] of layers.entries()) {
               const entries = [
                 d.key,
@@ -416,40 +419,19 @@ export function make<F extends Fields>(
               ]
                 .map((key) => layer[key])
                 .filter((v) => v !== undefined)
-              if (
-                layerIndex < layers.length - 1 &&
-                entries.length &&
-                (d.type === "int" || d.type === "int64") &&
-                typeof entries[0] !== "bigint"
-              )
-                throw new ConfigError(`${d.key}: expected integer`)
-              if (
-                layerIndex < layers.length - 1 &&
-                entries.length &&
-                d.type === "bool" &&
-                typeof entries[0] !== "boolean"
-              )
-                throw new ConfigError(`${d.key}: expected boolean`)
               if (entries.length > 1)
                 throw new ConfigError(`${d.key}: conflicting aliases`)
-              if (entries.length) value = entries[0]
+              if (entries.length) { value = entries[0]; origin = layerSources[layerIndex]!; yaml = layerIndex < layers.length - 1 }
             }
-            const envEntries = [d.key, ...(d.aliases ?? [])]
-              .map(
-                (key) =>
-                  env[
-                    key.startsWith("GROOT_")
-                      ? key
-                      : `GROOT_${key.replaceAll("-", "_").replaceAll(".", "__").toUpperCase()}`
-                  ],
-              )
-              .filter((v) => v !== undefined)
-            if (envEntries.length > 1)
-              throw new ConfigError(`${d.key}: conflicting aliases`)
-            if (envEntries.length) value = envEntries[0]
+            const envEntries = [d.key, ...(d.aliases ?? [])].map(key => key.startsWith("GROOT_") ? key : `GROOT_${key.replaceAll("-", "_").replaceAll(".", "__").toUpperCase()}`).filter(key => env[key] !== undefined)
+            if (envEntries.length > 1) throw new ConfigError(`${d.key}: conflicting aliases`)
+            if (envEntries.length) { origin = envEntries[0]!; value = env[origin]; yaml = false }
+            if (yaml && (d.type === "int" || d.type === "int64") && typeof value !== "bigint") throw new ConfigError(`${d.key}: expected integer`)
+            if (yaml && d.type === "bool" && typeof value !== "boolean") throw new ConfigError(`${d.key}: expected boolean`)
+            origins.set(d.key, origin); fromYaml.set(d.key, yaml)
             raw.set(d.key, value)
           }
-          const output: Record<string, unknown> = {}
+          const output: Record<string, unknown> = {}, reports = new Map<string, Explanation>()
           const entries = Object.entries(schema.fields)
           for (let i = 0; i < entries.length; i++) {
             const [name] = entries[i]!,
@@ -469,6 +451,7 @@ export function make<F extends Fields>(
                 if (!valid) throw new Error("invalid value")
               }
               output[name] = value
+              reports.set(d.key, Object.freeze({ key: d.key, value: d.sensitive && value !== undefined ? "[REDACTED]" : value ?? null, present: value !== undefined, source: origins.get(d.key) ?? "", sensitive: !!d.sensitive }))
             } catch (e) {
               throw new ConfigError(
                 `${d.key}: ${e instanceof Error ? e.message : "invalid value"}`,
@@ -485,7 +468,7 @@ export function make<F extends Fields>(
                 ]),
               ),
           })
-          return Object.freeze(output) as Values<F>
+          return { values: Object.freeze(output) as Values<F>, reports }
         },
         catch: (e) =>
           e instanceof ConfigError
@@ -496,8 +479,15 @@ export function make<F extends Fields>(
   return Effect.map(load, (initial) => {
     let current = initial
     const mutex = Semaphore.makeUnsafe(1)
+    const fieldKeys = Object.freeze(Object.fromEntries(Object.keys(schema.fields).map((name, i) => [name, schema.definitions[i]!.key])) as Record<keyof F, string>)
+    const makeService = (get: () => typeof current): ConfigService<F> => Object.freeze({
+      snapshot: Effect.sync(() => get().values),
+      explain: (key: string) => Effect.sync(() => get().reports.get(key)),
+      pin: Effect.sync(() => { const version = get(); return makeService(() => version) }),
+      definitions: schema.definitions, fieldKeys,
+    })
     return Object.freeze({
-      service: Object.freeze({ snapshot: Effect.sync(() => current), definitions: schema.definitions, fieldKeys: Object.freeze(Object.fromEntries(Object.keys(schema.fields).map((name, i) => [name, schema.definitions[i]!.key])) as Record<keyof F, string>) }),
+      service: makeService(() => current),
       reload: mutex.withPermit(
         Effect.flatMap(load, (next) =>
           Effect.try({
@@ -506,8 +496,8 @@ export function make<F extends Fields>(
                 schema.fields,
               ).entries()) {
                 const d = schema.definitions[index]!
-                const a = current[name],
-                  b = next[name]
+                const a = current.values[name],
+                  b = next.values[name]
                 const equal =
                   Redacted.isRedacted(a) && Redacted.isRedacted(b)
                     ? Redacted.value(a) === Redacted.value(b)
@@ -518,7 +508,7 @@ export function make<F extends Fields>(
                   )
               }
               current = next
-              return current
+              return current.values
             },
             catch: (e) =>
               e instanceof ConfigError ? e : new ConfigError("reload failed"),
@@ -544,13 +534,14 @@ export function layer<I, F extends Fields>(
 export function watch<F extends Fields>(
   store: ConfigStore<F>,
   intervalMs: number,
+  onError: (error: ConfigError) => void = () => { console.error("configuration reload failed; retaining the last valid snapshot") },
 ): Effect.Effect<void, never, Scope.Scope> {
   if (!Number.isFinite(intervalMs) || intervalMs <= 0)
     throw new Error("invalid watch interval")
   return Effect.asVoid(
     Effect.forkScoped(
       Effect.forever(
-        Effect.andThen(Effect.sleep(intervalMs), Effect.ignore(store.reload)),
+        Effect.andThen(Effect.sleep(intervalMs), Effect.catch(store.reload, () => Effect.sync(() => { try { onError(new ConfigError("configuration reload failed")) } catch {} }))),
       ),
     ),
   )
@@ -594,5 +585,5 @@ export function namespace<const P extends string, F extends Fields>(prefix: P, g
 export function scope<F extends Fields>(service: ConfigService<Fields>, group: Group<F>, namespace?: string): ConfigService<F> {
   const fieldKeys = Object.freeze(Object.fromEntries(Object.keys(group.fields).map((name, i) => [name, group.definitions[i]!.key])) as Record<keyof F, string>)
   const snapshot = Effect.map(service.snapshot, value => Object.freeze(Object.fromEntries(Object.keys(group.fields).map(name => [name, value[namespace ? `${namespace}.${name}` : name]]))) as Values<F>)
-  return Object.freeze({ snapshot, definitions: group.definitions, fieldKeys })
+  return Object.freeze({ snapshot, explain: (key: string) => group.definitions.some(d => d.key === key) ? service.explain(key) : Effect.succeed(undefined), pin: Effect.map(service.pin, pinned => scope(pinned, group, namespace)), definitions: group.definitions, fieldKeys })
 }
