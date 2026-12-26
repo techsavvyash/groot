@@ -5,6 +5,9 @@ This is a fixture for Groot. Inventory rules belong to the fixture. The runtime 
 ```sh
 python3 tests/storage/recovery.py
 python3 tests/storage/postgres.py --restore -- psql -X -c 'SELECT current_database()'
+python3 tests/storage/cross.py --schema-only
+python3 tests/storage/cross.py --language go
+(cd tests/storage/go && GOWORK=off python3 ../postgres.py -- go test -race -count=1 ./...)
 ```
 
 The harness creates a fresh cluster in a private temporary directory, uses a Unix socket, ignores existing PostgreSQL and Groot credentials, and tears down the cluster after each run. Specify a PostgreSQL server installation with `--bindir` or set `GROOT_PG_BINDIR` for the verifier. The child receives `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `GROOT_TEST_POSTGRES`. The optional `--after-restore 'command arg'` runs with the restored database as the target. The command is parsed into arguments without invoking a shell.
@@ -18,3 +21,11 @@ The receipt identity is the tuple of workspace, actor, operation including versi
 A successful commit saves the stock version, receipt, audit record and versioned outbox event together. After each case, the receipt, audit and outbox counts must each equal `expect.commits`. A failed command cannot consume its retry key. A replay returns the original available units and version even if subsequent commits have changed the current state. Check the final snapshot in workspace and SKU order. No cross-workspace query belongs in the public service.
 
 Keep delivery outside the command transaction. Reclaim only expired leases, reject out-of-date acknowledgments, preserve event IDs during replay, and commit the inbox and consumer's local change together. Local transaction guarantees do not cover external providers. Record ambiguous external results for reconciliation.
+
+## Verify the storage boundary
+
+`go/inventory/command.go` defines the use case and its interfaces without importing the database, protocols or Groot. The memory adapter supplies a draft copy of the state. The PostgreSQL adapter supplies ports bound to one SQL transaction. These use the same scenarios. The Go module under `go/` keeps the PostgreSQL driver out of unrelated services.
+
+The independent `cross.py` verifier checks the rows with SQL. It holds a row lock until PostgreSQL observes two waiting contenders, releases the lock and checks which writes committed. It installs temporary rejecting triggers on receipt, audit and outbox inserts in turn. Every injected failure must preserve the initial state and leave the key free for reuse. Finally it dumps the original database, restores it into a separate database and retries authorized, revoked and conflicting commands. The restored state must remain unchanged.
+
+Each probe reads a single JSON line containing `workspace`, `actor`, `authorized` and `intent`. It returns a JSON line with the stable outcome and, for a successful command or replay, the original available quantity and version. Probes use the test harness's private PostgreSQL socket.
