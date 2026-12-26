@@ -4,8 +4,10 @@ No shared connection strings, TCP listener, or existing databases are used.
 The server, socket and backups belong to one temporary directory.
 """
 import argparse
+import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -71,13 +73,66 @@ class Postgres:
         self.run("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner",
                  "--dbname=restored", self.backup)
 
+    def compare_restore(self):
+        # Compare data as multisets, including duplicate rows and nulls. Native
+        # type formatting and sequence state are compared on the same server.
+        user_schema = "n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'"
+        metadata = {
+            "columns": """SELECT table_schema, table_name, column_name, data_type,
+                          is_nullable, column_default, numeric_precision, numeric_scale,
+                          character_maximum_length, is_identity, is_generated
+                          FROM information_schema.columns
+                          WHERE table_schema !~ '^pg_' AND table_schema <> 'information_schema'
+                          ORDER BY table_schema, table_name, ordinal_position""",
+            "constraints": f"""SELECT n.nspname, t.relname, c.conname, pg_get_constraintdef(c.oid)
+                           FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+                           LEFT JOIN pg_class t ON t.oid = c.conrelid
+                           WHERE {user_schema} ORDER BY 1,2,3""",
+            "indexes": """SELECT schemaname, tablename, indexname, indexdef FROM pg_indexes
+                          WHERE schemaname !~ '^pg_' AND schemaname <> 'information_schema'
+                          ORDER BY 1,2,3""",
+            "triggers": f"""SELECT n.nspname, t.relname, x.tgname, pg_get_triggerdef(x.oid)
+                          FROM pg_trigger x JOIN pg_class t ON t.oid = x.tgrelid
+                          JOIN pg_namespace n ON n.oid = t.relnamespace
+                          WHERE {user_schema} AND NOT x.tgisinternal ORDER BY 1,2,3""",
+        }
+        for label, query in metadata.items():
+            if self.sql(query) != self.sql(query, "restored"):
+                raise RuntimeError(f"restored {label} differ from original")
+        inventory = f"""SELECT coalesce(json_agg(json_build_array(c.relkind,
+                     format('%I.%I', n.nspname, c.relname)) ORDER BY n.nspname, c.relname), '[]')
+                     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                     WHERE {user_schema} AND c.relkind IN ('r','S','p')"""
+        original = json.loads(self.sql(inventory))
+        if original != json.loads(self.sql(inventory, "restored")):
+            raise RuntimeError("restored relation inventory differs from original")
+        # Relation names have already been quoted by PostgreSQL via %I. Avoid
+        # interpolating row contents or logging query results on failure.
+        for kind, name in original:
+            if kind == "S":
+                query = f"SELECT last_value, is_called FROM {name}"
+            else:
+                query = f'SELECT to_jsonb(r)::text COLLATE "C" FROM ONLY {name} r ORDER BY 1'
+            if self.sql(query) != self.sql(query, "restored"):
+                raise RuntimeError(f"restored data differs for {name}")
+        return len(original)
+
+    def restored_env(self):
+        return {**self.env, "PGDATABASE": "restored",
+                "GROOT_TEST_POSTGRES": self.env["GROOT_TEST_RESTORED"]}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bindir", help="Directory with PostgreSQL server and backup tools")
-    parser.add_argument("--restore", action="store_true", help="Capture the database, restore it and compare schemas")
+    parser.add_argument("--restore", action="store_true", help="Capture the database, restore it and compare schemas and rows")
+    parser.add_argument("--after-restore", metavar="COMMAND",
+                        help="Run a quoted command on the restored database (implies --restore)")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="Test suite command after --")
     args = parser.parse_args()
+    after = shlex.split(args.after_restore) if args.after_restore is not None else None
+    if after == []:
+        parser.error("provide a nonempty --after-restore command")
     cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
     default = shutil.which("initdb")
     if not args.bindir and not default:
@@ -87,15 +142,12 @@ def main():
             print(f"Temporary PostgreSQL {server.sql('SHOW server_version')} ready on a private socket", flush=True)
             if cmd:
                 subprocess.run(cmd, env=server.env, check=True)
-            if args.restore:
+            if args.restore or after:
                 server.backup_and_restore()
-                schema = """SELECT table_schema, table_name, column_name, data_type, is_nullable
-                FROM information_schema.columns
-                WHERE table_schema NOT IN ('pg_catalog','information_schema')
-                ORDER BY table_schema, table_name, ordinal_position"""
-                if server.sql(schema) != server.sql(schema, "restored"):
-                    raise RuntimeError("restored schema differs from original")
-                print("Restored database column shapes match the source")
+                count = server.compare_restore()
+                print(f"Restored schema, rows and sequence state match ({count} relations)", flush=True)
+                if after:
+                    subprocess.run(after, env=server.restored_env(), check=True)
 
 
 if __name__ == "__main__":
