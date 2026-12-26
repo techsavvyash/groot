@@ -236,6 +236,10 @@ func Scan(dir string) ([]Diagnostic, error) {
 	if len(result) != 0 {
 		return result, nil
 	}
+	purity, err := domainPurity(root, graph)
+	if err != nil || len(purity) > 0 {
+		return purity, err
+	}
 	duplicates, err := registrations(root, graph)
 	if err != nil {
 		return nil, err

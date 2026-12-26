@@ -2,6 +2,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
+import { executionCapability } from "./purity.ts"
 
 type Diagnostic = {
   rule: string
@@ -26,6 +27,7 @@ export function check(root: string): Diagnostic[] {
     ...parsed.options,
     noEmit: true,
   })
+  const checker = program.getTypeChecker()
   const sourceFiles = program
     .getSourceFiles()
     .filter(
@@ -295,35 +297,6 @@ export function check(root: string): Diagnostic[] {
         }
       }
     }
-    const effectNamespaces = new Set<string>(),
-      effectExecutors = new Map<string, string>()
-    for (const stmt of source.statements) {
-      if (
-        !ts.isImportDeclaration(stmt) ||
-        !ts.isStringLiteral(stmt.moduleSpecifier)
-      )
-        continue
-      const bindings = stmt.importClause?.namedBindings
-      if (
-        stmt.moduleSpecifier.text === "effect/Effect" &&
-        bindings &&
-        ts.isNamespaceImport(bindings)
-      )
-        effectNamespaces.add(bindings.name.text)
-      if (bindings && ts.isNamedImports(bindings))
-        for (const item of bindings.elements) {
-          const original = (item.propertyName ?? item.name).text
-          if (stmt.moduleSpecifier.text === "effect" && original === "Effect")
-            effectNamespaces.add(item.name.text)
-          if (
-            stmt.moduleSpecifier.text === "effect/Effect" &&
-            /^(runPromise|runSync|runFork|runCallback|runPromiseExit|runSyncExit)$/.test(
-              original,
-            )
-          )
-            effectExecutors.set(item.name.text, original)
-        }
-    }
     function visit(node: ts.Node) {
       if (
         ts.isCallExpression(node) &&
@@ -340,47 +313,25 @@ export function check(root: string): Diagnostic[] {
         )
       if (
         startLayer === "app" &&
-        (((ts.isFunctionDeclaration(node) ||
-          ts.isFunctionExpression(node) ||
-          ts.isArrowFunction(node) ||
-          ts.isMethodDeclaration(node)) &&
-          node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) ||
-          (ts.isNewExpression(node) &&
-            ts.isIdentifier(node.expression) &&
-            node.expression.text === "Promise") ||
-          (ts.isCallExpression(node) &&
-            ts.isIdentifier(node.expression) &&
-            node.expression.text === "fetch"))
+        (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) ||
+          ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) &&
+        node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)
       )
-        issue(
-          "GRT103",
-          source,
-          node,
-          [relative(file), "unmanaged async"],
+        issue("GRT103", source, node, [relative(file), "async function"],
           "Unmanaged async execution in application code",
-          "Represent asynchronous work as an Effect or move I/O to an adapter.",
-        )
-      if (ts.isCallExpression(node)) {
-        let call: string | undefined
-        if (ts.isIdentifier(node.expression))
-          call = effectExecutors.get(node.expression.text)
-        if (
-          ts.isPropertyAccessExpression(node.expression) &&
-          ts.isIdentifier(node.expression.expression) &&
-          effectNamespaces.has(node.expression.expression.text) &&
-          /^(runPromise|runSync|runFork|runCallback|runPromiseExit|runSyncExit)$/.test(
-            node.expression.name.text,
-          )
-        )
-          call = node.expression.name.text
-        if (call)
+          "Represent asynchronous work as an Effect or move I/O to an adapter.")
+      if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+        const capability = executionCapability(checker, node.expression)
+        if (capability)
           issue(
-            "GRT103",
-            source,
-            node,
-            [relative(file), `Effect.${call}`],
-            "Effect execution is unmanaged inside application code",
-            "Return the Effect to the application boundary instead of running it here.",
+            capability.category === "ambient" ? "GRT101" : "GRT103",
+            source, node, [relative(file), capability.name],
+            capability.category === "effect"
+              ? "Effect execution is unmanaged inside application code"
+              : "Ambient execution is outside the application boundary",
+            capability.category === "effect"
+              ? "Return the Effect to the application boundary instead of running it here."
+              : "Inject a port for clocks and I/O and represent asynchronous work as an Effect.",
           )
       }
       ts.forEachChild(node, visit)

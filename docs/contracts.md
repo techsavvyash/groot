@@ -78,6 +78,10 @@ Move HTTP access to an adapter. Pass the price into the domain.
 
 Diagnostics include rule, file, position, dependency chain and remediation. Provide stable sorted JSON with `groot check --json` for agent repair loops. Fail closed on an incomplete graph. Check production files under the actual build tags, GOOS and GOARCH. CI repeats supported configurations. Test-only imports are evaluated separately so external tests may use fakes without relaxing production boundaries.
 
+The Go checker identifies clock reads and direct console I/O in domain packages by the object they refer to. An alias for `time.Now` or `fmt.Println` still triggers a diagnostic. A local method called `Now` and pure formatting with `fmt.Sprintf` pass. Supply the current time to the rule as data.
+
+The TypeScript checker follows aliases, destructuring and re-exports of Effect execution functions. It also detects unmanaged promises and selected ambient calls such as `Date.now()` and `process.getBuiltinModule(...)` inside the core. Return the Effect to the host. Keep the runner at the entry point. Use `groot explain GRT103` to review the rule after a failure.
+
 **Startup contract.** Run the same checks before `groot dev`, `groot run` and `groot build` start a service or release a binary. Exit nonzero on failure. A failed hot reload cannot activate the invalid revision. Require the check in CI and deploy artifacts built by that pipeline. Direct go run or go build bypasses the CLI. A previously built binary cannot inspect edits to its sources. Runtime manifest checks cover registration mismatches only.
 
 ## First-class errors and telemetry
