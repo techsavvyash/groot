@@ -20,6 +20,8 @@ groot inspect --ir-version 1.0 --json
 
 The compiler inspects source and declarations without running the application or loading deployment values. It needs installed native dependencies. Keep Go modules tidy and run `npm ci` after a TypeScript checkout.
 
+For a generated `shipping/quote` service, follow each HTTP or MCP operation's `inputTypeId` and `outputTypeId` into `types`. Both transports accept a required string named `value` and return a required string named `result`. A Huma handler's `Body` wrapper belongs to Go. Sending a JSON object with a top-level `Body` field would be incorrect. Separately, the inbound `Quote` port describes the application's method and its domain types. The [native projection test](https://github.com/techsavvyash/groot/blob/main/tests/model/native.py) checks both views for Go and Effect.
+
 ### Describe a rule the compiler cannot see
 
 Associate the [module declaration schema](https://groot-docs.vercel.app/spec/ir/v2/module.schema.json) with `**/groot.model.yaml` in your editor. The [snapshot schema](https://groot-docs.vercel.app/spec/ir/v2/application.schema.json) defines the complete emitted document. Groot supplies source locations, records evidence and resolves cross-references during inspection.

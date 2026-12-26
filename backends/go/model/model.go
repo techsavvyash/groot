@@ -325,7 +325,11 @@ func (r *reader) methods(module string, contract *types.Interface) []row {
 func (r *reader) tupleTypes(module, space string, tuple *types.Tuple) []string {
 	result := make([]string, 0, tuple.Len())
 	for index := 0; index < tuple.Len(); index++ {
-		result = append(result, r.describeType(module, space, tuple.At(index).Type()))
+		typ := tuple.At(index).Type()
+		if standardControlType(typ) {
+			continue
+		}
+		result = append(result, r.describeType(module, space, typ))
 	}
 	return result
 }

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import ts from "typescript"
 import { parseDocument } from "yaml"
 import { inspect } from "./inspect.ts"
+import { nativeTypes, standardWireTypes } from "./model-types.ts"
 
 /** Project only source evidence into IR 2 sections. Unsupported analyses stay explicit. */
 export function model(root: string) {
@@ -266,6 +267,7 @@ export function model(root: string) {
   families.sort((a, b) =>
     String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0,
   )
+  const types: Record<string, unknown>[] = []
   const operations: Record<string, unknown>[] = [],
     routes: Record<string, unknown>[] = [],
     tools: Record<string, unknown>[] = [],
@@ -416,6 +418,7 @@ export function model(root: string) {
             if (!isExposed(transport)) continue
             const id = `${transport === "http" ? "route" : "tool"}:${feature.text}/${name.text}`
             const common = {
+              ...standardWireTypes(`module:${feature.text}`,types),
               id,
               moduleId: `module:${feature.text}`,
               operationId: `operation:${feature.text}/${name.text}`,
@@ -577,6 +580,7 @@ export function model(root: string) {
       ...parsed.options,
       noEmit: true,
     })
+    nativeTypes(root,program,ports,modules,types)
     const checker = program.getTypeChecker()
     for (const provider of providers) {
       const constructor = String(provider.constructor),
@@ -693,12 +697,12 @@ export function model(root: string) {
   return {
     incomplete,
     modules,
-    ports,
+    ports: ports.sort(sortById),
     providers,
     requirements,
     bindings,
     families,
-    types: [],
+    types: types.sort(sortById),
     operations,
     hosts,
     routes,

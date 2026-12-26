@@ -97,6 +97,27 @@ def exercise(cli, work, language):
     assert route["path"] == {"kind": "literal", "value": "/v1/shipping/quote"}
     assert tool["name"] == {"kind": "literal", "value": "shipping_quote"}
     assert route["operationId"] == tool["operationId"] == op["id"]
+    # Type identity is local to each implementation. Compare the JSON shape
+    # after dereferencing it, independent of Go or TypeScript type names.
+    types = {row["id"]: row for row in doc["types"]}
+
+    def shape(target):
+        item = types[target]
+        assert item["space"] == "wire", (target, item)
+        if item["kind"] in ("alias", "reference"):
+            return shape(item["baseTypeId"])
+        if item["kind"] == "scalar":
+            return item["representation"]
+        assert item["kind"] == "record", item
+        return {f["name"]: (shape(f["typeId"]), f.get("optional", False), f.get("nullable", False))
+                for f in item["fields"]}
+
+    for endpoint in (route, tool):
+        assert shape(endpoint["inputTypeId"]) == {"value": ("string", False, False)}, endpoint
+        assert shape(endpoint["outputTypeId"]) == {"result": ("string", False, False)}, endpoint
+    quote = next(p for p in doc["ports"] if p["id"] == "port:shipping/inbound/Quote")
+    assert len(quote["methods"]) == 1, quote
+    assert quote["methods"][0]["name"].lower() == "execute"
     assert {h["id"] for h in doc["hosts"] if h["enabled"]} == {"host:http", "host:mcp"}
     requirements = {r["id"]: r["consumerId"] for r in doc["requirements"]}
     consumers = {requirements[b["requirementId"]] for b in doc["bindings"]

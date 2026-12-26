@@ -53,3 +53,37 @@ test("extracts native error catalog without execution", () => {
     assert.equal(result.errors[0]?.code, "payments.bad_payment")
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test("projects port methods, module links and actual generated wire payload shapes", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-rich-model-"))
+  try {
+    fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(root, "node_modules"), "dir")
+    fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}')
+    fs.writeFileSync(path.join(root, "tsconfig.json"), JSON.stringify({compilerOptions:{target:"ES2023", module:"NodeNext", strict:true, skipLibCheck:true}, include:["src"]}))
+    const put = (file: string, data: string) => {
+      const target=path.join(root,"src",file)
+      fs.mkdirSync(path.dirname(target),{recursive:true})
+      fs.writeFileSync(target,data)
+    }
+    put("modules/rates/module.ts", 'import { Groot } from "@groot/typescript-runtime"; export const Rates = Groot.module({name:"rates", services:Groot.services()})')
+    put("modules/shipping/ports/inbound/quote.ts", 'import * as Context from "effect/Context"; import * as Effect from "effect/Effect"; export class Quote extends Context.Service<Quote,{ execute(input: { value: string }): Effect.Effect<string> }>()("Quote") {}')
+    put("modules/shipping/module.ts", 'import { Groot as G } from "@groot/typescript-runtime"; import {Rates as Dependency} from "../rates/module.js"; import {Quote} from "./ports/inbound/quote.js"; const Service = {}; export const Shipping = G.module({name:"shipping", imports:[Dependency], exports:[Quote], services:G.services(G.provide(Service).as(Quote))})')
+    put("index.ts", 'import {run} from "@groot/typescript-runtime"; import {Quote} from "./modules/shipping/ports/inbound/quote.js"; run({ operations:[{feature:"shipping",name:"quote",http:true,mcp:true,execute:()=>Quote}] })')
+    const result=model(root)
+    const module=result.modules.find(item=>item.id==="module:shipping")
+    assert.deepEqual(module?.imports,["module:rates"])
+    assert.deepEqual(module?.exports,["port:shipping/inbound/Quote"])
+    const port=result.ports.find(item=>item.id==="port:shipping/inbound/Quote")
+    assert.ok(Array.isArray(port?.methods))
+    assert.equal(port.methods[0]?.name,"execute")
+    assert.equal(port.methods[0]?.outputs.length,1)
+    for (const registration of [...result.routes,...result.tools]) {
+      const input=result.types.find(type=>type.id===registration.inputTypeId)
+      const output=result.types.find(type=>type.id===registration.outputTypeId)
+      assert.deepEqual((input?.fields as {name:string}[])?.map(field=>field.name),["value"])
+      assert.deepEqual((output?.fields as {name:string}[])?.map(field=>field.name),["result"])
+    }
+    assert.equal(result.routes.length,1)
+    assert.equal(result.tools.length,1)
+  } finally {fs.rmSync(root,{recursive:true,force:true})}
+})

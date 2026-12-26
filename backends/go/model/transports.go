@@ -334,10 +334,22 @@ func (r *reader) transportTypes(pkg *packages.Package, module, transport string,
 		input, output = 2, 1
 	}
 	if signature.Params().Len() > input {
-		entity["inputTypeId"] = r.describeType(module, "wire", signature.Params().At(input).Type())
+		typ := signature.Params().At(input).Type()
+		if transport == "http" {
+			typ = humaBodyType(typ)
+		}
+		if typ != nil && !standardControlType(typ) {
+			entity["inputTypeId"] = r.describeType(module, "wire", typ)
+		}
 	}
 	if signature.Results().Len() > output+1 {
-		entity["outputTypeId"] = r.describeType(module, "wire", signature.Results().At(output).Type())
+		typ := signature.Results().At(output).Type()
+		if transport == "http" {
+			typ = humaBodyType(typ)
+		}
+		if typ != nil && !standardControlType(typ) {
+			entity["outputTypeId"] = r.describeType(module, "wire", typ)
+		}
 	}
 }
 

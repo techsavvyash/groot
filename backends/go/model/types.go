@@ -173,3 +173,30 @@ func (r *reader) fields(module, space string, record *types.Struct) []row {
 	}
 	return fields
 }
+
+func standardControlType(t types.Type) bool {
+	t = types.Unalias(t)
+	if types.Identical(t, types.Universe.Lookup("error").Type()) {
+		return true
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
+}
+
+func humaBodyType(t types.Type) types.Type {
+	t = types.Unalias(t)
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	record, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	for index := 0; index < record.NumFields(); index++ {
+		field := record.Field(index)
+		if field.Name() == "Body" && reflect.StructTag(record.Tag(index)).Get("json") != "-" {
+			return field.Type()
+		}
+	}
+	return nil
+}
