@@ -78,6 +78,38 @@ func TestGeneratedOperationOptions(t *testing.T) {
 		!strings.Contains(string(projected), `"value":"create_payment"`) {
 		t.Fatalf("custom public name changed the canonical operation: %s", projected)
 	}
+	var graph struct {
+		Routes []struct{ ID, InputTypeID string }
+		Types  []struct {
+			ID     string
+			Fields []struct {
+				Name     string
+				Optional bool
+			}
+		}
+	}
+	data, err := json.Marshal(native)
+	must(t, err)
+	must(t, json.Unmarshal(data, &graph))
+	var lookupType string
+	for _, route := range graph.Routes {
+		if route.ID == "route:payments/lookup" {
+			lookupType = route.InputTypeID
+		}
+	}
+	valueFound := false
+	for _, shape := range graph.Types {
+		if shape.ID != lookupType {
+			continue
+		}
+		for _, field := range shape.Fields {
+			valueFound = valueFound || field.Name == "value" && !field.Optional
+		}
+	}
+	if !valueFound {
+		t.Fatalf("required lookup query field missing from IR: %s", lookupType)
+	}
+
 	api, tools, err := contracts.Export(".")
 	must(t, err)
 	var spec struct {

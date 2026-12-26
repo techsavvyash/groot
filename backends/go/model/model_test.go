@@ -86,8 +86,8 @@ import (
  "`+groot+`/config"
 )
 type Envelope[T any] struct{Items []T `+"`json:\"items\"`"+`}
-type LineItem struct{Amount string `+"`json:\"amount\"`"+`}
-type ChargeInput struct{Body Envelope[LineItem]}
+type LineItem struct{Amount string `+"`json:\"amount\" enum:\"city,remote\"`"+`; Maybe string `+"`json:\"maybe\" nullable:\"true\"`"+`; Never *string `+"`json:\"never\" nullable:\"false\"`"+`}
+type ChargeInput struct{Body Envelope[LineItem]; RequestID string `+"`header:\"X-Request-ID\"`"+`}
 type ChargeOutput struct{Body struct{Amount int64 `+"`json:\"amount\"`"+`}}
 func RegisterCharge(api huma.API, charge inbound.Charge, settings config.Snapshot){
  huma.Register(api,huma.Operation{OperationID:"submit_payment",Method:http.MethodPost,Path:root.Prefix.Get(settings)+"/payments",Metadata:map[string]any{"groot.dev/operationId":"operation:payments/charge"}},
@@ -146,6 +146,9 @@ func RegisterCharge(server *mcp.Server,charge inbound.Charge){
 	if string(raw) != want || route["method"] != "POST" {
 		t.Errorf("symbolic route = %s", raw)
 	}
+	if !strings.Contains(fmt.Sprint(document["incomplete"]), "types") {
+		t.Fatal("mixed body and header input must mark the type projection incomplete")
+	}
 	request := find("types", route["inputTypeId"].(string))
 	requestFields := request["fields"].([]any)
 	items := requestFields[0].(map[string]any)
@@ -155,6 +158,13 @@ func RegisterCharge(server *mcp.Server,charge inbound.Charge){
 		line["fields"].([]any)[0].(map[string]any)["name"] != "amount" {
 		t.Fatalf("wrong instantiated Huma body shape: request=%v list=%v line=%v", request, list, line)
 	}
+	fields := line["fields"].([]any)
+	enum := find("types", fields[0].(map[string]any)["typeId"].(string))
+	if enum["kind"] != "enum" || fmt.Sprint(enum["values"]) != "[city remote]" ||
+		fields[1].(map[string]any)["nullable"] != true || fields[2].(map[string]any)["nullable"] != false {
+		t.Fatalf("Huma enum or nullable overrides lost: %v %v", enum, fields)
+	}
+
 	tool := find("tools", "tool:payments/charge")
 	if tool["operationId"] != route["operationId"] {
 		t.Fatal("transports do not share the operation")

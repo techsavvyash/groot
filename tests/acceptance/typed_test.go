@@ -177,10 +177,13 @@ func checkTypedFacts(t *testing.T, data []byte) {
 	type field struct {
 		Name, TypeID       string
 		Optional, Nullable bool
+		Constraints        map[string]float64
 	}
 	type shape struct {
 		ID, Kind, BaseTypeID, ElementTypeID string
 		Fields                              []field
+		Values                              []string
+		Constraints                         map[string]float64
 	}
 	var doc struct {
 		Routes, Tools []endpoint
@@ -234,8 +237,14 @@ func checkTypedFacts(t *testing.T, data []byte) {
 	if lines.Kind != "list" {
 		t.Fatalf("nested array not represented %+v", lines)
 	}
-	need(lines.ElementTypeID, "sku")
-	need(lines.ElementTypeID, "zone")
+	sku := need(lines.ElementTypeID, "sku")
+	if sku.Constraints["minLength"] != 3 && resolve(sku.TypeID).Constraints["minLength"] != 3 {
+		t.Errorf("SKU minimum length not represented: %+v", sku)
+	}
+	zone := resolve(need(lines.ElementTypeID, "zone").TypeID)
+	if zone.Kind != "enum" || strings.Join(zone.Values, ",") != "city,remote" {
+		t.Errorf("zone enum not represented: %+v", zone)
+	}
 	need(need(route.OutputTypeID, "receipt").TypeID, "count")
 	need(tool.InputTypeID, "parcel")
 	need(tool.OutputTypeID, "label")

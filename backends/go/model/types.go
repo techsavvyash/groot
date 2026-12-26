@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"go/types"
+	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -47,11 +49,16 @@ func (r *reader) describeType(module, space string, t types.Type) string {
 		}
 	}
 	id := "type:" + module + "/" + space + "/" + typeSuffix(t)
+	publicSpace := space
+	if space == "huma" {
+		publicSpace = "wire"
+		id = "type:" + module + "/wire/http/" + typeSuffix(t)
+	}
 	if r.types[id] != nil {
 		return id
 	}
 	entity := row{
-		"id": id, "moduleId": "module:" + module, "space": space, "kind": "opaque",
+		"id": id, "moduleId": "module:" + module, "space": publicSpace, "kind": "opaque",
 		"name": types.TypeString(t, func(pkg *types.Package) string { return pkg.Name() }), "evidence": "native",
 	}
 	r.types[id] = entity
@@ -66,7 +73,7 @@ func (r *reader) describeType(module, space string, t types.Type) string {
 		}
 		// Wire payloads need the instantiated shape, with concrete type
 		// arguments already substituted by go/types.
-		if named.TypeArgs().Len() > 0 && space != "wire" {
+		if named.TypeArgs().Len() > 0 && space == "domain" {
 			var arguments []string
 			for index := 0; index < named.TypeArgs().Len(); index++ {
 				arguments = append(arguments, r.describeType(module, space, named.TypeArgs().At(index)))
@@ -119,7 +126,7 @@ func (r *reader) fields(module, space string, record *types.Struct) []row {
 		tag := reflect.StructTag(record.Tag(index))
 		name := field.Name()
 		optional := false
-		if space == "wire" {
+		if space == "wire" || space == "huma" || space == "parameters" {
 			jsonName, spec, _ := strings.Cut(tag.Get("json"), ",")
 			if jsonName == "-" {
 				continue
@@ -137,13 +144,54 @@ func (r *reader) fields(module, space string, record *types.Struct) []row {
 				optional = true
 			}
 		}
+		if space == "parameters" {
+			var location string
+			name, location = humaParameter(tag)
+			if location == "" {
+				continue
+			}
+			optional = location != "path" && tag.Get("required") != "true"
+		}
 		nullable := false
 		switch field.Type().Underlying().(type) {
 		case *types.Pointer, *types.Slice, *types.Map, *types.Interface:
 			nullable = true
 		}
+		fieldSpace := space
+		if space == "parameters" {
+			fieldSpace = "huma"
+		}
+		fieldType := field.Type()
+		if space == "huma" || space == "parameters" {
+			switch tag.Get("nullable") {
+			case "true":
+				nullable = true
+			case "false":
+				nullable = false
+			default:
+				if _, ptr := field.Type().Underlying().(*types.Pointer); ptr && optional && strings.Contains(tag.Get("json"), ",omitempty") {
+					nullable = false
+				}
+			}
+			if pointer, ok := fieldType.Underlying().(*types.Pointer); ok && !nullable {
+				fieldType = pointer.Elem()
+			}
+		}
+		typeID := r.describeType(module, fieldSpace, fieldType)
+		if space == "huma" || space == "parameters" {
+			if enum := tag.Get("enum"); enum != "" {
+				if values, ok := humaEnum(field.Type(), enum); ok {
+					hash := sha256.Sum256([]byte(typeID + "|" + enum))
+					base := typeID
+					typeID = fmt.Sprintf("type:%s/wire/http/enum-%x", module, hash[:10])
+					r.types[typeID] = row{"id": typeID, "moduleId": "module:" + module, "space": "wire", "kind": "enum", "baseTypeId": base, "values": values, "evidence": "native"}
+				} else {
+					r.incomplete["types"] = true
+				}
+			}
+		}
 		entity := row{
-			"name": name, "typeId": r.describeType(module, space, field.Type()), "optional": optional, "nullable": nullable,
+			"name": name, "typeId": typeID, "optional": optional, "nullable": nullable,
 		}
 		constraints := row{}
 		for _, key := range []string{"minimum", "maximum", "minLength", "maxLength"} {
@@ -201,4 +249,82 @@ func humaBodyType(t types.Type) types.Type {
 		}
 	}
 	return nil
+}
+
+func humaParameter(tag reflect.StructTag) (string, string) {
+	for _, location := range []string{"path", "query", "header", "cookie"} {
+		if value := tag.Get(location); value != "" && value != "-" {
+			name, _, _ := strings.Cut(value, ",")
+			return name, location
+		}
+	}
+	return "", ""
+}
+
+func humaEnum(t types.Type, enum string) ([]any, bool) {
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	scalar, ok := t.Underlying().(*types.Basic)
+	if !ok {
+		return nil, false
+	}
+	var values []any
+	for raw := range strings.SplitSeq(enum, ",") {
+		var value any
+		var err error
+		switch {
+		case scalar.Info()&types.IsString != 0:
+			value = raw
+		case scalar.Info()&types.IsBoolean != 0:
+			value, err = strconv.ParseBool(raw)
+		case scalar.Info()&types.IsUnsigned != 0:
+			value, err = strconv.ParseUint(raw, 10, 64)
+		case scalar.Info()&types.IsInteger != 0:
+			value, err = strconv.ParseInt(raw, 10, 64)
+		case scalar.Info()&types.IsFloat != 0:
+			n, parseErr := strconv.ParseFloat(raw, 64)
+			if math.IsNaN(n) || math.IsInf(n, 0) {
+				return nil, false
+			}
+			value, err = n, parseErr
+		default:
+			return nil, false
+		}
+		if err != nil {
+			return nil, false
+		}
+		if !slices.Contains(values, value) {
+			values = append(values, value)
+		}
+	}
+	return values, true
+}
+
+func (r *reader) humaInput(module string, t types.Type) string {
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	record, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return ""
+	}
+	body := humaBodyType(t)
+	for i := range record.NumFields() {
+		field := record.Field(i)
+		_, location := humaParameter(reflect.StructTag(record.Tag(i)))
+		if field.Embedded() || field.Name() == "RawBody" || body != nil && location != "" {
+			r.incomplete["types"] = true
+		}
+	}
+	if body != nil {
+		return r.describeType(module, "huma", body)
+	}
+	params := r.fields(module, "parameters", record)
+	if len(params) == 0 {
+		return ""
+	}
+	id := "type:" + module + "/wire/http/parameters/" + typeSuffix(t)
+	r.types[id] = row{"id": id, "moduleId": "module:" + module, "space": "wire", "kind": "record", "fields": params, "evidence": "native"}
+	return id
 }

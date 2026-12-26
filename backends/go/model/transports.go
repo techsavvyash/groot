@@ -408,19 +408,22 @@ func (r *reader) transportTypes(pkg *packages.Package, module, transport string,
 	if signature.Params().Len() > input {
 		typ := signature.Params().At(input).Type()
 		if transport == "http" {
-			typ = humaBodyType(typ)
-		}
-		if typ != nil && !standardControlType(typ) {
+			if id := r.humaInput(module, typ); id != "" {
+				entity["inputTypeId"] = id
+			}
+		} else if !standardControlType(typ) {
 			entity["inputTypeId"] = r.describeType(module, "wire", typ)
 		}
 	}
 	if signature.Results().Len() > output+1 {
 		typ := signature.Results().At(output).Type()
+		space := "wire"
 		if transport == "http" {
 			typ = humaBodyType(typ)
+			space = "huma"
 		}
 		if typ != nil && !standardControlType(typ) {
-			entity["outputTypeId"] = r.describeType(module, "wire", typ)
+			entity["outputTypeId"] = r.describeType(module, space, typ)
 		}
 	}
 }
