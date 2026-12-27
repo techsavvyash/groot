@@ -101,6 +101,14 @@ A request with `quantity` and `unit_paise` goes through the existing pricing ser
 
 Review all derived fields before publishing. For ambiguous methods, sensitive data or a custom composition, define the public contract and mapping explicitly. In Go, edit the Huma structs and handler. In Effect, export `Input` and `Output` schemas, `handle` and optional `Metadata` with public names and failures. A project pinned to an earlier Effect runtime may need [a runtime upgrade](quickstart.md#upgrade-a-pinned-runtime) and `npm ci` for finite numeric schemas.
 
+### Repair missing wiring
+
+A missing generated injector or composition can make an otherwise valid service look incomplete. `groot check --json` identifies a missing tracked output with `GRT201` and its path. Run `groot wire` from the project root. Groot rebuilds the missing files in a temporary directory, checks the new wiring and the authored workflows there, and publishes the validated files together.
+
+If you edited an owned generated file, save your work and move the intended behavior into the source declaration or handler first. Editing a generated file does not give Groot permission to overwrite it. Keep the ownership records in version control. If there is too little evidence to reconstruct a missing record, restore it from the project history.
+
+In an Effect module, remove an entry from `registrations.ts` to disable a typed route temporarily. Leave the handler in place. Restoring that entry re-enables the route. If you retire the handler too, `groot wire` updates the generated controller exports that it owns. Review related workflows and the application declaration, then run `groot contracts export` and `groot contracts check`.
+
 ## Build and move the service
 
 ```sh

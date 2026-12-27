@@ -133,6 +133,10 @@ The generator derives the new wire format from the port signature. POST `{"quant
 
 Review `application.yaml` alongside any native changes. The [full IR](ir-v2.md) flags workflows as incomplete until the new operations have workflow declarations. An earlier claim of complete coverage cannot silently cover a new route.
 
+### Recover from a missing generated file
+
+If `groot check --json` reports `GRT201` for `cmd/service/wire_gen.go` or `src/bootstrap/composition.generated.ts`, run `groot wire`. The [repair checks](generation.md#repair-missing-wiring) run against the reconstructed project before your checkout changes. A broken workflow still fails validation. Fix its operation reference and retry.
+
 ## 6. Switch to PostgreSQL
 
 The memory catalog is the default. To try durable storage, use a disposable PostgreSQL database and inspect `migrations/001_invoices_payment_plans.sql`. The migration creates a table with a primary key on `payments`, restricts counts to 1 through 120 and seeds 1 and 3. Reapplying a verified migration leaves subsequent catalog edits intact.

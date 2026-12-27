@@ -265,6 +265,9 @@ func checkDevInPlace(manifest project.Manifest, launch launchOptions) error {
 	if err := verifyPinnedRuntime(manifest); err != nil {
 		return err
 	}
+	if err := checkWiringPresence(manifest.Language, false); err != nil {
+		return err
+	}
 	var model modelquery.Record
 	if launch.selected {
 		var err error

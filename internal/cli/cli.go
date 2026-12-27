@@ -156,6 +156,9 @@ func Run(args []string) error {
 		if err := verifyPinnedRuntime(manifest); err != nil {
 			return err
 		}
+		if err := checkWiringPresence(manifest.Language, false); err != nil {
+			return err
+		}
 		evidence, err := checkAuthoredModel(".", manifest.Language)
 		if err != nil {
 			return err
@@ -198,6 +201,9 @@ func Run(args []string) error {
 		}
 		var evidence modelEvidence
 		if args[0] != "wire" {
+			if err := checkWiringPresence(manifest.Language, asJSON); err != nil {
+				return err
+			}
 			evidence, err = checkAuthoredModel(".", manifest.Language)
 			if err != nil {
 				if asJSON {

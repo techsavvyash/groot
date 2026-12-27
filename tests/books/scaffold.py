@@ -94,6 +94,11 @@ def verify_repair(cli, root, env, language):
     assert marker + "\n" in valid
     original = snapshot(root)
     output.unlink()
+    check = subprocess.run([cli, "check", "--json"], cwd=root, env=env, capture_output=True, text=True, timeout=240)
+    assert check.returncode, check.stdout
+    diagnostic, = json.loads(check.stdout)
+    assert diagnostic["rule"] == "GRT201" and diagnostic["file"] == output.relative_to(root).as_posix(), diagnostic
+    assert "groot wire" in diagnostic["remediation"], diagnostic
     notes.write_text(valid.replace(marker, "operationId: operation:invoices/no-such-operation", 1))
     invalid = snapshot(root)
     result = subprocess.run([cli, "wire"], cwd=root, env=env, capture_output=True, text=True, timeout=240)

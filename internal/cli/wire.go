@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	backend "github.com/techsavvyash/groot/backends/go"
@@ -27,6 +29,54 @@ var ownedWire = []string{"cmd/service/wire.go", "cmd/service/wire_gen.go"}
 func wireDigest(file filetree.File) string {
 	hash := sha256.Sum256(file.Data)
 	return hex.EncodeToString(hash[:])
+}
+
+// Report missing owned outputs before model extraction. With no composition
+// the model would otherwise blame the user's workflow or Go dependencies.
+func checkWiringPresence(language string, asJSON bool) error {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	ledger := wireLedger
+	if language == "typescript" {
+		ledger = ".groot-generated.json"
+	}
+	file, err := filetree.Read(root, ledger)
+	if err != nil || !file.Exists() {
+		return err
+	}
+	var outputs map[string]string
+	if language == "go" {
+		var record struct{ Files map[string]string }
+		if json.Unmarshal(file.Data, &record) == nil {
+			outputs = record.Files
+		}
+	} else {
+		_ = json.Unmarshal(file.Data, &outputs)
+	}
+	for _, path := range slices.Sorted(maps.Keys(outputs)) {
+		if language == "go" {
+			if !slices.Contains(ownedWire, path) {
+				continue
+			}
+		} else if path != ".groot.json" && path != "src/bootstrap/composition.generated.ts" &&
+			path != "src/settings.ts" && path != "src/index.ts" && !generatedControllerPath.MatchString(path) {
+			continue
+		}
+		if _, err := root.Lstat(filepath.FromSlash(path)); !errors.Is(err, os.ErrNotExist) {
+			continue // The regular native checks handle invalid files and ledgers.
+		}
+		message := fmt.Sprintf("Missing generated file %s. Run groot wire to restore it.", path)
+		if asJSON {
+			if err := writeConfigJSON([]map[string]string{{"rule": "GRT201", "file": path, "remediation": message}}); err != nil {
+				return err
+			}
+		}
+		return fmt.Errorf("GRT201 %s", message)
+	}
+	return nil
 }
 
 func wireOwnership(root *os.Root) (map[string]filetree.File, filetree.File, error) {
