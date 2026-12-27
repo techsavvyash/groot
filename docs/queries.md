@@ -65,6 +65,9 @@ A local file takes precedence over a Git reference with the same name. `REF:path
 | A workflow step or an edge changes | Check the new ordering, compensation and transaction boundaries. |
 | A public address depends on a changed default | A different or withdrawn default can move the HTTP path or MCP tool even though its expression stayed the same. |
 | An input field becomes mandatory | Older callers may omit it. |
+| An input field disappears | Closed HTTP and MCP requests reject clients still sending that field, even if it used to be optional. |
+| A section becomes incomplete or an error diagnostic count rises | The release gate fails under `analysis`. Check whether the compiler lost evidence about a public contract. |
+| Operation kind, ports or physical schema version change | Review the declaration and its consumers. These changes alone are advisory. |
 | A response field disappears | Clients may require it, even if the request is unchanged. |
 | A new response enum value appears | A linked consumer that declares a closed accepted set must include the new value. |
 | A required configuration key applies more broadly | Removing its condition or selecting its provider by default can require a new deployment value. |
@@ -75,7 +78,9 @@ A local file takes precedence over a Git reference with the same name. `REF:path
 | A column narrows or a migration loses reversibility | Groot follows nested record types even if the type IDs stay the same. Review preservation of existing data and the rollback window. |
 | A span or a health check changes | Check dashboards and probes. This appears under operational changes. |
 
-Use `groot storage check` to validate the logical record, port, scope, key fields, physical representation, indexes and migration references when declared. This is a structural check. A real storage adapter still needs contract tests, concurrent writes and recovery exercises.
+Inspect the `section` of each change in JSON output. A breaking `analysis` result means the comparison lost evidence. A breaking `wire` result identifies a contract change. An unchanged partial model still compares equal to itself, so review `incomplete` in both snapshots. Repeated references to a shared type report the changed definition at the first deterministic path for each contract and direction.
+
+Use `groot storage check` to validate the logical record, port, scope, key fields, physical representation, indexes and migration references when declared. Use a storage ID or its outbound port ID to check a specific store. Unknown IDs, ambiguous matches and an empty incomplete inventory fail the check. An explicitly complete empty inventory is valid. This is a structural check. A real storage adapter still needs contract tests, concurrent writes and recovery exercises.
 
 ## Inspect several applications together
 
@@ -120,7 +125,7 @@ groot diff --workspace --base groot.workspace.json --json
 groot diff --workspace --base HEAD:groot.workspace.json --fail-on breaking
 ```
 
-Workspace diffs match services by application name and qualify changed IDs with it. Output compatibility uses incoming links from the baseline, so relaxing a current consumer's accepted set does not erase a change for release candidates still using the old consumer contract.
+Workspace diffs match services by application name and qualify changed IDs with it. Impact analysis follows links through the matching enabled HTTP route or MCP tool, including its wire types and configured address. A consumer pinned to version 1 does not block a response enum extension isolated to version 2. Output compatibility uses incoming links from the baseline, so relaxing a current consumer's accepted set does not erase a change for release candidates still using the old consumer contract.
 
 Associate the [workspace schema](https://groot-docs.vercel.app/spec/workspace/v1/workspace.schema.json) with `groot.work.yaml` in your editor. Workspace graphs qualify local IDs with the application name. HTTP and MCP links require a published operation on the requested transport. Queue links require a declared channel and a matching event. A link addressed to a queue operation requires that event to name the operation as a consumer. Workspace checks reject unknown transports when the IR has no verification rules for them. When an incoming link declares `accepts`, all finite values in the target response or event payload must be accepted. A link without `accepts` carries no evidence about which values its consumer can handle. These checks use declared dependencies; arbitrary calls in application code are outside the graph.
 

@@ -17,6 +17,7 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [Planning, generation and delivery](https://github.com/techsavvyash/groot/issues/9)
 - [Storage, reliability and recovery](https://github.com/techsavvyash/groot/issues/10)
 - [Books developer experience and language parity](https://github.com/techsavvyash/groot/issues/11)
+- [IR stability and fuzz testing](https://github.com/techsavvyash/groot/issues/12)
 
 ## Which design applies?
 
@@ -40,6 +41,32 @@ GROOT_VERIFY_POSTGRES=1 ./scripts/verify.sh --published "$(git rev-parse HEAD)"
 
 The published check fetches a fresh GitHub clone, verifies the selected revision is on `main`, runs the native and integration suites and installs two revisions to test runtime upgrades and rollback. Use `./scripts/verify.sh --clean` to check a local working copy. A local run can skip database tests if server binaries are missing. Setting `GROOT_VERIFY_POSTGRES=1` makes missing server tools an error.
 
+## Run IR fuzzing
+
+From the framework checkout, run a short campaign across all IR targets, or isolate an individual property. The budget applies to **each** target. The default is 30 seconds and two workers per target. Use a count ending in `x` to bound executions.
+
+```sh
+./scripts/fuzz-ir.sh 5s
+./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility
+GROOT_FUZZ_WORKERS=1 ./scripts/fuzz-ir.sh 2m FuzzValidateFixture
+node --test backends/typescript/test/ir-mutations.test.ts
+```
+
+The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, model, query, CLI and Go projection packages. Each run stops on failure. Go prints the reproducer command and normally saves a minimized input under the affected package's `testdata/fuzz` directory. Preserve a failing input or turn it into a small regression test before fixing the implementation. Run the reproducer, the full package tests and the affected fuzz target again.
+
+| Boundary | What the tests check |
+| --- | --- |
+| JSON, YAML and exact numbers | Reject ambiguous keys and malformed Unicode. Compare decimal bounds with an independent rational calculation. An accepted number must survive serialization without changing value. |
+| Provider and application snapshots | Mutate published Go and Effect examples. Require deterministic validation, stable repeated builds and unchanged inputs. Compare the public schema with compiler acceptance for both versions. |
+| Native type extraction | Project recursive Go types and mutate 64 seeded TypeScript HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |
+| Workflows and graphs | Check transaction state on every generated path. Compare reverse impact against an independent transitive closure. |
+| Compatibility | Compare old and new request domains, response guarantees, shared recursive types, workspace registrations and release decisions. Verify both Books applications against a simulated older client. |
+
+`go test ./...` replays the Go seeds and saved regression inputs. `npm test` runs the seeded TypeScript mutations. Set `GROOT_FUZZ_TIME=30s` when running `./scripts/verify.sh` to include a fresh Go campaign. A passing campaign covers the generated cases for the selected budget. Keep service-specific compatibility and migration tests in the release process.
+
+## Verified scenarios
+
+- [x] **Check IR boundaries.** The Go and Effect conformance fixtures pass the public schemas and compiler. The Books compatibility test compares each application with its packaged snapshot, then verifies that removing an optional field from a strict HTTP or MCP request fails the breaking-change gate.
 - [x] **Create and serve.** The Go lifecycle test in `cmd/groot/integration_test.go` generates Shipping, checks stale wiring, verifies a real quote by HTTP and MCP and checks termination. The TypeScript test in `tests/acceptance/typescript_test.go` builds a temporary app, checks its IR, probes health and OpenAPI, lists MCP tools and compares the HTTP and MCP quote.
 - [x] **Inspect explicit exports.** `tests/conformance/check.py` compares two real payments projections against separate goldens and a common graph. It checks schema failures and graph failures separately. The two ports belong to one provider. Legacy Wire sets can be absent. An empty export list says nothing about constructor requirements.
 - [x] **Exercise native lifetimes.** Go runtime tests cover cancellation, listener failure and stdio. TypeScript provider tests cover shared identity, isolated graphs, ambiguous registrations and cleanup after failed acquisition. These tests cover different failure paths.

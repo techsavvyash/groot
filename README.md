@@ -101,6 +101,8 @@ GROOT_ACCEPTANCE=1 go test -count=1 -timeout 40m ./tests/acceptance
 
 Run `./scripts/verify.sh --clean` for the full checkout test on Unix. Use `./scripts/verify.sh --published` to repeat it against the same revision cloned from GitHub in a temporary directory. For database tests, put PostgreSQL server tools on PATH or set `GROOT_PG_BINDIR`. Set `GROOT_VERIFY_POSTGRES=1` to require those tools. The [storage tests](tests/storage/README.md) start disposable, private clusters.
 
+The [IR stability tests](docs/implementation.md#run-ir-fuzzing) replay regression cases during ordinary Go tests. Run `./scripts/fuzz-ir.sh 30s` to explore new inputs for 30 seconds per target, or `./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility` for a focused run. The TypeScript backend runs its seeded transport mutations in `npm test`.
+
 ## Commands and checks
 
 Run commands from the service directory containing `go.mod` or the generated `package.json`. You can also run `plan` and `apply` from the parent directory of a new service.

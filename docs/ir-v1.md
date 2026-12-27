@@ -48,6 +48,8 @@ The document answers which providers export which ports. It makes no claim that 
 
 This version is closed. Additional fields or semantics require a new version and fixture set. Readers must explicitly support a version before accepting it. A change in the meaning of an existing field requires a major version. CLI and runtime releases are versioned independently.
 
+Readers expect one UTF-8 JSON document. Use the exact spelling and case of each member. An escaped key and its equivalent unescaped key count as the same member. Duplicate keys, lone UTF-16 surrogates and unknown members fail decoding.
+
 ## Conformance
 
 Run `python3 tests/conformance/check.py` from the repository after installing npm workspace dependencies and Python's `jsonschema` package. The suite compares equivalent declarations across languages and exercises invalid documents. Schema validation alone cannot check that two different providers claim the same port.

@@ -100,6 +100,12 @@ Each section is an array. Inspect `incomplete` before using an empty array to in
 | What can call this operation? | Follow each route or tool to its host and operation. Check permissions, error IDs and each transport's input and output types separately. |
 | Is a change safe? | Compare the same semantic IDs across snapshots. A move changes evidence. A change in a required request field changes a contract. Check incompleteness on both sides. |
 
+### Read and validate a snapshot
+
+Groot accepts one UTF-8 JSON document per snapshot. Duplicate object members, invalid Unicode, unknown fields and mis-cased envelope keys fail validation. The reader limits nested JSON containers and authored YAML collections to 256 levels. Type references are IDs, so recursive types do not require nested copies of their definitions.
+
+Every requirement in a complete binding inventory needs one binding or a diagnostic explaining its failure. An unrelated diagnostic cannot account for a missing binding. A port may have distinct overloads. Repeating the same signature is an error. An `atomicWith` reference must name another store, an operation or an event in the same application.
+
 ### Declare which sections are complete
 
 A native module's `groot.model.yaml` may include `covers`. It is a source-level claim, so consumers of IR 2.0 still read the standard `incomplete` list. The following module explicitly declares that it publishes no events, depends on no remote links and adds no application-specific telemetry.
@@ -157,7 +163,7 @@ The [shared type example](https://github.com/techsavvyash/groot/blob/main/tests/
 | `result` | Reference the success type and error type separately through `successTypeId` and `errorTypeId`. |
 | `unknown` | Record a safe `reason` for missing information. |
 
-Use exact decimal strings for constraints that cannot be represented by a JSON number without precision loss in the target client. An authored type adds a reviewable assertion. It does not change native serialization.
+Use quoted decimal strings for `min` and `max` constraints requiring more precision than a JSON client supports. For example, write `min: "0.10000000000000001"` in `groot.model.yaml`. Groot preserves whole numbers in the signed 64-bit range, including `9007199254740993.0`. Other numeric tokens must retain their decimal value when serialized. A lossy value fails inspection. Go HTTP bounds can preserve the exact source tag in the IR even when Huma rounds its runtime representation. TypeScript schema and configuration declarations must use portable JavaScript numbers. A domain literal that the TypeScript checker reports as non-finite or an unsafe integer is recorded as unknown. An authored type adds a reviewable assertion. It does not change native serialization.
 
 ### Evidence for behavior
 
@@ -184,6 +190,6 @@ python3 tests/model/contract.py
 python3 tests/model/native.py
 ```
 
-The first command protects the existing public format. The second checks valid and invalid cases across the richer fixtures and compares their portable facts. The third generates two real services, checks both projections, and rejects conflicts and dangling references. It includes deployment YAML and initialization code that would fail if executed.
+The first command protects the existing public format. The second checks the richer fixtures against the schema and compiler and compares their portable facts. See [IR fuzzing](implementation.md#run-ir-fuzzing) for mutation and round-trip tests. The third generates two real services, checks both projections, and rejects conflicts and dangling references. It includes deployment YAML and initialization code that would fail if executed.
 
 [Compiler](compiler.md) · [Typed configuration](configuration.md) · [Verification](implementation.md)
