@@ -96,7 +96,9 @@ tar -xf "$stage/source.tar" -C "$stage/source"
     GOWORK=off go build -mod=readonly -trimpath -buildvcs=false \
         -ldflags="-X github.com/techsavvyash/groot/internal/toolkit.Revision=$commit" \
         -o "$stage/groot" ./cmd/groot
-    npm ci --ignore-scripts --no-audit --no-fund
+    # Install the compiler and runtime workspaces. The root's test-only
+    # Heimdall SDK is optional for applications and needs a newer Node.js.
+    npm ci --workspaces --include-workspace-root=false --ignore-scripts --no-audit --no-fund
     npm run build --workspace @groot/typescript-runtime
     if [ -d runtimes/typescript-storage ]; then
         npm run build --workspace @groot/typescript-storage

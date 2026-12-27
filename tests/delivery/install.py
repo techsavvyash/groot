@@ -122,6 +122,7 @@ def main():
         keep = prefix / "keep"
         keep.write_text("unrelated data")
         run(work, env, entry, "--prefix", prefix, "--revision", revision)
+        assert not (prefix / "lib/groot" / revision / "node_modules/@techsavvyash/heimdall-sdk").exists()
         run(work, env, entry, "--prefix", prefix, "--revision", "not-a-real-revision", fail=True)
         binary = prefix / "bin/groot"
         binary_data = binary.read_bytes()

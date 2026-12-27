@@ -33,7 +33,17 @@ test("rejects indirect domain dependencies, unmanaged execution and private cros
       `import * as Effect from "effect/Effect"; import { Other } from "../../shipping/ports/inbound/other.js"; Effect.runSync(Effect.succeed(1)); export { Other }`,
     )
     put("shipping/ports/inbound/other.ts", `export class Other {}`)
+    put("payments/domain/actor.ts", 'import type { Heimdall } from "@techsavvyash/heimdall-sdk"')
+    put("payments/app/authorization.ts", 'export { Heimdall } from "@techsavvyash/heimdall-sdk/effect"')
+    put("payments/ports/outbound/identity.ts", 'export const fake = () => import("@techsavvyash/heimdall-sdk/testing")')
+    put("payments/adapters/inbound/http.ts", 'import type { Heimdall } from "@techsavvyash/heimdall-sdk"')
     const diagnostics = check(root)
+    assert.deepEqual(diagnostics.filter(d => d.rule === "GRT101" && d.chain.at(-1)?.startsWith("@techsavvyash/heimdall-sdk"))
+      .map(d => d.file).sort(), [
+      "src/modules/payments/app/authorization.ts",
+      "src/modules/payments/domain/actor.ts",
+      "src/modules/payments/ports/outbound/identity.ts",
+    ])
     assert.ok(
       diagnostics.some(
         (d) => d.rule === "GRT101" && d.chain.at(-1) === "node:http",

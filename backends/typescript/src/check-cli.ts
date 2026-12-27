@@ -286,6 +286,7 @@ export function check(root: string, sharedProgram?: ts.Program): Diagnostic[] {
         }
         const external = edge.spec.replace(/^node:/, "")
         const ioDependency =
+          /^@techsavvyash\/heimdall-sdk(?:\/|$)/.test(external) ||
           /^(?:fs(?:\/|$)|http(?:\/|$)|https(?:\/|$)|net(?:\/|$)|tls(?:\/|$)|dgram(?:\/|$)|child_process(?:\/|$)|worker_threads(?:\/|$)|dns(?:\/|$)|pg(?:\/|$)|@effect\/platform|@opentelemetry\/|@modelcontextprotocol\/|@groot\/)/.test(
             external,
           )
