@@ -72,7 +72,7 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 		}
 		manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled = profile.HTTP, profile.MCP
 	}
-	plan, err := inspect(root, manifest, environment, src)
+	plan, err := inspect(root, manifest, environment, src, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -126,6 +126,29 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 		}
 	}
 	return result.OpenAPI, result.Tools, nil
+}
+
+// AccessOperations projects canonical HTTP and MCP permissions without
+// invoking registration functions or executing any application code.
+func AccessOperations(root string) ([]string, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := project.Load(root)
+	if err != nil {
+		return nil, err
+	}
+	manifest.Transports.HTTP.Enabled = true
+	manifest.Transports.MCP.Enabled = true
+	plan, err := inspect(root, manifest, "", declarations.SourceReader{Loader: new(source.Loader)}, true)
+	if err != nil {
+		return nil, err
+	}
+	if plan.accessOperations == nil {
+		return []string{}, nil
+	}
+	return plan.accessOperations, nil
 }
 
 func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan *registrationPlan, annotations string, protectedAccess bool) (string, error) {

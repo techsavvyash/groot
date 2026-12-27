@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	gocheck "github.com/techsavvyash/groot/backends/go/analysis"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
@@ -263,6 +264,18 @@ func (r *analyzer) nativeRegistration(pkg *packages.Package, call *ast.CallExpr,
 	}
 	if len(values) == 0 {
 		return 0, r.fail(pkg, call, "registration calls unapproved native code")
+	}
+	if r.accessOperations != nil {
+		ids, diagnostic := gocheck.RegistrationAccess(r.root, pkg, call, r.accessRequirements[call])
+		if diagnostic != nil {
+			return 0, r.fail(pkg, call, diagnostic.Remediation)
+		}
+		if len(ids) == 0 {
+			return 0, r.fail(pkg, call, "registration requires a canonical access operation identity")
+		}
+		for _, id := range ids {
+			r.accessOperations[id] = true
+		}
 	}
 	for _, value := range values {
 		if err := r.checkUnique(pkg, call, rule, value); err != nil {

@@ -1,0 +1,64 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import { test } from "node:test"
+
+const example = path.resolve(import.meta.dirname,"../../../examples/books/typescript")
+const protocol = path.resolve(import.meta.dirname,"../src/protocol-cli.ts")
+
+test("access inventory matches actual composed roots and dependencies and fails closed", {timeout:60000}, () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(),"groot-access-inventory-"))
+  try {
+    const root = path.join(scratch,"books")
+    fs.cpSync(example,root,{recursive:true,filter:source=>!["node_modules","dist",".groot"].includes(path.basename(source))})
+    fs.symlinkSync(path.join(example,"node_modules"),path.join(root,"node_modules"),"dir")
+    const request = () => {
+      const result = spawnSync(process.execPath,[protocol,"request","access-operations",root],{encoding:"utf8",maxBuffer:4*1024*1024})
+      assert.equal(result.status,0,result.stderr)
+      return JSON.parse(result.stdout) as {error?:string;payload?:string}
+    }
+    const original = request()
+    assert.equal(original.error,undefined)
+    assert.deepEqual(JSON.parse(original.payload!),[
+      "operation:invoices/list-plans", "operation:invoices/plan-lister", "operation:invoices/plan-splitter",
+      "operation:invoices/preview", "operation:invoices/preview-plan",
+    ])
+
+    const app = path.join(root,"src/bootstrap/application.ts")
+    const originalApp = fs.readFileSync(app,"utf8")
+    fs.writeFileSync(path.join(root,"src/bootstrap/access.ts"),`export const policy = { authenticate: () => { throw new Error("PRIVATE_POLICY_CANARY") }, authorize: () => { throw new Error("PRIVATE_POLICY_CANARY") } }; throw new Error("PRIVATE_POLICY_CANARY")`)
+    fs.writeFileSync(app,`import { policy } from "./access.js"\n` + originalApp.replace("transports: Transports", "transports: Transports, access: policy"))
+    const protectedApp = request()
+    assert.equal(protectedApp.error,undefined)
+    assert.equal(protectedApp.payload,original.payload)
+    fs.writeFileSync(app,originalApp)
+
+    const transports = path.join(root,"src/bootstrap/transports.ts")
+    const originalTransports = fs.readFileSync(transports,"utf8")
+    fs.writeFileSync(transports,originalTransports.replace("Http.transport([...Registrations_invoices_http])", "Http.transport(dynamicRegistrations)") + '\nconst PRIVATE_SOURCE_CANARY = "do-not-report"\n')
+    const dynamic = request()
+    assert.ok(dynamic.error)
+    assert.equal(dynamic.payload,undefined)
+    assert.doesNotMatch(dynamic.error!,/PRIVATE_SOURCE_CANARY|do-not-report/)
+    fs.writeFileSync(transports,originalTransports)
+
+    const composition = path.join(root,"src/bootstrap/composition.generated.ts")
+    const originalComposition = fs.readFileSync(composition,"utf8")
+    fs.appendFileSync(composition,"// stale wiring\n")
+    const stale = request()
+    assert.ok(stale.error)
+    assert.equal(stale.payload,undefined)
+    fs.writeFileSync(composition,originalComposition)
+
+    for (const transport of ["http", "mcp"]) {
+      fs.writeFileSync(path.join(root,"src/modules/invoices/adapters/inbound",transport,"registrations.ts"),"export const Registrations = [] as const\n")
+    }
+    const wire = spawnSync(process.execPath,[path.resolve(import.meta.dirname,"../src/scaffold.ts"),"wire"],{cwd:root,encoding:"utf8"})
+    assert.equal(wire.status,0,wire.stderr)
+    const empty = request()
+    assert.equal(empty.error,undefined)
+    assert.deepEqual(JSON.parse(empty.payload!),[])
+  } finally { fs.rmSync(scratch,{recursive:true,force:true}) }
+})

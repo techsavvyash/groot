@@ -57,6 +57,8 @@ const usage = `Usage:
   groot contracts export|check [--json]
   groot wire
   groot check [--json]
+  groot access heimdall [--json]
+  groot access heimdall --check FILE [--json]
   groot test [--provider FAMILY=CANDIDATE | --all-providers]
   groot config list|schema|sync|validate|explain KEY|diff ENV ENV [--json] [--env ENV]
   groot dev [--transport http|mcp|http,mcp] [--mcp-mode http|stdio]
@@ -86,6 +88,8 @@ func Run(args []string) error {
 		return runDoctor(args[1:])
 	case "config":
 		return runConfig(args[1:])
+	case "access":
+		return runAccess(args[1:])
 	case "generate":
 		return runGeneration(args[1:])
 	case "refactor":

@@ -107,7 +107,7 @@ func registrations(root string, graph map[string]pkg, src declarations.SourceRea
 		}
 		reachable = declarations.ReachableCalls(pkgs, modules)
 		if app.ProtectedAccess {
-			protected = accessRequirements(pkgs, modules)
+			protected = AccessRequirements(pkgs, modules)
 		}
 	}
 	var result []Diagnostic
@@ -127,7 +127,7 @@ func registrations(root string, graph map[string]pkg, src declarations.SourceRea
 						continue
 					}
 					if required, exists := protected[call]; exists {
-						if diagnostic := checkRegistrationAccess(root, p, call, required); diagnostic != nil {
+						if _, diagnostic := RegistrationAccess(root, p, call, required); diagnostic != nil {
 							result = append(result, *diagnostic)
 						}
 					}

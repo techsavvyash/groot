@@ -61,7 +61,7 @@ func InstallWithoutInputs(api huma.API) {
 		}
 		for node := range ast.Preorder(fn) {
 			if call, ok := node.(*ast.CallExpr); ok {
-				if issue := checkRegistrationAccess(dir, p, call, required); issue != nil {
+				if _, issue := RegistrationAccess(dir, p, call, required); issue != nil {
 					issues = append(issues, *issue)
 				}
 			}

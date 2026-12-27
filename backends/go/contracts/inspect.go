@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	gocheck "github.com/techsavvyash/groot/backends/go/analysis"
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	gosource "github.com/techsavvyash/groot/backends/go/source"
 	"github.com/techsavvyash/groot/internal/project"
@@ -31,8 +32,9 @@ type entry struct {
 	args                []string
 }
 type registrationPlan struct {
-	entries []entry
-	sources map[string][]byte
+	entries          []entry
+	sources          map[string][]byte
+	accessOperations []string
 }
 
 type function struct {
@@ -47,27 +49,40 @@ type configurationBindings struct {
 }
 
 type analyzer struct {
-	root              string
-	packages          map[string]*packages.Package
-	functions         map[*types.Func]function
-	seen              map[string]string
-	patches           map[ast.Node]sourcePatch
-	snapshots         map[*types.Var]bool
-	bindings          func() (configurationBindings, error)
-	settingsDirectory string
-	environment       string
-	effective         map[string]string
+	root               string
+	packages           map[string]*packages.Package
+	functions          map[*types.Func]function
+	seen               map[string]string
+	patches            map[ast.Node]sourcePatch
+	snapshots          map[*types.Var]bool
+	bindings           func() (configurationBindings, error)
+	settingsDirectory  string
+	environment        string
+	effective          map[string]string
+	accessOperations   map[string]bool
+	accessRequirements map[*ast.CallExpr][]string
 }
 
-func inspect(root string, manifest project.Manifest, environment string, src declarations.SourceReader) (*registrationPlan, error) {
+func inspect(root string, manifest project.Manifest, environment string, src declarations.SourceReader, collectAccess bool) (*registrationPlan, error) {
 	profile := manifest.Transports
 	app, err := src.ReadApplication(root)
 	if err != nil {
 		return nil, err
 	}
+	if collectAccess {
+		if !app.Explicit {
+			return nil, fmt.Errorf("access operations require an explicit native Go application declaration")
+		}
+		for _, host := range app.Hosts {
+			if host != "http" && host != "mcp" {
+				return nil, fmt.Errorf("cannot verify access operations for custom native transports")
+			}
+		}
+	}
 	selected := map[string]bool{}
+	var modules []declarations.Module
 	if app.Explicit {
-		modules, err := src.Read(root)
+		modules, err = src.Read(root)
 		if err != nil {
 			return nil, err
 		}
@@ -90,6 +105,10 @@ func inspect(root string, manifest project.Manifest, environment string, src dec
 			return configurationBindings{definitions, bindings}, err
 		}),
 		settingsDirectory: filepath.Join(root, manifest.Config.Directory), environment: environment, effective: make(map[string]string),
+	}
+	if collectAccess {
+		r.accessOperations = map[string]bool{}
+		r.accessRequirements = gocheck.AccessRequirements(pkgs, modules)
 	}
 	var candidates []function
 	for _, pkg := range pkgs {
@@ -134,6 +153,9 @@ func inspect(root string, manifest project.Manifest, environment string, src dec
 		if ok {
 			entries[fn.object] = entry
 		}
+	}
+	if collectAccess && len(entries) != len(selected) {
+		return nil, fmt.Errorf("could not resolve every declared native registration")
 	}
 	nested := make(map[*types.Func]bool)
 	for _, fn := range candidates {
@@ -188,7 +210,7 @@ func inspect(root string, manifest project.Manifest, environment string, src dec
 	if err := applyAddressPatches(sources, r.patches); err != nil {
 		return nil, err
 	}
-	return &registrationPlan{entries: result, sources: sources}, nil
+	return &registrationPlan{entries: result, sources: sources, accessOperations: slices.Sorted(maps.Keys(r.accessOperations))}, nil
 }
 
 func (r *analyzer) entry(fn function, profile project.Transports) (entry, bool, error) {

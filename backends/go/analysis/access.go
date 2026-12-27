@@ -20,9 +20,9 @@ const accessUses = "groot.dev/uses"
 
 var accessOperation = regexp.MustCompile(`^operation:[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)+$`)
 
-// accessRequirements attributes mounts (including forwarded controller mounts)
+// AccessRequirements attributes mounts (including forwarded controller mounts)
 // to the inbound ports declared on the registration's native entry point.
-func accessRequirements(pkgs []*packages.Package, modules []declarations.Module) map[*ast.CallExpr][]string {
+func AccessRequirements(pkgs []*packages.Package, modules []declarations.Module) map[*ast.CallExpr][]string {
 	required := map[*ast.CallExpr][]string{}
 	for _, module := range modules {
 		for _, register := range module.Registrations {
@@ -45,10 +45,11 @@ func accessRequirements(pkgs []*packages.Package, modules []declarations.Module)
 	return required
 }
 
-func checkRegistrationAccess(root string, p *packages.Package, call *ast.CallExpr, required []string) *Diagnostic {
+// RegistrationAccess identifies the exact operation IDs enforced by a mount.
+func RegistrationAccess(root string, p *packages.Package, call *ast.CallExpr, required []string) ([]string, *Diagnostic) {
 	desc, field, isRegistration := protectedDescriptor(p.TypesInfo, call)
 	if !isRegistration {
-		return nil
+		return nil, nil
 	}
 	position := p.Fset.PositionFor(call.Pos(), false)
 	file, err := filepath.Rel(root, position.Filename)
@@ -64,7 +65,7 @@ func checkRegistrationAccess(root string, p *packages.Package, call *ast.CallExp
 	}
 	literal := accessLiteral(desc)
 	if literal == nil {
-		return report("cannot resolve the protected registration descriptor")
+		return nil, report("cannot resolve the protected registration descriptor")
 	}
 	var metadataExpr ast.Expr
 	for _, element := range literal.Elts {
@@ -79,32 +80,32 @@ func checkRegistrationAccess(root string, p *packages.Package, call *ast.CallExp
 	if metadataExpr != nil {
 		metadata := accessLiteral(metadataExpr)
 		if metadata == nil {
-			return report("cannot resolve the " + field + " map")
+			return nil, report("cannot resolve the " + field + " map")
 		}
 		for _, element := range metadata.Elts {
 			pair, ok := element.(*ast.KeyValueExpr)
 			if !ok {
-				return report("cannot resolve the " + field + " map")
+				return nil, report("cannot resolve the " + field + " map")
 			}
 			key := p.TypesInfo.Types[pair.Key].Value
 			if key == nil || key.Kind() != constant.String {
-				return report("cannot resolve a key in the " + field + " map")
+				return nil, report("cannot resolve a key in the " + field + " map")
 			}
 			switch constant.StringVal(key) {
 			case canonicalOperation:
 				operation = stringValue(p.TypesInfo, pair.Value)
 				if !validAccessOperation(operation) || !accessStringType(p.TypesInfo.TypeOf(pair.Value)) {
-					return report("cannot resolve " + canonicalOperation)
+					return nil, report("cannot resolve " + canonicalOperation)
 				}
 			case accessUses:
 				list := accessLiteral(pair.Value)
 				if list == nil || !accessListType(p.TypesInfo.TypeOf(pair.Value)) {
-					return report("cannot resolve " + accessUses + " as an inline string list")
+					return nil, report("cannot resolve " + accessUses + " as an inline string list")
 				}
 				for _, item := range list.Elts {
 					id := stringValue(p.TypesInfo, item)
 					if !validAccessOperation(id) || !accessStringType(p.TypesInfo.TypeOf(item)) {
-						return report("cannot resolve a canonical operation in " + accessUses)
+						return nil, report("cannot resolve a canonical operation in " + accessUses)
 					}
 					uses = append(uses, id)
 				}
@@ -112,7 +113,7 @@ func checkRegistrationAccess(root string, p *packages.Package, call *ast.CallExp
 		}
 	}
 	if operation == "" {
-		return report("missing " + canonicalOperation)
+		return nil, report("missing " + canonicalOperation)
 	}
 	missing := []string{}
 	for _, id := range required {
@@ -122,9 +123,9 @@ func checkRegistrationAccess(root string, p *packages.Package, call *ast.CallExp
 	}
 	if len(missing) != 0 {
 		slices.Sort(missing)
-		return report("missing " + accessUses + ": " + strings.Join(slices.Compact(missing), ", "))
+		return nil, report("missing " + accessUses + ": " + strings.Join(slices.Compact(missing), ", "))
 	}
-	return nil
+	return append([]string{operation}, uses...), nil
 }
 
 func protectedDescriptor(info *types.Info, call *ast.CallExpr) (ast.Expr, string, bool) {
@@ -150,7 +151,7 @@ func protectedDescriptor(info *types.Info, call *ast.CallExpr) (ast.Expr, string
 		switch fn.Name() {
 		case "Register":
 			return call.Args[1], "Metadata", true
-		case "Get", "Head", "Put", "Post", "Patch", "Delete":
+		case "Get", "Head", "Put", "Post", "Patch", "Delete", "Options", "Trace", "Connect":
 			return nil, "Metadata", true
 		}
 	}

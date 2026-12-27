@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,6 +50,10 @@ func TestNativeExportWithGroupedPorts(t *testing.T) {
 	data = []byte(strings.Replace(string(data), "return &Quote{}", `panic("native export must not acquire application providers")`, 1))
 	if err := os.WriteFile(app, data, 0644); err != nil {
 		t.Fatal(err)
+	}
+	operations, err := contracts.AccessOperations(root)
+	if err != nil || !slices.Equal(operations, []string{"operation:payments/compare", "operation:payments/quote", "operation:payments/tax"}) {
+		t.Fatalf("unexpected native access operations: %v, %v", operations, err)
 	}
 	openapi, tools, err := contracts.Export(root)
 	if err != nil {
@@ -95,6 +100,9 @@ func TestNativeExportWithGroupedPorts(t *testing.T) {
 		}
 		if _, _, err := contracts.Export(root); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("expected %q, got %v", test.want, err)
+		}
+		if _, err := contracts.AccessOperations(root); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("expected native access operation recovery to reject %q, got %v", test.want, err)
 		}
 	}
 	if err := os.WriteFile(file, append(source, []byte("\nfunc init() { panic(\"private initializer\") }\n")...), 0644); err != nil {
