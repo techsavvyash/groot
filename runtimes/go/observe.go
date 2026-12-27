@@ -280,7 +280,8 @@ func invalidToolArguments(schema *jsonschema.Resolved, value json.RawMessage) bo
 		args = make(map[string]any)
 	}
 	var input any = args
-	return schema.ApplyDefaults(&input) != nil || schema.Validate(input) != nil
+	return schema.ApplyDefaults(&input) != nil || schema.Validate(input) != nil ||
+		invalidExactToolIntegers(schema.Schema(), value)
 }
 
 func requiredOperations(metadata map[string]any) []string {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,6 +61,50 @@ func TestMCPArgumentEnvelope(t *testing.T) {
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list", Arguments: map[string]string{"unknown": "private-argument"}})
 	if err != nil || result == nil || !result.IsError || result.Meta[mcpx.CodeKey] != "groot.invalid_request" || strings.Contains(fmt.Sprintf("%+v", result), "private-argument") {
 		t.Fatalf("JSON object schema failure: %+v %v", result, err)
+	}
+}
+
+func TestMCPExactIntegerArguments(t *testing.T) {
+	rt := newRuntime(t)
+	type input struct {
+		Quantity int64 `json:"quantity"`
+	}
+	var calls atomic.Int64
+	mcp.AddTool(rt.MCP, &mcp.Tool{Name: "preview"}, func(_ context.Context, _ *mcp.CallToolRequest, args input) (*mcp.CallToolResult, input, error) {
+		calls.Add(1)
+		return nil, args, nil
+	})
+	server := httptest.NewServer(rt)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	for _, literal := range []string{"12.00000000000000001", "1e-500", "0.999999999999999999", "1.5"} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "preview", Arguments: json.RawMessage(`{"quantity":` + literal + `}`)})
+		if err != nil || result == nil || !result.IsError || result.Meta[mcpx.CodeKey] != "groot.invalid_request" {
+			t.Errorf("invalid integer %s: %+v %v", literal, result, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("tool handler accepted an invalid integer")
+	}
+	for _, literal := range []string{"12", "12.0", "1.2e1"} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "preview", Arguments: json.RawMessage(`{"quantity":` + literal + `}`)})
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("exact integer %s: %+v %v", literal, result, err)
+		}
+		reply, err := json.Marshal(result.StructuredContent)
+		if err != nil || string(reply) != `{"quantity":12}` {
+			t.Errorf("unexpected result for %s: %s %v", literal, reply, err)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected three successful calls, got %d", calls.Load())
 	}
 }
 
