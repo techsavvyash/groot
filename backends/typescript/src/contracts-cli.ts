@@ -7,8 +7,9 @@ import * as Effect from "effect/Effect"
 import { parseDocument } from "yaml"
 import { model } from "./model-cli.ts"
 import { StaticTransportReader, validTransportAddress, type SchemaNode, type StartupString } from "./transport-schema.ts"
-import { readProtectedAccess } from "./access-contract.ts"
+import { readHeimdallAccess, readHeimdallContractOptions, readProtectedAccess } from "./access-contract.ts"
 import { readFaultCatalog } from "./fault-catalog.ts"
+import { nativeOperationDependencies } from "./access-dependencies.ts"
 import { resolveStartupAddresses } from "./startup-address.ts"
 
 /** Retain only source locations and diagnostic codes from the wire subprocess. */
@@ -114,9 +115,10 @@ export async function renderContracts(root: string, environment = "", shared?: {
   const runtime = (await import(
     pathToFileURL(runtimePath).href
   )) as {
-    exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean, name?: string) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
+    exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean, name?: string, accessOptions?: { publicOperations?: readonly string[]; sessionCookieName?: string; mcpResource?: string }) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
     materializeSchema?: (node: SchemaNode, definitions: Record<string, SchemaNode>) => unknown
     supportsFiniteSchemas?: boolean
+    supportsAccessContracts?: boolean
     Config?: typeof import("@groot/typescript-runtime").Config
     startupOptions?: typeof import("@groot/typescript-runtime").startupOptions
   }
@@ -143,6 +145,9 @@ export async function renderContracts(root: string, environment = "", shared?: {
     return [{ item, transport, native, address }]
   }))
   const resolved = await resolveStartupAddresses(root, runtime.Config, environment, active.map(entry => entry.address))
+  const protectedAccess = readProtectedAccess(root)
+  const heimdall = readHeimdallAccess(root)
+  const operationDependencies = heimdall ? nativeOperationDependencies(root) : new Map()
   const registered = new Set<string>()
   const operations = active.map(({ item, transport, native }, index) => {
     const address = resolved[index]!
@@ -170,6 +175,7 @@ export async function renderContracts(root: string, environment = "", shared?: {
       http: transport === "http",
       mcp: transport === "mcp",
       execute: Effect.succeed,
+      ...(heimdall ? { dependencies: [...(operationDependencies.get(`operation:${item.feature}/${item.name}`)?.get(transport) ?? (() => { throw new Error("missing generated access dependencies") })())] } : {}),
       faults: catalogs.get(item.feature) ?? [],
       declaredErrors: native?.metadata.declaredErrors ?? [],
       ...(contract ? { contract } : {}),
@@ -183,7 +189,10 @@ export async function renderContracts(root: string, environment = "", shared?: {
     if (manifest.errors.length || manifest.warnings.length || typeof value !== "string" || !/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*$/.test(value)) throw new Error("invalid project name")
     name = value
   }
-  return runtime.exportContracts(operations, readProtectedAccess(root), name)
+  const accessOptions = heimdall ? readHeimdallContractOptions(root) : {}
+  if (protectedAccess && runtime.supportsAccessContracts !== true)
+    throw new Error("installed TypeScript runtime does not support access contract metadata; run groot runtime update and npm ci")
+  return runtime.exportContracts(operations, protectedAccess, name, accessOptions)
 }
 if (
   process.argv[1] &&

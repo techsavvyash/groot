@@ -1,6 +1,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import ts from "typescript"
+import { parseDocument } from "yaml"
 import { unwrapLiteral } from "./fault-catalog.ts"
 
 // Contract export records policy presence from owned application source. It
@@ -15,8 +16,11 @@ export function readHeimdallAccess(root: string): boolean {
 }
 
 function readAccessKind(root: string): "none" | "other" | "heimdall" {
+  root = fs.realpathSync(root)
   const file = path.join(root, "src/bootstrap/application.ts")
-  if (!fs.existsSync(file)) return "none"
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return "none"
+  if (!stat.isFile() || fs.realpathSync(file) !== file) throw new Error("application source must be project-owned")
   const program = ts.createProgram([file], { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext, noEmit: true })
   const source = program.getSourceFile(file)
   if (!source) throw new Error("application source cannot be read")
@@ -78,4 +82,51 @@ function readAccessKind(root: string): "none" | "other" | "heimdall" {
       policy.arguments.length === 2 && policy.arguments.every(argument => !ts.isSpreadElement(argument))) return "heimdall"
   if (ts.isIdentifier(policy) && policy.text === "undefined" && !checker.getSymbolAtLocation(policy)?.valueDeclaration) return "none"
   throw new Error("application access requires an explicit policy object or constant")
+}
+
+/** Public contract inputs use only the reviewed bootstrap artifacts. */
+export function readHeimdallContractOptions(root: string): { publicOperations?: string[]; sessionCookieName?: string; mcpResource?: string } {
+  root = fs.realpathSync(root)
+  if (!readHeimdallAccess(root)) return {}
+  const read = (name: string): unknown => {
+    const file = path.join(root, "src/bootstrap", name)
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat) return undefined
+    if (!stat.isFile() || fs.realpathSync(file) !== file || stat.size > 1_000_000) throw new Error("invalid Heimdall contract artifact")
+    const text = fs.readFileSync(file, "utf8")
+    // YAML's duplicate-key check complements JSON.parse's strict syntax check.
+    try {
+      const parsed = parseDocument(text, { uniqueKeys: true, logLevel: "silent" })
+      if (parsed.errors.length || parsed.warnings.length) throw new Error("invalid")
+      return JSON.parse(text)
+    } catch { throw new Error("invalid Heimdall contract artifact") }
+  }
+  const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
+  const keys = (value: Record<string, unknown>, allowed: readonly string[]) => Object.keys(value).every(key => allowed.includes(key))
+  const permissions = read("heimdall.permissions.json")
+  let publicOperations: string[] = []
+  if (permissions !== undefined) {
+    if (!object(permissions) || Object.entries(permissions).some(([id, value]) => id.length > 160 || !/^operation:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(id) || typeof value !== "string" || value.length > 128 || value !== "@public" && !/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/.test(value))) throw new Error("invalid Heimdall permissions artifact")
+    publicOperations = Object.entries(permissions).filter(([, value]) => value === "@public").map(([id]) => id)
+  }
+  const transport = read("heimdall.transport.json")
+  if (transport === undefined) return { publicOperations }
+  if (!object(transport) || !keys(transport, ["sessionCookie", "mcpResource", "workspaceFromRequest"]) || transport.workspaceFromRequest !== undefined && typeof transport.workspaceFromRequest !== "boolean") throw new Error("invalid Heimdall transport artifact")
+  const trusted = (value: unknown, suffix?: string) => {
+    if (typeof value !== "string" || value.length > 2048 || /[?#\\\s]/.test(value)) return false
+    try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password && (suffix === undefined ? value === url.origin || value === url.href : value === url.origin + suffix) } catch { return false }
+  }
+  const list = (value: unknown, valid: (item: unknown) => boolean) => Array.isArray(value) && value.length > 0 && value.every(valid)
+  let sessionCookieName: string | undefined, mcpResource: string | undefined
+  if (transport.sessionCookie !== undefined) {
+    const cookie = transport.sessionCookie
+    if (!object(cookie) || !keys(cookie, ["name", "origins"]) || typeof cookie.name !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(cookie.name) || !list(cookie.origins, item => trusted(item, ""))) throw new Error("invalid Heimdall transport artifact")
+    sessionCookieName = cookie.name
+  }
+  if (transport.mcpResource !== undefined) {
+    const resource = transport.mcpResource
+    if (!object(resource) || !keys(resource, ["resource", "authorizationServers", "scopesSupported"]) || !trusted(resource.resource, "/mcp") || !list(resource.authorizationServers, item => trusted(item)) || resource.scopesSupported !== undefined && (!Array.isArray(resource.scopesSupported) || !resource.scopesSupported.every(value => typeof value === "string" && /^[\x21\x23-\x5B\x5D-\x7E]{1,128}$/.test(value)))) throw new Error("invalid Heimdall transport artifact")
+    mcpResource = resource.resource as string
+  }
+  return { publicOperations, ...(sessionCookieName ? { sessionCookieName } : {}), ...(mcpResource ? { mcpResource } : {}) }
 }

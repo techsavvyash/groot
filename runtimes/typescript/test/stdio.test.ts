@@ -21,7 +21,7 @@ test("MCP stdio serves newline JSON-RPC and keeps logs off stdout", { timeout: 1
   assert.ok(lines.some(line => line.id === 2 && line.result.tools.some((tool: {name:string}) => tool.name === "shipping_quote")))
   assert.ok(lines.some(line => line.id === 3 && line.result.structuredContent.result === "parcel"))
   assert.deepEqual(lines.find(line => line.id === 4)?.result, {
-    isError: true, _meta: { "groot.dev/code": "groot.invalid_request" },
+    isError: true, _meta: { "groot.dev/code": "groot.invalid_request", "groot.dev/fields": [{ path: "value", message: "Invalid value" }] },
     content: [{ type: "text", text: "Invalid request" }],
   })
   assert.doesNotMatch(stdout + stderr, /private_field|secret/)

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/backends/go/source"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
@@ -37,7 +38,7 @@ func (r *reader) discoverFaults(pkg *packages.Package) {
 	}
 	for _, expr := range literal.Elts {
 		call, ok := ast.Unparen(expr).(*ast.CallExpr)
-		if !ok || len(call.Args) != 4 {
+		if !ok || len(call.Args) < 4 || len(call.Args) > 5 || call.Ellipsis.IsValid() {
 			r.contractFailure(r.source(pkg, expr.Pos()), "use static fault.Define declarations in the catalog")
 			continue
 		}
@@ -47,32 +48,35 @@ func (r *reader) discoverFaults(pkg *packages.Package) {
 			continue
 		}
 		code, category, message := literalString(pkg, call.Args[1]), literalString(pkg, call.Args[2]), literalString(pkg, call.Args[3])
-		source := r.source(pkg, call.Pos())
+		position := r.source(pkg, call.Pos())
+		details, validDetails := source.FaultDetails(pkg.TypesInfo, call.Args)
 		sentinel := symbolReference(pkg, call.Args[0])
 		if sentinel == nil || sentinel.Pkg() == nil || (sentinel.Pkg().Path() != owner && !strings.HasPrefix(sentinel.Pkg().Path(), owner+"/")) ||
 			!strings.HasPrefix(code, module+".") ||
-			!fault.ValidPublic(code, fault.Kind(category), message) {
+			!fault.ValidPublic(code, fault.Kind(category), message) || !validDetails {
 			r.incomplete["errors"] = true
-			r.contractFailure(source, "fault entry requires a module-owned code and sentinel, category and safe public message")
+			r.contractFailure(position, "fault entry requires a module-owned code and sentinel, category, safe public message and static detail schema when declared")
 			continue
 		}
-		contract := fault.PublicContract{Code: code, Kind: fault.Kind(category), Message: message}
+		kind := fault.Kind(category)
+		contract := fault.PublicContract{Code: code, Kind: kind, Message: message, Status: kind.Status(), Details: details}
 		outcome := "rejected"
-		contract.Status = 400
-		if category == "unavailable" {
-			contract.Status = 503
+		if kind == fault.Unavailable {
 			outcome = "failed"
 		}
 		id := "error:" + strings.ReplaceAll(code, ".", "/")
 		if _, exists := r.faults[sentinel]; exists || slices.ContainsFunc(r.rows["errors"], func(entry row) bool { return entry["id"] == id }) {
-			r.contractFailure(source, "duplicate public fault code or sentinel")
+			r.contractFailure(position, "duplicate public fault code or sentinel")
 			continue
 		}
 		entity := row{"id": id, "moduleId": "module:" + module, "code": code, "category": category, "message": message, "status": contract.Status, "outcome": outcome, "evidence": "declared"}
-		if category == "unavailable" {
+		if kind == fault.Unavailable {
 			entity["retryable"] = true
 		}
-		setSource(entity, source)
+		if len(details) > 0 {
+			entity["details"] = details
+		}
+		setSource(entity, position)
 		r.rows["errors"] = append(r.rows["errors"], entity)
 		r.faults[sentinel] = faultFact{module: module, id: id, contract: contract}
 	}

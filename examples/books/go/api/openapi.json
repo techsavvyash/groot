@@ -1,6 +1,22 @@
 {
   "components": {
     "schemas": {
+      "FieldIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "message"
+        ],
+        "type": "object"
+      },
       "ListPlansResponse": {
         "additionalProperties": false,
         "properties": {
@@ -76,6 +92,19 @@
         "properties": {
           "code": {
             "type": "string"
+          },
+          "details": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldIssue"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "message": {
             "type": "string"

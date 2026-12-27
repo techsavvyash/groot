@@ -19,9 +19,21 @@ from parity import host, MCP, PLANS, PREVIEW, STORE, TOOL
 PERMISSIONS = json.loads((HERE / "permissions.json").read_text())
 SDK = json.loads((ROOT / "package.json").read_text())["devDependencies"]["@techsavvyash/heimdall-sdk"]
 ARGUMENTS = {"units": 12, "price_paise": 10000, "payments": 3}
+PUBLIC_OPERATIONS = ("list-plans", "preview", "preview-plan")
+BOOKS_ORIGIN = "https://books.example.test"
+MCP_RESOURCE_PATH = "/.well-known/oauth-protected-resource/mcp"
+TRANSPORT_OPTIONS = {
+    "sessionCookie": {"name": "__Host-books", "origins": [BOOKS_ORIGIN]},
+    "workspaceFromRequest": True,
+    "mcpResource": {
+        "resource": BOOKS_ORIGIN + "/mcp",
+        "authorizationServers": ["https://auth.example.test"],
+        "scopesSupported": ["books.read"],
+    },
+}
 
 
-def request(addr, path, expected, bearer=None, body=None, headers=()):
+def request(addr, path, expected, bearer=None, body=None, headers=(), *, challenge="Bearer"):
     """Preserve duplicate field lines in tests for ambiguous caller credentials."""
     conn = HTTPConnection(addr, timeout=10)
     try:
@@ -38,10 +50,11 @@ def request(addr, path, expected, bearer=None, body=None, headers=()):
         with conn.getresponse() as response:
             payload = response.read()
             assert response.status == expected, (path, expected, response.status, payload[:250])
-            if expected == 401:
-                assert response.getheader("WWW-Authenticate") == "Bearer"
+            if expected == 401 or expected == 403 and challenge != "Bearer":
+                assert response.getheader("WWW-Authenticate") == challenge, response.getheaders()
             if expected >= 400:
-                for private in (b"person-", b"north", b"other-session", b"private-value", b"identity.example"):
+                for private in (b"person-", b"north", b"other-session", b"private-value", b"identity.example",
+                                b"stale-session", b"opaque.test."):
                     assert private not in payload, payload[:250]
             if expected == 404:
                 # An unmounted documentation route can have a plain-text response.
@@ -142,6 +155,65 @@ def verify_host(command, tools, language):
         client.plan(12, 10000, 3, [38000] * 3)
 
 
+def verify_transport_host(command, tools, language):
+    resource = TRANSPORT_OPTIONS["mcpResource"]
+    challenge = f'Bearer resource_metadata="{BOOKS_ORIGIN}{MCP_RESOURCE_PATH}"'
+    origin = ("Origin", BOOKS_ORIGIN)
+    owner_cookie = ("Cookie", "__Host-books=owner")
+    reader_cookie = ("Cookie", "__Host-books=reader")
+    stale_cookie = ("Cookie", "__Host-books=stale-session")
+    invoice = {"quantity": 1, "unit_price_paise": 101}
+    list_tools = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
+    with scoped_host(command, language, {}) as addr:
+        assert request(addr, PREVIEW, 200, body=invoice)["total_paise"] == 101
+        assert request(addr, PREVIEW, 200, body=invoice, headers=[stale_cookie, origin])["total_paise"] == 101
+        assert request(addr, PREVIEW, 403, body=invoice, headers=[owner_cookie])["code"] == "groot.forbidden"
+        request(addr, PREVIEW, 403, body=invoice, headers=[owner_cookie, ("Origin", "https://untrusted.example.test")])
+        request(addr, PREVIEW, 403, body=invoice, headers=[owner_cookie, origin, ("Sec-Fetch-Site", "cross-site")])
+
+        # The public root still calls a plan-lister that requires permission.
+        assert request(addr, PLANS, 401)["code"] == "groot.unauthenticated"
+        assert request(addr, PLANS, 200, headers=[owner_cookie]) == {"counts": [1, 3]}
+        assert request(addr, PLANS, 200, "owner") == {"counts": [1, 3]}
+        assert request(addr, PLANS, 401, headers=[stale_cookie])["code"] == "groot.unauthenticated"
+        request(addr, PLANS, 401, "owner", headers=[owner_cookie])
+        request(addr, PLANS, 401, headers=[owner_cookie, owner_cookie])
+        request(addr, PLANS, 401, headers=[("Cookie", "__Host-books=owner; __Host-books=reader")])
+        assert request(addr, PLANS, 403, headers=[reader_cookie, ("X-Groot-Workspace", "north")])["code"] == "groot.forbidden"
+        assert request(addr, PLANS, 200, headers=[reader_cookie, ("X-Groot-Workspace", "south")]) == {"counts": [1, 3]}
+        request(addr, PLANS, 403, headers=[owner_cookie, ("X-Groot-Workspace", "south")])
+        request(addr, PLANS, 403, headers=[reader_cookie, ("X-Groot-Workspace", "north"), ("X-Groot-Workspace", "south")])
+
+        metadata = request(addr, MCP_RESOURCE_PATH, 200, headers=[("X-Forwarded-Host", "untrusted.example.test")])
+        assert metadata == {
+            "resource": resource["resource"],
+            "authorization_servers": resource["authorizationServers"],
+            "scopes_supported": resource["scopesSupported"],
+            "bearer_methods_supported": ["header"],
+        }, metadata
+        for invalid_token in (None, "opaque.test.invalid", "opaque.test.wrong-account", "mcp-owner"):
+            denied = request(addr, "/mcp", 401, invalid_token, list_tools, challenge=challenge)
+            assert denied["code"] == "groot.unauthenticated"
+        request(addr, "/mcp", 401, body=list_tools, headers=[owner_cookie], challenge=challenge)
+        token_cookie = ("Cookie", "__Host-books=opaque.test.owner")
+        request(addr, "/mcp", 401, body=list_tools, headers=[token_cookie], challenge=challenge)
+        request(addr, "/mcp", 403, "opaque.test.owner", list_tools, [("Origin", "https://untrusted.example.test")])
+        request(addr, PLANS, 401, "opaque.test.owner")
+        request(addr, "/mcp", 403, "opaque.test.owner", list_tools, [("X-Groot-Workspace", "south")])
+        # The reviewer lacks workspace authority, the owner has an insufficient
+        # OAuth grant. Neither may discover or invoke a tool that needs plan.split.
+        for label in ("reviewer", "limited"):
+            caller = MCP(addr, {"Authorization": "Bearer opaque.test." + label})
+            assert caller.rpc("tools/list")["tools"] == []
+            call = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": TOOL, "arguments": ARGUMENTS}, "id": 3}
+            required = challenge.replace("Bearer ", 'Bearer error="insufficient_scope", ') if label == "limited" else "Bearer"
+            denied = request(addr, "/mcp", 403, body=call, headers=list(caller.headers.items()), challenge=required)
+            assert denied["code"] == "groot.forbidden", denied
+        owner = MCP(addr, {"Authorization": "Bearer opaque.test.owner"})
+        assert owner.rpc("tools/list")["tools"] == tools
+        owner.plan(12, 10000, 3, [38000] * 3)
+
+
 def verify_postgres(cli, project, command, test_env):
     """Check access before storage and distinguish dependency failures."""
     sys.path.insert(0, str(HERE.parent / "storage"))
@@ -197,15 +269,27 @@ def verify_postgres(cli, project, command, test_env):
             MCP(proc).plan(12, 10000, 3, [38000] * 3)
 
 
+def policy_source(suffix, with_transport_options=False):
+    template = (HERE / f"access.{suffix}.tmpl").read_text()
+    lines = []
+    variant = False
+    for line in template.splitlines(keepends=True):
+        if line.strip() == "// BEGIN_TRANSPORT_OPTIONS":
+            variant = True
+        elif line.strip() == "// END_TRANSPORT_OPTIONS":
+            variant = False
+        elif with_transport_options or not variant:
+            lines.append(line)
+    return "".join(lines).replace("__MANIFEST__", (HERE / "manifest.json").read_text().strip())
+
+
 def install_policy(project, language, env):
     go = language == "go"
     bootstrap = project / ("internal/bootstrap" if go else "src/bootstrap")
     suffix = "go" if go else "ts"
-    source = (HERE / f"access.{suffix}.tmpl").read_text()
-    source = source.replace("__MANIFEST__", (HERE / "manifest.json").read_text().strip())
     mapping = bootstrap / "heimdall.permissions.json"
     shutil.copyfile(HERE / "permissions.json", mapping)
-    (bootstrap / f"access.{suffix}").write_text(source)
+    (bootstrap / f"access.{suffix}").write_text(policy_source(suffix))
     app = bootstrap / f"application.{suffix}"
     text = app.read_text()
     if go:
@@ -235,7 +319,51 @@ def install_policy(project, language, env):
     return mapping
 
 
-def verify(cli, root, language, installed, postgres):
+def build_detached(run, root, project, language, spec, tools, name):
+    run("build")
+    dist = project / "dist"
+    assert json.loads((dist / "contracts/openapi.json").read_text()) == spec
+    assert json.loads((dist / "contracts/mcp.json").read_text())["tools"] == tools
+    manifest = json.loads((dist / "groot/manifest.json").read_text())
+    detached = root / name
+    (dist / "app").rename(detached)
+    command = [detached / Path(manifest["entrypoint"]).relative_to("dist/app")]
+    if language == "typescript":
+        command.insert(0, Path(shutil.which("node")).resolve())
+    return command
+
+
+def verify_transport_options(run, root, project, language, mapping):
+    suffix = "go" if language == "go" else "ts"
+    bootstrap = mapping.parent
+    (bootstrap / "heimdall.transport.json").write_text(json.dumps(TRANSPORT_OPTIONS))
+    (bootstrap / f"access.{suffix}").write_text(policy_source(suffix, with_transport_options=True))
+    permissions = {**PERMISSIONS, **{f"operation:invoices/{name}": "@public" for name in PUBLIC_OPERATIONS}}
+    mapping.write_text(json.dumps(permissions))
+    report = json.loads(run("access", "heimdall", "--check", mapping, "--manifest", HERE / "manifest.json", "--json"))
+    assert report["valid"] and not report.get("undeclared") and report["staleCount"] == 0, report
+    run("contracts", "export")
+    run("check")
+    spec = json.loads(run("openapi"))
+    tools = json.loads(run("mcp", "tools"))["tools"]
+    preview, listing = spec["paths"][PREVIEW]["post"], spec["paths"][PLANS]["get"]
+    assert preview["security"] == [], preview
+    assert listing["security"] == [{"GrootBearer": []}, {"GrootSession": []}], listing
+    schemes = spec["components"]["securitySchemes"]
+    assert schemes["GrootBearer"]["scheme"] == "bearer"
+    assert {key: schemes["GrootSession"][key] for key in ["type", "in", "name"]} == {
+        "type": "apiKey", "in": "cookie", "name": "__Host-books",
+    }
+    tool, = tools
+    access = tool["_meta"]["groot.dev/access"]
+    assert access["resourceMetadata"] == BOOKS_ORIGIN + MCP_RESOURCE_PATH, access
+    assert access["discovery"] == "authorized", access
+    command = build_detached(run, root, project, language, spec, tools, "detached-transports")
+    verify_transport_host(command, tools, language)
+    print(f"Books {language} passed @public, cookies, workspace selection and MCP resource checks", flush=True)
+
+
+def verify(cli, root, language, installed, postgres, transport_options=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "BOOKS_", "PG"))}
     env.update(GOWORK="off", BOOKS_STATIC_ONLY="1")
     if not installed:
@@ -293,21 +421,14 @@ def verify(cli, root, language, installed, postgres):
         "protected starter needs a diagnostic for missing test sessions", missing.stderr[-480:])
     test_env.update(BOOKS_TEST_HTTP_SESSION="owner", BOOKS_TEST_MCP_SESSION="mcp-owner")
     subprocess.run([cli, "test"], cwd=project, env=test_env, check=True)
-    run("build")
-    dist = project / "dist"
-    assert json.loads((dist / "contracts/openapi.json").read_text()) == spec
-    assert json.loads((dist / "contracts/mcp.json").read_text())["tools"] == tools
-    manifest = json.loads((dist / "groot/manifest.json").read_text())
-    detached = root / "detached"
-    (dist / "app").rename(detached)
-    command = [detached / Path(manifest["entrypoint"]).relative_to("dist/app")]
-    if language == "typescript":
-        command.insert(0, Path(shutil.which("node")).resolve())
+    command = build_detached(run, root, project, language, spec, tools, "detached")
     verify_host(command, tools, language)
     print(f"Books {language} passed Heimdall operation checks, static contracts, native tests, detached HTTP, MCP and stdio", flush=True)
     if postgres:
         verify_postgres(cli, project, command, test_env)
         print(f"Books {language} passed protected PostgreSQL outage and recovery checks", flush=True)
+    if transport_options:
+        verify_transport_options(run, root, project, language, mapping)
 
 
 def main():
@@ -315,11 +436,14 @@ def main():
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--installed", action="store_true", help="Use the installed toolkit instead of this checkout")
     parser.add_argument("--postgres", action="store_true", help="Also test access during a disposable PostgreSQL outage")
+    parser.add_argument("--transport-options", action="store_true",
+                        help="Also test public operations, cookie sessions, workspace selection and MCP OAuth metadata")
     parser.add_argument("--language", choices=["go", "typescript", "both"], default="both")
     args = parser.parse_args()
     for language in (["go", "typescript"] if args.language == "both" else [args.language]):
         with TemporaryDirectory(prefix="groot-heimdall-") as scratch:
-            verify(args.cli.resolve(strict=True), Path(scratch), language, args.installed, args.postgres)
+            verify(args.cli.resolve(strict=True), Path(scratch), language, args.installed, args.postgres,
+                   args.transport_options)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ const usage = `Usage:
   groot generate adapter outbound feature/name --family NAME [--implements PORT[,PORT]] [--default] [--driver postgres]
   groot generate config FEATURE
   groot generate errors FEATURE
-  groot generate error FEATURE/name --kind invalid|unavailable
+  groot generate error FEATURE/name --kind invalid|not_found|conflict|precondition_failed|unavailable [--detail name:type]...
   groot generate ... --dry-run [--json]
   groot refactor module FEATURE --layout compact|split
   groot plan [application.yaml] [--lang go|typescript] [--project NAME] [--module PATH] [--json]

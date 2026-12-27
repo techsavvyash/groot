@@ -5,7 +5,7 @@ export const health = Effect.sync(() => ({ status: "ok" } as const))
 
 export * from "./providers.ts"
 export * as Groot from "./providers.ts"
-export { run, exportContracts, operation, type Operation, type Contract } from "./host.ts"
+export { run, exportContracts, supportsAccessContracts, operation, type Operation, type Contract } from "./host.ts"
 
 export * as Config from "./config.ts"
 

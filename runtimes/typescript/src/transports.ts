@@ -19,6 +19,8 @@ export const Custom = Object.freeze({
       if (!/^operation:[a-z][a-z0-9-]{0,63}\/[a-z][a-z0-9-]{0,63}$/.test(route.operation) || !route.path.startsWith("/") || names.has(`${route.method} ${route.path}`)) throw new Error("invalid custom route")
       names.add(`${route.method} ${route.path}`)
     }
-    return Object.freeze({ kind, routes: Object.freeze([...routes]) })
+    return Object.freeze({ kind, routes: Object.freeze(routes.map(route => Object.freeze({
+      ...route, ...(route.dependencies ? { dependencies: Object.freeze([...route.dependencies]) } : {})
+    }))) })
   }
 })

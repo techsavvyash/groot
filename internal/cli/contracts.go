@@ -13,6 +13,7 @@ import (
 	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/delivery"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/heimdallmap"
 	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
@@ -32,6 +33,9 @@ func contractDocuments(manifest project.Manifest, root string) (delivery.Contrac
 func contractDocumentsForEnvironment(manifest project.Manifest, root, environment string) (delivery.Contracts, error) {
 	var openapi, tools json.RawMessage
 	if manifest.Language == "typescript" {
+		if _, err := heimdallmap.Read(root, manifest.Language); err != nil {
+			return nil, err
+		}
 		framework, err := typeScriptFramework("")
 		if err != nil {
 			return nil, err

@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/techsavvyash/groot/internal/heimdallmap"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
-func program(manifest project.Manifest, plan []entry, annotations string, protectedAccess bool) string {
+func program(manifest project.Manifest, plan []entry, annotations string, protectedAccess bool, accessContract heimdallmap.Contract) string {
 	var imports, calls strings.Builder
 	aliases := make(map[string]string)
 	settings := false
@@ -42,7 +43,11 @@ func program(manifest project.Manifest, plan []entry, annotations string, protec
 		fmt.Fprintf(&imports, "config %q\n", runtimePath+"/config")
 	}
 	if protectedAccess {
-		fmt.Fprintln(&calls, "groot.AnnotateAccess(rt)")
+		if len(accessContract.PublicOperations) == 0 && accessContract.CookieName == "" && accessContract.ResourceMetadata == "" {
+			fmt.Fprintln(&calls, "groot.AnnotateAccess(rt)")
+		} else {
+			fmt.Fprintf(&calls, "groot.AnnotateAccessContract(rt,groot.AccessContract{PublicOperations:%#v,CookieName:%q,ResourceMetadata:%q})\n", accessContract.PublicOperations, accessContract.CookieName, accessContract.ResourceMetadata)
+		}
 	}
 	if annotations != "" {
 		fmt.Fprintf(&calls, "if err:=groot.AnnotateErrors(rt,%q);err!=nil{os.Exit(1)}\n", annotations)

@@ -19,6 +19,7 @@ import (
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	gomodel "github.com/techsavvyash/groot/backends/go/model"
 	"github.com/techsavvyash/groot/backends/go/source"
+	"github.com/techsavvyash/groot/internal/heimdallmap"
 	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
@@ -94,7 +95,14 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 	defer os.RemoveAll(temp)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	binary, err := compile(ctx, root, temp, manifest, plan, string(annotations), app.ProtectedAccess)
+	var accessContract heimdallmap.Contract
+	if app.HeimdallAccess {
+		accessContract, err = heimdallmap.Read(root, "go")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	binary, err := compile(ctx, root, temp, manifest, plan, string(annotations), app.ProtectedAccess, accessContract)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -170,9 +178,9 @@ func accessOperations(root string, requireHeimdall bool) ([]string, error) {
 	return plan.accessOperations, nil
 }
 
-func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan *registrationPlan, annotations string, protectedAccess bool) (string, error) {
+func compile(ctx context.Context, root, temp string, manifest project.Manifest, plan *registrationPlan, annotations string, protectedAccess bool, accessContract heimdallmap.Contract) (string, error) {
 	actual := filepath.Join(temp, "export.go")
-	if err := os.WriteFile(actual, []byte(program(manifest, plan.entries, annotations, protectedAccess)), 0600); err != nil {
+	if err := os.WriteFile(actual, []byte(program(manifest, plan.entries, annotations, protectedAccess, accessContract)), 0600); err != nil {
 		return "", err
 	}
 	virtual := filepath.Join(root, "groot_contract_"+rand.Text()+".go")

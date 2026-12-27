@@ -19,12 +19,13 @@ import (
 
 // Application is the static application root. Legacy projects have no explicit root.
 type Application struct {
-	Explicit        bool
-	ProtectedAccess bool
-	HeimdallAccess  bool
-	Name            string
-	ModulePaths     []string
-	Hosts           []string
+	Explicit         bool
+	ProtectedAccess  bool
+	HeimdallAccess   bool
+	Name             string
+	ModulePaths      []string
+	Hosts            []string
+	customOperations []string
 }
 
 func ReadApplication(dir string) (Application, error) {
@@ -32,6 +33,16 @@ func ReadApplication(dir string) (Application, error) {
 }
 
 func (src SourceReader) ReadApplication(dir string) (Application, error) {
+	return src.readApplication(dir, false)
+}
+
+// ReadAccessApplication also verifies the operations mounted by custom hosts.
+func (src SourceReader) ReadAccessApplication(dir string) (Application, []string, error) {
+	app, err := src.readApplication(dir, true)
+	return app, app.customOperations, err
+}
+
+func (src SourceReader) readApplication(dir string, verifyCustom bool) (Application, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return Application{}, err
@@ -57,7 +68,7 @@ func (src SourceReader) ReadApplication(dir string) (Application, error) {
 		return Application{}, err
 	}
 	baseReader := src.packageConfigReader(pkg, root)
-	result, err := baseReader.applicationRoot()
+	result, err := baseReader.applicationRoot(verifyCustom)
 	if err != nil {
 		return Application{}, err
 	}
@@ -101,7 +112,7 @@ func usesApplicationRoot(root string) bool {
 	return found
 }
 
-func (r configReader) applicationRoot() (Application, error) {
+func (r configReader) applicationRoot(verifyCustom bool) (Application, error) {
 	result := Application{Explicit: true, ModulePaths: []string{}, Hosts: []string{}}
 	obj := r.Types.Scope().Lookup("Application")
 	if obj == nil || filepath.Base(r.Fset.PositionFor(obj.Pos(), false).Filename) != "application.go" {
@@ -187,6 +198,7 @@ func (r configReader) applicationRoot() (Application, error) {
 	if err != nil {
 		return result, err
 	}
+	var mounts []ast.Expr
 	for _, expr := range transportCall.Args {
 		call, ok := r.resolve(expr).(*ast.CallExpr)
 		if !ok {
@@ -231,6 +243,9 @@ func (r configReader) applicationRoot() (Application, error) {
 				return result, r.fail(expr, "invalid custom transport identifier")
 			}
 			host = name
+			if verifyCustom {
+				mounts = append(mounts, call.Args[1])
+			}
 		default:
 			return result, r.fail(expr, "unsupported native transport")
 		}
@@ -241,6 +256,12 @@ func (r configReader) applicationRoot() (Application, error) {
 	}
 	if err := r.checkAssignments(); err != nil {
 		return result, err
+	}
+	if len(mounts) != 0 {
+		result.customOperations, err = r.customAccessOperations(mounts)
+		if err != nil {
+			return result, err
+		}
 	}
 	return result, nil
 }

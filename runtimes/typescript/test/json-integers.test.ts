@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Schema } from "effect"
-import { integerInput, mcpIntegerGuard } from "../src/json-integers.ts"
+import { integerInput, integerInputFields, mcpIntegerGuard } from "../src/json-integers.ts"
 
 test("integer JSON tokens retain exactness before decoding", () => {
   const valid = integerInput(Schema.Struct({
@@ -51,6 +51,7 @@ test("nested objects, optional fields, arrays and tuple positions retain integer
     ambiguous: Schema.Union([Schema.Int, Schema.Number]),
   })
   const exact = integerInput(shape)
+  assert.deepEqual(integerInputFields(shape)('{"invoice":{"lines":[{"units":12.00000000000000001}]}}'), { valid: false, fields: ["invoice.lines[0].units"] })
   const guard = mcpIntegerGuard(new Map([["preview", shape]]))!
   const token = "12.00000000000000001"
   const frame = (body: string) => `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"preview","arguments":${body}}}`

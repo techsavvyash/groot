@@ -479,6 +479,11 @@
         "category": {"type":"string","minLength":1},
         "message": {"type":"string","minLength":1},
         "status": {"type":"integer","minimum":400,"maximum":599},
+        "details": {
+          "type":"object","minProperties":1,"maxProperties":16,
+          "propertyNames":{"pattern":"^[a-z][A-Za-z0-9_]{0,63}$"},
+          "additionalProperties":{"enum":["string","boolean","number","integer"]}
+        },
         "outcome": {"enum":["rejected","failed"]},
         "retryable": {"type":"boolean"},
         "source": {"$ref":"#/$defs/location"},

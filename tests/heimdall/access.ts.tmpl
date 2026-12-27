@@ -6,6 +6,9 @@ import { appendFileSync } from "node:fs"
 import { createTestHeimdall } from "@techsavvyash/heimdall-sdk/testing"
 import { Effect } from "effect"
 import permissions from "./heimdall.permissions.json" with { type: "json" }
+// BEGIN_TRANSPORT_OPTIONS
+import transportSettings from "./heimdall.transport.json" with { type: "json" }
+// END_TRANSPORT_OPTIONS
 
 if (process.env.BOOKS_STATIC_ONLY) throw new Error("executed the Heimdall client during static inspection")
 const now = 1_800_000_000_000
@@ -66,5 +69,22 @@ const client = Effect.gen(function* () {
 })
 export const policy = Access.heimdallEffect(client, {
   clientId: "web", mcpClientId: "tools", workspace: "north", permissions,
+  // BEGIN_TRANSPORT_OPTIONS
+  ...transportSettings,
+  verifyMcpToken: (token, resource) => {
+    if (resource === "https://books.example.test/mcp") {
+      // Fixed OAuth grants model a verified account link in tests only.
+      const grant = {
+        sessionHandle: "mcp-owner", issuer: "https://identity.example.test", subject: "person-3",
+        workspace: "north", permissions: ["plan.preview", "invoice.preview", "plan.split"],
+      }
+      if (token === "opaque.test.owner") return Effect.succeed(grant)
+      if (token === "opaque.test.reviewer") return Effect.succeed({ ...grant, sessionHandle: "mcp-reviewer", subject: "person-2" })
+      if (token === "opaque.test.limited") return Effect.succeed({ ...grant, permissions: ["plan.preview", "invoice.preview"] })
+      if (token === "opaque.test.wrong-account") return Effect.succeed({ ...grant, subject: "person-2" })
+    }
+    return Effect.fail(new Access.Unauthenticated())
+  },
+  // END_TRANSPORT_OPTIONS
   ...(process.env.BOOKS_TEST_STDIO ? {stdioSession: Effect.succeed(process.env.BOOKS_TEST_STDIO)} : {}),
 })

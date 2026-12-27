@@ -6,6 +6,7 @@ import test from "node:test"
 import { setTimeout } from "node:timers/promises"
 import { exportContracts } from "../src/host.ts"
 import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
 import * as Deferred from "effect/Deferred"
 import * as Fiber from "effect/Fiber"
 
@@ -117,7 +118,7 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   const malformedTool = await rpc("tools/call", { name: "book_shop_quote", arguments: { value: { private_field: "secret" } } })
   const malformedBody = await malformedTool.json()
   assert.deepEqual(malformedBody.result, {
-    isError: true, _meta: { "groot.dev/code": "groot.invalid_request" },
+    isError: true, _meta: { "groot.dev/code": "groot.invalid_request", "groot.dev/fields": [{ path: "value", message: "Invalid value" }] },
     content: [{ type: "text", text: "Invalid request" }]
   })
   const badEnvelope = await (await rpc("tools/call", { name: "book_shop_quote", arguments: [] })).json()
@@ -155,7 +156,7 @@ test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeou
   const hostModule = new URL("../src/host.ts", import.meta.url).href
   const child = spawn(process.execPath, ["--input-type=module", "--eval", `
     import { Effect, Schema } from "effect"; import { run } from ${JSON.stringify(hostModule)};
-    run([{feature:"shipping",name:"estimate",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),output:Schema.Struct({total:Schema.Number}),method:"POST",path:"/custom-estimate",toolName:"estimate_custom",summary:"Estimate shipping",operationId:"estimateShipping",readOnly:true,strictInput:true,validationStatus:422},execute: input => Effect.succeed({total: input.units * 2})}, {feature:"shipping",name:"bad-output",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),toolName:"invalid_output",output:Schema.Struct({total:Schema.Int}),validationStatus:422},execute: () => Effect.succeed({total:1.5})}], { limits: { bodyBytes: 512 } })
+    run([{feature:"shipping",name:"estimate",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),output:Schema.Struct({total:Schema.Number}),method:"POST",path:"/custom-estimate",toolName:"estimate_custom",summary:"Estimate shipping",operationId:"estimateShipping",readOnly:true,strictInput:true,validationStatus:422},execute: input => Effect.succeed({total: input.units * 2})}, {feature:"shipping",name:"bad-output",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),toolName:"invalid_output",output:Schema.Struct({total:Schema.Int}),validationStatus:422},execute: () => Effect.succeed({total:1.5})}, {feature:"shipping",name:"lines",http:true,mcp:true,contract:{input:Schema.Struct({items:Schema.Array(Schema.Struct({price:Schema.Number}))}),output:Schema.String,validationStatus:422,strictInput:true},execute:()=>Effect.succeed("ok")}, {feature:"shipping",name:"plan",http:true,mcp:true,contract:{input:Schema.Struct({price_paise:Schema.Int,payments:Schema.Array(Schema.Number),units:Schema.Int}),output:Schema.String,validationStatus:422,strictInput:true},execute:()=>Effect.succeed("ok")}, {feature:"shipping",name:"cap",http:true,mcp:true,contract:{input:Schema.Struct(Object.fromEntries(Array.from({length:40},(_,i)=>["field"+String(39-i).padStart(2,"0"),Schema.String]))),output:Schema.String,validationStatus:422},execute:()=>Effect.succeed("ok")}, {feature:"shipping",name:"search",http:true,mcp:false,contract:{input:Schema.Struct({units:Schema.String,price_paise:Schema.String,payments:Schema.String}),output:Schema.String,method:"GET",validationStatus:422},execute:()=>Effect.succeed("ok")}], { limits: { bodyBytes: 512 } })
   `], { env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", GROOT_LIVE_FD: "3", GROOT_ENV: "development", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe", "pipe"] })
   const exit = once(child, "exit")
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit })
@@ -176,8 +177,30 @@ test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeou
   ] as const) {
     const rejected: Response = await fetch(address + "/custom-estimate", { method: "POST", headers: { "content-type": contentType }, body })
     assert.equal(rejected.status, status)
-    assert.deepEqual(await rejected.json(), invalidBody)
+    assert.deepEqual(await rejected.json(), body.includes("wrong") ? { ...invalidBody, fields: [{ path: "units", message: "Invalid value" }] } : invalidBody)
   }
+  const nested = await fetch(address + "/v1/shipping/lines", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({items:[{price:"private value"}]})})
+  assert.deepEqual(await nested.json(), { ...invalidBody, fields:[{path:"items[0].price",message:"Invalid value"}] })
+  const unknown = await fetch(address + "/v1/shipping/lines", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({items:[], private_key:"secret"})})
+  assert.doesNotMatch(JSON.stringify(await unknown.json()), /private_key|secret/)
+  const missingFields = [{path:"payments",message:"Invalid value"},{path:"price_paise",message:"Invalid value"}]
+  const missing = await fetch(address + "/v1/shipping/plan", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({units:12})})
+  assert.equal(missing.status,422)
+  assert.deepEqual(await missing.json(), {...invalidBody,fields:missingFields})
+  const missingQuery = await fetch(address + "/v1/shipping/search?units=12")
+  assert.equal(missingQuery.status,422)
+  assert.deepEqual(await missingQuery.json(), {...invalidBody,fields:missingFields})
+  const inexactFields = [...missingFields,{path:"units",message:"Invalid value"}]
+  const inexact = await fetch(address + "/v1/shipping/plan", {method:"POST",headers:{"content-type":"application/json"},body:'{"units":12.00000000000000001}'})
+  assert.equal(inexact.status,422)
+  assert.deepEqual(await inexact.json(), {...invalidBody,fields:inexactFields})
+  const badValues = {units:"private units",price_paise:"private price",payments:["private amount"],private_key:"secret"}
+  const badFields = [{path:"payments[0]",message:"Invalid value"},{path:"price_paise",message:"Invalid value"},{path:"units",message:"Invalid value"}]
+  const several = await fetch(address + "/v1/shipping/plan", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(badValues)})
+  assert.deepEqual(await several.json(),{...invalidBody,fields:badFields})
+  const cappedFields = Array.from({length:32},(_,i)=>({path:"field"+String(i).padStart(2,"0"),message:"Invalid value"}))
+  const capped = await fetch(address + "/v1/shipping/cap", {method:"POST",headers:{"content-type":"application/json"},body:"{}"})
+  assert.deepEqual(await capped.json(),{...invalidBody,fields:cappedFields})
   for (const contentType of ["Application/JSON; charset=utf-8", "application/vnd.books+json; charset=utf-8"]) {
     const accepted: Response = await fetch(address + "/custom-estimate", { method: "POST", headers: { "content-type": contentType }, body: JSON.stringify({ units: 3 }) })
     assert.equal(accepted.status, 200)
@@ -203,6 +226,7 @@ test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeou
   assert.ok(openapi.paths["/custom-estimate"])
   const post = (openapi.paths["/custom-estimate"] as {post:{operationId:string;responses:Record<string,unknown>}}).post
   assert.equal(post.operationId,"estimateShipping"); for (const status of ["400", "413", "415", "422"]) assert.ok(post.responses[status])
+  assert.ok((post.responses["422"] as any).content["application/json"].schema.properties.fields)
   const init = await fetch(address + "/mcp", { method: "POST", headers: {"content-type": "application/json", accept: "application/json, text/event-stream"}, body: JSON.stringify({jsonrpc:"2.0", id:1, method:"initialize", params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}}) })
   const session = init.headers.get("mcp-session-id"); assert.ok(session)
   const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": session, "mcp-protocol-version": "2025-11-25" }
@@ -211,6 +235,18 @@ test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeou
   assert.equal(tools.result.tools.find(tool => tool.name === "estimate_custom")?.annotations.readOnlyHint, true)
   const result = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"estimate_custom",arguments:{units:4}}})})).json() as {result:{structuredContent:unknown}}
   assert.deepEqual(result.result.structuredContent, {total:8})
+  const invalidTool = await (await fetch(address + "/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc:"2.0", id: 5, method:"tools/call", params: { name:"estimate_custom", arguments: { units:"private input" } } }) })).json()
+  assert.deepEqual(invalidTool.result?._meta?.["groot.dev/fields"], [{ path: "units", message: "Invalid value" }])
+  assert.doesNotMatch(JSON.stringify(invalidTool), /private input/)
+  const missingTool = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:6,method:"tools/call",params:{name:"shipping_plan",arguments:{units:12}}})})).json()
+  assert.deepEqual(missingTool.result?._meta?.["groot.dev/fields"],missingFields)
+  const inexactTool = await (await fetch(address + "/mcp", {method:"POST",headers,body:'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"shipping_plan","arguments":{"units":12.00000000000000001}}}'})).json()
+  assert.deepEqual(inexactTool.result?._meta?.["groot.dev/fields"],inexactFields)
+  const severalTool = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:8,method:"tools/call",params:{name:"shipping_plan",arguments:badValues}})})).json()
+  assert.deepEqual(severalTool.result?._meta?.["groot.dev/fields"],badFields)
+  assert.doesNotMatch(JSON.stringify(severalTool),/private|secret/)
+  const cappedTool = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:9,method:"tools/call",params:{name:"shipping_cap",arguments:{}}})})).json()
+  assert.deepEqual(cappedTool.result?._meta?.["groot.dev/fields"],cappedFields)
   const badTool = await (await fetch(address + "/mcp", {
     method: "POST", headers,
     body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "invalid_output", arguments: { units: 4 } } }),
@@ -222,7 +258,7 @@ test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeou
   child.kill("SIGTERM")
   await exit
   const events = live.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
-  assert.equal(events.filter(event => event.transport === "http" && event.code === "groot.invalid_request").length, 6)
+  assert.equal(events.filter(event => event.transport === "http" && event.code === "groot.invalid_request").length, 13)
   assert.deepEqual(events.filter(event => event.operation === "operation:shipping/bad-output")
     .map(event => [event.transport, event.outcome, event.code]), [
       ["http", "failed", "groot.internal"], ["mcp", "failed", "groot.tool_failed"],
@@ -295,14 +331,80 @@ test("interrupted shutdown waiters unregister after each completed request", asy
 
 test("public HTTP faults serialize safe bodies without internal tags", { timeout: 15000 }, async t => {
  const host = new URL("../src/host.ts", import.meta.url).href
- const child=spawn(process.execPath,["--input-type=module","--eval",`import { Effect } from "effect"; import { run } from ${JSON.stringify(host)}; run([{feature:"shipping",name:"quote",http:true,mcp:false,faults:[{tag:"Invalid",code:"shipping.invalid",category:"invalid",message:"Invalid input",status:400},{tag:"Unavailable",code:"shipping.unavailable",category:"unavailable",message:"Temporarily unavailable",status:503}],declaredErrors:["shipping.invalid","shipping.unavailable"],execute:value=>Effect.fail(value==="invalid"?{_tag:"Invalid",detail:"private"}:value==="unavailable"?{_tag:"Unavailable",detail:"private"}:new Error("private"))}])`],{env:{...process.env,GROOT_ADDR:"127.0.0.1:0"},stdio:["ignore","pipe","pipe"]})
+ const child=spawn(process.execPath,["--input-type=module","--eval",`import { Effect } from "effect"; import { run } from ${JSON.stringify(host)}; run([{feature:"shipping",name:"quote",http:true,mcp:true,faults:[{tag:"Invalid",code:"shipping.invalid",category:"invalid",message:"Invalid input",status:400},{tag:"Unavailable",code:"shipping.unavailable",category:"unavailable",message:"Temporarily unavailable",status:503},{tag:"Limit",code:"shipping.limit",category:"conflict",message:"Limit reached",status:409,details:{limit:"integer"}},{tag:"Missing",code:"shipping.missing",category:"not_found",message:"Not found",status:404},{tag:"Condition",code:"shipping.condition",category:"precondition_failed",message:"Precondition failed",status:412}],declaredErrors:["shipping.invalid","shipping.unavailable","shipping.limit","shipping.missing","shipping.condition"],execute:value=>Effect.fail(value==="invalid"?{_tag:"Invalid",detail:"private"}:value==="unavailable"?{_tag:"Unavailable",detail:"private"}:value==="limit"?{_tag:"Limit",details:{limit:4},secret:"private"}:value==="limit-missing"?{_tag:"Limit",secret:"private"}:value==="missing"?{_tag:"Missing"}:value==="condition"?{_tag:"Condition"}:new Error("private"))}])`],{env:{...process.env,GROOT_ADDR:"127.0.0.1:0"},stdio:["ignore","pipe","pipe"]})
  const exit=once(child,"exit");t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill("SIGKILL");await exit})
  let logs="";child.stdout.on("data",chunk=>logs+=chunk);child.stderr.on("data",chunk=>logs+=chunk);let address:string|undefined
  for(let i=0;i<80;i++){address=/Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs)?.[1];if(address)break;await setTimeout(50)}assert.ok(address,logs)
- for(const [value,status,code,message] of [["invalid",400,"shipping.invalid","Invalid input"],["unavailable",503,"shipping.unavailable","Temporarily unavailable"],["unexpected",500,"groot.internal","Internal error"]] as const){
+ for(const [value,status,code,message] of [["invalid",400,"shipping.invalid","Invalid input"],["unavailable",503,"shipping.unavailable","Temporarily unavailable"],["missing",404,"shipping.missing","Not found"],["condition",412,"shipping.condition","Precondition failed"],["unexpected",500,"groot.internal","Internal error"]] as const){
   const response: Response=await fetch(address+"/v1/shipping/quote",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value})});assert.equal(response.status,status);assert.deepEqual(await response.json(),{code,message})
  }
+ const limited = await fetch(address+"/v1/shipping/quote",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value:"limit"})})
+ assert.equal(limited.status,409); assert.deepEqual(await limited.json(),{code:"shipping.limit",message:"Limit reached",details:{limit:4}})
+ const noDetails = await fetch(address+"/v1/shipping/quote",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value:"limit-missing"})})
+ assert.equal(noDetails.status,500); assert.deepEqual(await noDetails.json(),{code:"groot.internal",message:"Internal error"})
+ const init = await fetch(address+"/mcp",{method:"POST",headers:{"content-type":"application/json",accept:"application/json, text/event-stream"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}})})
+ const session = init.headers.get("mcp-session-id"); assert.ok(session)
+ const headers = {"content-type":"application/json",accept:"application/json, text/event-stream","mcp-session-id":session,"mcp-protocol-version":"2025-11-25"}
+ await fetch(address+"/mcp",{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})})
+ const mcp = await (await fetch(address+"/mcp",{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"shipping_quote",arguments:{value:"limit"}}})})).json()
+ assert.equal(mcp.result?._meta?.["groot.dev/code"],"shipping.limit")
+ assert.deepEqual(mcp.result?._meta?.["groot.dev/details"],{limit:4})
+ assert.doesNotMatch(JSON.stringify(mcp),/private/)
  const spec=await (await fetch(address+"/openapi.json")).json(); const responses=spec.paths["/v1/shipping/quote"].post.responses
- for(const status of ["400","503","500"]) assert.doesNotMatch(JSON.stringify(responses[status]),/_tag/)
+ assert.ok(responses["409"])
+ const limitSchema = responses["409"].content["application/json"].schema
+ const limitVariant = limitSchema.oneOf.find((entry: any) => entry.properties?.code?.const === "shipping.limit")
+ assert.deepEqual(limitVariant.required,["code","message","details"])
+ assert.deepEqual(limitVariant.properties.details,{type:"object",additionalProperties:false,required:["limit"],properties:{limit:{type:"integer"}}})
+ assert.deepEqual(limitSchema.oneOf[0].allOf[1].not.properties.code.enum,["shipping.limit"])
+ assert.deepEqual(spec.paths["/v1/shipping/quote"].post["x-groot-errors"].find((e: {code:string}) => e.code === "shipping.limit").details, {limit:"integer"})
+ for(const status of ["400","404","409","412","503","500"]) assert.doesNotMatch(JSON.stringify(responses[status]),/_tag/)
  child.kill("SIGTERM");assert.deepEqual(await exit,[0,null],logs)
+})
+
+test("OpenAPI describes validation fields and declared details for default and 422 responses", () => {
+ const input = Schema.Struct({ units: Schema.Number }), output = Schema.String
+ const operations = [
+  { feature:"shop", name:"plain", http:true, mcp:false, contract:{input,output}, execute:Effect.succeed },
+  { feature:"shop", name:"fault", http:true, mcp:false, contract:{input,output}, execute:Effect.succeed,
+    faults:[{tag:"Invalid",code:"shop.invalid",category:"invalid" as const,status:400 as const,message:"Invalid",details:{limit:"integer" as const}}], declaredErrors:["shop.invalid"] },
+  { feature:"shop", name:"typed", http:true, mcp:false, contract:{input,output,validationStatus:422 as const}, execute:Effect.succeed },
+ ]
+ const doc = exportContracts(operations).openapi as any
+ for (const [name,status] of [["plain","400"],["fault","400"],["typed","422"]] as const) {
+  const schema = doc.paths[`/v1/shop/${name}`].post.responses[status].content["application/json"].schema
+  const base = name === "fault" ? schema.oneOf[0].allOf[0] : schema
+  assert.ok(base.properties.fields)
+  assert.ok(base.properties.details)
+ }
+})
+
+
+test("OpenAPI distinguishes detailed codes sharing 400, 409 and 503 responses", () => {
+ const errors = [
+  {tag:"Invalid",code:"shop.invalid",category:"invalid" as const,status:400 as const,message:"Invalid",details:{field:"string" as const}},
+  {tag:"Limit",code:"shop.limit",category:"conflict" as const,status:409 as const,message:"Limit",details:{limit:"integer" as const, enabled:"boolean" as const}},
+  {tag:"Other",code:"shop.other",category:"conflict" as const,status:409 as const,message:"Other",details:{ratio:"number" as const}},
+  {tag:"Plain",code:"shop.plain",category:"conflict" as const,status:409 as const,message:"Plain"},
+  {tag:"Offline",code:"shop.offline",category:"unavailable" as const,status:503 as const,message:"Offline",details:{region:"string" as const}},
+ ]
+ const operation = {feature:"shop",name:"quote",http:true,mcp:false,execute:Effect.succeed,faults:errors,declaredErrors:errors.map(error=>error.code)}
+ const route = (exportContracts([operation],true).openapi as any).paths["/v1/shop/quote"].post
+ for (const status of ["400","409","503"]) {
+  const schema=route.responses[status].content["application/json"].schema
+  const typed=errors.filter(entry=>String(entry.status)===status && "details" in entry)
+  assert.equal(schema.oneOf.length,typed.length+1)
+  assert.deepEqual(new Set(schema.oneOf[0].allOf[1].not.properties.code.enum),new Set(typed.map(entry=>entry.code)))
+  for (const error of typed) {
+   const variant=schema.oneOf.find((value:any)=>value.properties?.code?.const===error.code)
+   assert.deepEqual(variant.required,["code","message","details"])
+   assert.equal(variant.additionalProperties,false)
+   assert.equal(variant.properties.details.additionalProperties,false)
+   assert.deepEqual(variant.properties.details.required,Object.keys(error.details!).sort())
+   for(const [key,type] of Object.entries(error.details!)) assert.equal(variant.properties.details.properties[key].type,type)
+  }
+ }
+ assert.ok(route.responses["400"].content["application/json"].schema.oneOf[0].allOf[0].properties.fields)
+ assert.ok(route.responses["503"].content["application/json"].schema.oneOf[0].allOf[0])
+ assert.equal(route["x-groot-errors"].length,5)
 })

@@ -40,6 +40,8 @@ test("exports generated contracts without executing project code and rejects sta
     )
     const fault = run(root, "generate", "error", "shipping/invalid-order", "--kind", "invalid")
     assert.equal(fault.status, 0, fault.stderr)
+    const limit = run(root, "generate", "error", "shipping/limit", "--kind", "conflict", "--detail", "limit:integer")
+    assert.equal(limit.status, 0, limit.stderr)
     for (const transport of ["http", "mcp"] as const) {
       const registration = run(root, "generate", transport, "shipping/estimate", "--uses", "Quote")
       assert.equal(registration.status, 0, registration.stderr)
@@ -47,7 +49,7 @@ test("exports generated contracts without executing project code and rejects sta
     for (const transport of ["http", "mcp"] as const) {
       const directory = path.join(root, "src/modules/shipping/adapters/inbound", transport)
       fs.mkdirSync(directory, { recursive: true })
-      const metadata = transport === "http" ? '{path:{concat:[{config:"shipping.prefix"},"/quotes"]},summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}' : '{toolName:{config:"shipping.tool_name"},summary:"Custom quote",declaredErrors:["shipping.invalid_order"]}'
+      const metadata = transport === "http" ? '{path:{concat:[{config:"shipping.prefix"},"/quotes"]},summary:"Custom quote",declaredErrors:["shipping.invalid_order","shipping.limit"]}' : '{toolName:{config:"shipping.tool_name"},summary:"Custom quote",declaredErrors:["shipping.invalid_order","shipping.limit"]}'
       fs.writeFileSync(path.join(directory,"estimate.ts"), `
         import { Effect, Schema } from "effect"
         const Code = Schema.String.pipe(Schema.check(Schema.isMinLength(3)))
@@ -71,6 +73,13 @@ test("exports generated contracts without executing project code and rejects sta
     assert.match(JSON.stringify(richTool?.outputSchema),/accepted/)
     assert.match(JSON.stringify(operation.post["x-groot-errors"]),/shipping.invalid_order/)
     assert.match(JSON.stringify(richTool),/"groot.dev\/errors".*shipping.invalid_order/)
+    assert.match(JSON.stringify(operation.post["x-groot-errors"]), /"code":"shipping.limit".*"status":409.*"details":\{"limit":"integer"\}/)
+    assert.match(JSON.stringify(richTool), /"code":"shipping.limit".*"status":409.*"details":\{"limit":"integer"\}/)
+    const limitResponse = (custom.openapi.paths["/custom/quotes"] as any).post.responses["409"].content["application/json"].schema
+    const limitSchema = limitResponse.oneOf.find((entry: any) => entry.properties?.code?.const === "shipping.limit")
+    assert.deepEqual(limitSchema.required,["code","message","details"])
+    assert.deepEqual(limitSchema.properties.details,{type:"object",additionalProperties:false,required:["limit"],properties:{limit:{type:"integer"}}})
+    assert.deepEqual(limitResponse.oneOf[0].allOf[1].not.properties.code.enum,["shipping.limit"])
     const installedRuntime = path.join(root, "node_modules/@groot/typescript-runtime/dist/index.js")
     assert.ok(fs.realpathSync(installedRuntime).startsWith(fs.realpathSync(root) + path.sep), "fixture must not edit a shared runtime")
     const runtimeSource = fs.readFileSync(installedRuntime, "utf8")

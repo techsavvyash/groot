@@ -31,7 +31,7 @@ function loadsComposition(source: ts.SourceFile | undefined): boolean {
 }
 
 /** Project only source evidence into IR 2 sections. Unsupported analyses stay explicit. */
-export function model(root: string, sharedProgram?: ts.Program, reader?: StaticTransportReader) {
+export function model(root: string, sharedProgram?: ts.Program, reader?: StaticTransportReader, options?: { builtInTransportsOnly: boolean }) {
   root = fs.realpathSync(root)
   const graph = inspect(root, { allowAmbiguousPorts: true })
   const modules = graph.modules.map((m) => ({
@@ -344,7 +344,7 @@ export function model(root: string, sharedProgram?: ts.Program, reader?: StaticT
     { id: "host:http", transport: "http", enabled: httpEnabled, evidence: "declared" },
     { id: "host:mcp", transport: "mcp", enabled: mcpEnabled, evidence: "declared" },
   ].filter(host => !declarations || declarations.arrays.has(host.transport))
-  for (const transport of declarations?.custom ?? []) {
+  for (const transport of declarations?.custom.keys() ?? []) {
     hosts.push({ id: "host:" + transport, transport, enabled: true, evidence: "declared" })
   }
 
@@ -582,7 +582,8 @@ export function model(root: string, sharedProgram?: ts.Program, reader?: StaticT
       errors.push({
         id: `error:${feature}/${entry.tag}`, moduleId: module.id,
         code: entry.code, category: entry.category, message: entry.message, status: entry.status,
-        outcome: entry.category === "invalid" ? "rejected" : "failed",
+        outcome: entry.category === "unavailable" ? "failed" : "rejected",
+        ...(entry.details && Object.keys(entry.details).length ? { details: entry.details } : {}),
         source, evidence: "native",
       })
     }
@@ -809,7 +810,7 @@ export function model(root: string, sharedProgram?: ts.Program, reader?: StaticT
   // generated host agree. A missing declaration is not an empty declaration.
   const knownHosts = checkedEntry && declarations !== undefined
   const external = [...routes, ...tools]
-  const knownOperations = knownHosts && declarations.custom.length === 0 &&
+  const knownOperations = knownHosts && (options?.builtInTransportsOnly || declarations.custom.size === 0) &&
     staticOperations && runnerCount === 1 && operationLists === 1 &&
     external.length === declarations.registrations.length && declarations.registrations.every(reg => {
       const id = `${reg.transport === "http" ? "route" : "tool"}:${reg.feature}/${reg.name}`

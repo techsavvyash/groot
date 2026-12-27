@@ -52,20 +52,24 @@ function integerShape(input: Schema.Top): IntegerShape | undefined {
 }
 
 // Follow only paths selected by the schema, leaving other values untouched.
-function replaceInexact(shape: IntegerShape, value: unknown, isInexact: (value: unknown) => boolean): { value: unknown; changed: boolean } {
-  if (shape.kind === "integer") return isInexact(value) ? { value: null, changed: true } : { value, changed: false }
+function replaceInexact(shape: IntegerShape, value: unknown, isInexact: (value: unknown) => boolean, onInexact?: (path: string) => void, path = ""): { value: unknown; changed: boolean } {
+  if (shape.kind === "integer") {
+    if (!isInexact(value)) return { value, changed: false }
+    if (path && path !== "!" && path.length <= 160) onInexact?.(path)
+    return { value: null, changed: true }
+  }
   let changed = false
   if (shape.kind === "object" && record(value)) {
     for (const [key, child] of shape.fields) {
       if (!Object.hasOwn(value, key)) continue
-      const result = replaceInexact(child, value[key], isInexact)
+      const result = replaceInexact(child, value[key], isInexact, onInexact, /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) && path !== "!" ? (path ? path + "." : "") + key : "!")
       if (result.changed) { value[key] = result.value; changed = true }
     }
   } else if (shape.kind === "array" && Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
       const child = i < shape.elements.length ? shape.elements[i] : shape.rest
       if (!child) continue
-      const result = replaceInexact(child, value[i], isInexact)
+      const result = replaceInexact(child, value[i], isInexact, onInexact, path === "!" ? "!" : `${path}[${i}]`)
       if (result.changed) { value[i] = result.value; changed = true }
     }
   }
@@ -78,18 +82,24 @@ function losesIntegerPrecision(value: number, source: string): boolean {
 
 /** Prepare a check for unambiguous integer fields in encoded JSON. */
 export function integerInput(input: Schema.Top): (body: string) => boolean {
+  const check = integerInputFields(input)
+  return body => check(body).valid
+}
+
+export function integerInputFields(input: Schema.Top): (body: string) => { valid: boolean; fields: string[] } {
   const shape = integerShape(input)
-  if (!shape) return () => true
+  if (!shape) return () => ({ valid: true, fields: [] })
   const inexact = Symbol("inexact integer")
   return body => {
-    if (!/\d[.eE]/.test(body)) return true
+    if (!/\d[.eE]/.test(body)) return { valid: true, fields: [] }
     try {
       const object: unknown = JSON.parse(body, (_key, value, context?: { source?: string }) =>
         typeof value === "number" && context?.source && losesIntegerPrecision(value, context.source) ? inexact : value)
-      return !replaceInexact(shape, object, value => value === inexact).changed
+      const fields: string[] = []
+      const result = replaceInexact(shape, object, value => value === inexact, path => { if (fields.length < 32) fields.push(path) })
+      return { valid: !result.changed, fields }
     } catch {
-      // The native decoder owns syntax errors and their public status.
-      return true
+      return { valid: true, fields: [] }
     }
   }
 }

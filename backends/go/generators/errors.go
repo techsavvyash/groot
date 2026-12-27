@@ -4,11 +4,16 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/format"
+	"maps"
+	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/runtimes/go/fault"
 )
 
 var errorSlug = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[_-][a-z][a-z0-9]*)*$`)
@@ -22,9 +27,11 @@ func (g generation) planErrors(feature string) ([]filetree.Change, error) {
 }
 
 func (g generation) planError(feature, name string, args []string) ([]filetree.Change, error) {
-	if len(args) != 2 || args[0] != "--kind" || (args[1] != "invalid" && args[1] != "unavailable") {
-		return nil, errors.New("expected generate error FEATURE/NAME --kind invalid|unavailable")
+	kind, details, err := ParseErrorArgs(args)
+	if err != nil {
+		return nil, err
 	}
+	kind = title(strings.ReplaceAll(kind, "_", "-"))
 	key := strings.ReplaceAll(name, "-", "_")
 	slug := strings.ReplaceAll(key, "_", "-")
 	symbol := "Err" + title(slug)
@@ -63,7 +70,7 @@ var %s = errors.New(%q)
 		change = created[0]
 	}
 	code := feature + "." + key
-	change.New.Data, err = g.catalogEntry(change.New.Data, feature, symbol, code, title(args[1]), message)
+	change.New.Data, err = g.catalogEntry(change.New.Data, feature, symbol, code, kind, message, details)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", catalog, err)
 	}
@@ -71,11 +78,52 @@ var %s = errors.New(%q)
 	if err != nil {
 		return nil, err
 	}
-	test, err := g.createFiles(base, []source{{"error_" + key + "_test.go", fmt.Sprintf(errorTest, owner, runtimeModule+"/fault", title(slug), code, title(args[1]), message)}})
+	var detailChecks strings.Builder
+	if len(details) > 0 {
+		fmt.Fprintf(&detailChecks, " || len(declaration.Details) != %d", len(details))
+		for _, key := range slices.Sorted(maps.Keys(details)) {
+			fmt.Fprintf(&detailChecks, " || declaration.Details[%q] != %q", key, details[key])
+		}
+	}
+	test, err := g.createFiles(base, []source{{"error_" + key + "_test.go", fmt.Sprintf(errorTest, owner, runtimeModule+"/fault", title(slug), code, kind, message, detailChecks.String())}})
 	if err != nil {
 		return nil, err
 	}
 	return append(append(changes, change), test...), nil
+}
+
+// ParseErrorArgs validates the public error catalog generation flags.
+func ParseErrorArgs(args []string) (kind string, details map[string]string, err error) {
+	const usage = "expected generate error FEATURE/NAME --kind invalid|not_found|conflict|precondition_failed|unavailable [--detail NAME:TYPE ...]"
+	if len(args)%2 != 0 {
+		return "", nil, errors.New(usage)
+	}
+	details = make(map[string]string)
+	for index := 0; index < len(args); index += 2 {
+		flag, value := args[index], args[index+1]
+		switch flag {
+		case "--kind":
+			if kind != "" || fault.Kind(value).Status() == http.StatusInternalServerError {
+				return "", nil, errors.New(usage)
+			}
+			kind = value
+		case "--detail":
+			key, datatype, ok := strings.Cut(value, ":")
+			if _, repeated := details[key]; !ok || repeated {
+				return "", nil, errors.New("expected each --detail as a unique NAME:TYPE")
+			}
+			details[key] = datatype
+		default:
+			return "", nil, errors.New(usage)
+		}
+	}
+	if kind == "" {
+		return "", nil, errors.New(usage)
+	}
+	if !fault.ValidDetails(details) {
+		return "", nil, errors.New("declare up to 16 detail names with type string, boolean, number or integer")
+	}
+	return kind, details, nil
 }
 
 const errorTest = `package %s
@@ -89,13 +137,13 @@ func Test%sCatalogEntry(t *testing.T) {
  registry,err:=fault.New(Catalog)
  if err!=nil{t.Fatal(err)}
  declaration,found:=registry.Lookup(%q)
- if !found || declaration.Kind!=fault.%s || declaration.Message!=%q {
+ if !found || declaration.Kind!=fault.%s || declaration.Message!=%q%s {
   t.Fatalf("unexpected catalog declaration: %%+v", declaration)
  }
 }
 `
 
-func (g generation) catalogEntry(data []byte, feature, symbol, code, kind, message string) ([]byte, error) {
+func (g generation) catalogEntry(data []byte, feature, symbol, code, kind, message string, details map[string]string) ([]byte, error) {
 	faultPath, portPath := runtimeModule+"/fault", g.featurePath(feature)+"ports/inbound"
 	data, aliases, err := ensureImports(data, map[string]string{faultPath: "fault", portPath: "inbound"})
 	if err != nil {
@@ -117,8 +165,17 @@ func (g generation) catalogEntry(data []byte, feature, symbol, code, kind, messa
 		}
 	}
 	fault := aliases[faultPath]
-	entry := fmt.Sprintf("%s.Define(%s.%s,%q,%s.%s,%q)", fault, aliases[portPath], symbol, code, fault, kind, message)
-	return appendElements(data, set, catalog.Rbrace, catalog.Elts, entry), nil
+	var entry strings.Builder
+	fmt.Fprintf(&entry, "%s.Define(%s.%s,%q,%s.%s,%q", fault, aliases[portPath], symbol, code, fault, kind, message)
+	if len(details) > 0 {
+		fmt.Fprintf(&entry, ",%s.Details{", fault)
+		for _, key := range slices.Sorted(maps.Keys(details)) {
+			fmt.Fprintf(&entry, "%q:%q,", key, details[key])
+		}
+		entry.WriteByte('}')
+	}
+	entry.WriteByte(')')
+	return format.Source(appendElements(data, set, catalog.Rbrace, catalog.Elts, entry.String()))
 }
 
 func catalogLiteral(file *ast.File, alias string) *ast.CompositeLit {

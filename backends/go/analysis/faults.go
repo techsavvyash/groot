@@ -19,7 +19,10 @@ import (
 
 const runtimeFault = "github.com/techsavvyash/groot/runtimes/go/fault"
 
-type faultEntry struct{ code, kind, file, module string }
+type faultEntry struct {
+	code, file, module string
+	kind               fault.Kind
+}
 type faultAnalyzer struct {
 	root        string
 	graph       map[string]pkg
@@ -129,8 +132,8 @@ func (r *faultAnalyzer) catalog(pkg *packages.Package) {
 
 func (r *faultAnalyzer) catalogEntry(pkg *packages.Package, expr ast.Expr) {
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
-	if !ok || len(call.Args) != 4 || !callNamed(pkg, call, runtimeFault, "Define") {
-		r.report(pkg, expr.Pos(), "GRT501", "Use fault.Define with a sentinel, literal code, kind and safe public message.")
+	if !ok || len(call.Args) < 4 || len(call.Args) > 5 || call.Ellipsis.IsValid() || !callNamed(pkg, call, runtimeFault, "Define") {
+		r.report(pkg, expr.Pos(), "GRT501", "Use fault.Define with a sentinel, literal code, kind, safe public message and optional detail schema.")
 		return
 	}
 	sentinel := faultReference(pkg, call.Args[0])
@@ -139,9 +142,10 @@ func (r *faultAnalyzer) catalogEntry(pkg *packages.Package, expr ast.Expr) {
 	sentinelInModule := sentinel != nil && (sentinel.Pkg().Path() == pkg.PkgPath ||
 		strings.HasPrefix(sentinel.Pkg().Path(), pkg.PkgPath+"/"))
 	code, kind, message := stringValue(pkg.TypesInfo, call.Args[1]), stringValue(pkg.TypesInfo, call.Args[2]), stringValue(pkg.TypesInfo, call.Args[3])
+	_, validDetails := source.FaultDetails(pkg.TypesInfo, call.Args)
 	if !sentinelInModule || owner != module || !strings.HasPrefix(code, module+".") ||
-		!fault.ValidPublic(code, fault.Kind(kind), message) {
-		r.report(pkg, call.Pos(), "GRT501", "Use a named package sentinel, unique module code, valid fault kind and a public message.")
+		!fault.ValidPublic(code, fault.Kind(kind), message) || !validDetails {
+		r.report(pkg, call.Pos(), "GRT501", "Use a named package sentinel, unique module code, valid fault kind, public message and static detail schema when declared.")
 		return
 	}
 	if previous, exists := r.codes[code]; exists {
@@ -154,7 +158,7 @@ func (r *faultAnalyzer) catalogEntry(pkg *packages.Package, expr ast.Expr) {
 	}
 	position := pkg.Fset.PositionFor(call.Pos(), false)
 	file, _ := filepath.Rel(r.root, position.Filename)
-	entry := faultEntry{code: code, kind: kind, file: filepath.ToSlash(file), module: module}
+	entry := faultEntry{code: code, kind: fault.Kind(kind), file: filepath.ToSlash(file), module: module}
 	r.codes[code] = entry
 	r.causes[sentinel] = entry
 }
@@ -281,10 +285,7 @@ func (r *faultAnalyzer) httpFailures(pkg *packages.Package, operation, callback 
 		}
 		for _, argument := range call.Args[2:] {
 			if failure, known := r.causes[faultReference(pkg, argument)]; known {
-				status := int64(400)
-				if failure.kind == "unavailable" {
-					status = 503
-				}
+				status := int64(failure.kind.Status())
 				if !statuses[status] {
 					r.report(pkg, argument.Pos(), "GRT504", fmt.Sprintf("Include HTTP %d in huma.Operation.Errors for this declared public failure.", status), failure.code)
 				}

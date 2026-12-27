@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	// BEGIN_TRANSPORT_OPTIONS
+	"github.com/techsavvyash/groot/runtimes/go/access"
+	// END_TRANSPORT_OPTIONS
 	heimdallaccess "github.com/techsavvyash/groot/runtimes/go/access/heimdall"
 	heimdall "github.com/techsavvyash/heimdall/sdk/go"
 	"github.com/techsavvyash/heimdall/sdk/go/heimdalltest"
@@ -18,6 +21,11 @@ import (
 //go:embed heimdall.permissions.json
 var permissionsJSON []byte
 
+// BEGIN_TRANSPORT_OPTIONS
+//go:embed heimdall.transport.json
+var transportJSON []byte
+
+// END_TRANSPORT_OPTIONS
 var policy = heimdallaccess.Must(heimdallaccess.NewWithBackend(booksFixture(), booksOptions()))
 
 func booksOptions() heimdallaccess.Options {
@@ -25,6 +33,36 @@ func booksOptions() heimdallaccess.Options {
 	if err := json.Unmarshal(permissionsJSON, &options.Permissions); err != nil {
 		panic(err)
 	}
+	// BEGIN_TRANSPORT_OPTIONS
+	if err := json.Unmarshal(transportJSON, &options); err != nil {
+		panic(err)
+	}
+	if options.MCPResource != nil {
+		options.VerifyMCPToken = func(_ context.Context, token, resource string) (heimdallaccess.MCPGrant, error) {
+			// Fixed OAuth grants model a verified account link in tests only.
+			grant := heimdallaccess.MCPGrant{
+				SessionHandle: "mcp-owner", Issuer: "https://identity.example.test", Subject: "person-3",
+				Workspace: "north", Permissions: []string{"plan.preview", "invoice.preview", "plan.split"},
+			}
+			if resource == "https://books.example.test/mcp" {
+				switch token {
+				case "opaque.test.owner":
+					return grant, nil
+				case "opaque.test.reviewer":
+					grant.SessionHandle, grant.Subject = "mcp-reviewer", "person-2"
+					return grant, nil
+				case "opaque.test.limited":
+					grant.Permissions = []string{"plan.preview", "invoice.preview"}
+					return grant, nil
+				case "opaque.test.wrong-account":
+					grant.Subject = "person-2"
+					return grant, nil
+				}
+			}
+			return heimdallaccess.MCPGrant{}, access.ErrUnauthenticated
+		}
+	}
+	// END_TRANSPORT_OPTIONS
 	if label := os.Getenv("BOOKS_TEST_STDIO"); label != "" {
 		options.StdioSession = func(context.Context) (string, error) { return label, nil }
 	}

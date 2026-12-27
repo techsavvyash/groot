@@ -151,3 +151,16 @@ func TestCanonicalHeimdallMapIsOptInAndConfined(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicOperationIsExplicitAndCannotCollideWithManifestPermission(t *testing.T) {
+	const id = "operation:books/preview"
+	for grant, valid := range map[string]bool{"@public": true, "public": true, "@Public": false, "*": false, "": false, " @public": false, "@public.read": false} {
+		report := compareHeimdallPermissions([]string{id}, map[string]string{id: grant})
+		if report.Valid != valid {
+			t.Errorf("grant %q, report %+v", grant, report)
+		}
+	}
+	if validPermission("@public") || !validPermission("public") {
+		t.Fatal("exemption changed the manifest vocabulary")
+	}
+}

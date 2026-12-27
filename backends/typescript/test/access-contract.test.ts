@@ -3,7 +3,8 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
-import { readHeimdallAccess, readProtectedAccess } from "../src/access-contract.ts"
+import { nativeOperationDependencies } from "../src/access-dependencies.ts"
+import { readHeimdallAccess, readProtectedAccess, readHeimdallContractOptions } from "../src/access-contract.ts"
 
 function fixture(run: (root: string, put: (file: string, content: string) => void) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-access-contract-"))
@@ -70,4 +71,27 @@ test("rejects impostor or dynamically selected policies", () => fixture((root,pu
   put("src/bootstrap/access.ts",`import { Access } from "@groot/typescript-runtime"; export let policy = Access.heimdall(client, options)`)
   app(`import { Groot } from "@groot/typescript-runtime"; import { policy } from "./access.js"; export const Application = Groot.application({access:policy})`)
   assert.throws(() => readProtectedAccess(root),/application access/)
+}))
+
+
+test("reads reviewed public grants and transport metadata without executing application code", () => fixture((root, put) => {
+ put("src/bootstrap/application.ts", `import { Groot, Access } from "@groot/typescript-runtime"; export const Application = Groot.application({access:Access.heimdall(client, options)}); throw Error("private")`)
+ put("src/bootstrap/heimdall.permissions.json", JSON.stringify({"operation:shop/public":"@public","operation:shop/private":"orders.read","operation:shop/dep":"@public"}))
+ put("src/bootstrap/heimdall.transport.json", JSON.stringify({sessionCookie:{name:"sid",origins:["https://app.example"]},mcpResource:{resource:"https://api.example/mcp",authorizationServers:["https://id.example"],scopesSupported:["read"]},workspaceFromRequest:true}))
+ assert.deepEqual(readHeimdallContractOptions(root), {publicOperations:["operation:shop/public","operation:shop/dep"],sessionCookieName:"sid",mcpResource:"https://api.example/mcp"})
+ put("src/bootstrap/heimdall.permissions.json", '{"operation:shop/public":"@public","operation:shop/public":"orders.read"}')
+ assert.throws(() => readHeimdallContractOptions(root), /invalid Heimdall/)
+ put("src/bootstrap/heimdall.permissions.json", '{}')
+ put("src/bootstrap/heimdall.transport.json", '{"sessionCookie":{"name":"sid","origins":["https://app.example"],"secret":"private"}}')
+ assert.throws(() => readHeimdallContractOptions(root), /invalid Heimdall/)
+}))
+
+test("extracts distinct transport dependencies from generated syntax", () => fixture((root,put) => {
+ put("src/bootstrap/composition.generated.ts", `import { run } from "@groot/typescript-runtime"; run(Effect.gen(function* () { return { operations: [
+   { feature:"shop", name:"mixed", http:true, mcp:false, dependencies:["operation:shop/public"] },
+   { feature:"shop", name:"mixed", http:false, mcp:true, dependencies:["operation:shop/private"] }
+ ] } }))`)
+ const entries = nativeOperationDependencies(root).get("operation:shop/mixed")!
+ assert.deepEqual([...entries.get("http")!],["operation:shop/public"])
+ assert.deepEqual([...entries.get("mcp")!],["operation:shop/private"])
 }))

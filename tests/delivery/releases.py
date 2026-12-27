@@ -128,7 +128,7 @@ def main():
             print("Testing Heimdall access with installed Books", flush=True)
             extra = ["--postgres"] if postgres else []
             print(run(work, published_env, sys.executable, ROOT / "tests/heimdall/check.py",
-                      *cli_args, "--installed", *extra, timeout=1500), end="", flush=True)
+                      *cli_args, "--installed", "--transport-options", *extra, timeout=1500), end="", flush=True)
 
 
 if __name__ == "__main__":

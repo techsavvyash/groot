@@ -65,19 +65,19 @@ type analyzer struct {
 
 func inspect(root string, manifest project.Manifest, environment string, src declarations.SourceReader, collectAccess bool) (*registrationPlan, error) {
 	profile := manifest.Transports
-	app, err := src.ReadApplication(root)
+	var app declarations.Application
+	var customOperations []string
+	var err error
+	if collectAccess {
+		app, customOperations, err = src.ReadAccessApplication(root)
+	} else {
+		app, err = src.ReadApplication(root)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if collectAccess {
-		if !app.Explicit {
-			return nil, fmt.Errorf("access operations require an explicit native Go application declaration")
-		}
-		for _, host := range app.Hosts {
-			if host != "http" && host != "mcp" {
-				return nil, fmt.Errorf("cannot verify access operations for custom native transports")
-			}
-		}
+	if collectAccess && !app.Explicit {
+		return nil, fmt.Errorf("access operations require an explicit native Go application declaration")
 	}
 	selected := map[string]bool{}
 	var modules []declarations.Module
@@ -108,6 +108,9 @@ func inspect(root string, manifest project.Manifest, environment string, src dec
 	}
 	if collectAccess {
 		r.accessOperations = map[string]bool{}
+		for _, operation := range customOperations {
+			r.accessOperations[operation] = true
+		}
 		r.accessRequirements = gocheck.AccessRequirements(pkgs, modules)
 	}
 	var candidates []function

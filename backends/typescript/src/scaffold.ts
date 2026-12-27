@@ -1059,17 +1059,23 @@ function special(): boolean {
       throw new Error("expected generate error or errors")
     const parts = value.split("/"),
       feature = parts[0]!
-    if (
-      !slug.test(feature) ||
-      (kind === "errors"
-        ? parts.length !== 1 || args.length !== 0
-        : parts.length !== 2 ||
-          !parts[1] ||
-          !slug.test(parts[1]) ||
-          args.length !== 2 ||
-          args[0] !== "--kind" ||
-          !["invalid", "unavailable"].includes(args[1]!))
-    )
+    let errorKind = ""
+    const details: Record<string, string> = Object.create(null)
+    if (kind === "error") {
+      for (let i = 0; i < args.length; i += 2) {
+        const flag = args[i], value = args[i + 1]
+        if (!value) throw new Error("invalid error declaration")
+        if (flag === "--kind" && !errorKind) errorKind = value
+        else if (flag === "--detail") {
+          const match = /^([a-z][A-Za-z0-9_]{0,63}):(string|boolean|number|integer)$/.exec(value)
+          if (!match || Object.keys(details).length >= 16 || Object.hasOwn(details, match[1]!)) throw new Error("invalid error detail")
+          details[match[1]!] = match[2]!
+        } else throw new Error("invalid error declaration")
+      }
+    }
+    if (!slug.test(feature) || (kind === "errors" ? parts.length !== 1 || args.length !== 0 :
+      parts.length !== 2 || !parts[1] || !slug.test(parts[1]) ||
+      !["invalid", "unavailable", "not_found", "conflict", "precondition_failed"].includes(errorKind)))
       throw new Error("invalid error declaration")
     if (!fs.existsSync(path.join(modules, feature, "module.ts")))
       throw new Error(`unknown module: ${feature}`)
@@ -1083,6 +1089,7 @@ function special(): boolean {
           feature: string
           name: string
           kind: string
+          details?: Record<string, string>
         }[])
       : []
     if (
@@ -1105,15 +1112,15 @@ function special(): boolean {
       const symbol = pascal(name)
       write(
         target,
-        `import * as Schema from "effect/Schema"\nexport class ${symbol} extends Schema.TaggedError<${symbol}>()("${symbol}", {}) {}\n`,
+        `import * as Schema from "effect/Schema"\nexport class ${symbol} extends Schema.TaggedError<${symbol}>()("${symbol}", { ${Object.keys(details).length ? `details: Schema.Struct({ ${Object.entries(details).map(([key, type]) => `${JSON.stringify(key)}: Schema.${type === "integer" ? "Int" : type === "number" ? "Number" : type === "boolean" ? "Boolean" : "String"}`).join(", ")} })` : ""} }) {}\n`,
       )
-      entries.push({ feature, name, kind: args[1]! })
+      entries.push({ feature, name, kind: errorKind, ...(Object.keys(details).length ? { details } : {}) })
     }
     const definitions = entries
       .filter((e) => e.feature === feature)
       .map(
         (e) =>
-          `  { tag: "${pascal(e.name)}", code: "${feature}.${e.name.replaceAll("-", "_")}", category: "${e.kind}", message: "${pascal(e.name)}", status: ${e.kind === "invalid" ? 400 : 503} }`,
+          `  { tag: "${pascal(e.name)}", code: "${feature}.${e.name.replaceAll("-", "_")}", category: "${e.kind}", message: "${pascal(e.name)}", status: ${({ invalid: 400, unavailable: 503, not_found: 404, conflict: 409, precondition_failed: 412 } as Record<string, number>)[e.kind]}${e.details ? `, details: ${JSON.stringify(e.details)}` : ""} }`,
       )
       .join(",\n")
     generatedWrite(

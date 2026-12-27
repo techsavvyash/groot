@@ -204,7 +204,7 @@ func compare(base, current Record, incoming []Record) Diff {
 				add("errors", node.ID, "removed declared error", true)
 				continue
 			}
-			for _, key := range []string{"code", "category", "status", "outcome", "retryable"} {
+			for _, key := range []string{"code", "category", "status", "outcome", "retryable", "details"} {
 				if !reflect.DeepEqual(old[key], next[key]) {
 					add("errors", node.ID, "changed "+key, true)
 				}

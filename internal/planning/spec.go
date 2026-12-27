@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	scaffold "github.com/techsavvyash/groot/backends/go/generators"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
 	appspec "github.com/techsavvyash/groot/spec/application/v1"
 	"golang.org/x/mod/module"
@@ -152,7 +153,7 @@ func ValidateStep(step Step) error {
 			return nil
 		}
 	case "error":
-		if len(args) == 2 && args[0] == "--kind" && (args[1] == "invalid" || args[1] == "unavailable") {
+		if _, _, err := scaffold.ParseErrorArgs(args); err == nil {
 			return nil
 		}
 	case "http", "mcp":

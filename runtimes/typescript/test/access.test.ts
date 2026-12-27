@@ -124,3 +124,50 @@ test("wildcard listener and reserved management routes fail before acquisition",
     assert.notEqual(result.status,0); assert.match(result.stderr+result.stdout,/non-loopback listener|reserved management path/)
   }
 })
+
+test("contract exports distinguish public and protected operations and cookie alternatives", () => {
+  const operations = ["public", "private"].map(name => ({ feature: "billing", name, http: true, mcp: true, execute: Effect.succeed }))
+  const result = exportContracts(operations, true, "Billing", { publicOperations: ["operation:billing/public"], sessionCookieName: "sid", mcpResource: "https://example.org/mcp" })
+  const document = result.openapi as any
+  const publicHttp = document.paths["/v1/billing/public"].post
+  const privateHttp = document.paths["/v1/billing/private"].post
+  assert.deepEqual(publicHttp.security, [])
+  assert.deepEqual(publicHttp["x-groot-access"], {scheme:"none",authorization:"public",discovery:"public"})
+  assert.equal(publicHttp.responses["401"], undefined)
+  assert.ok(privateHttp.responses["401"])
+  assert.deepEqual(privateHttp.security, [{GrootBearer:[]},{GrootSession:[]}])
+  assert.deepEqual(document.security, [{GrootBearer:[]},{GrootSession:[]}])
+  assert.deepEqual(document.components.securitySchemes.GrootSession, {type:"apiKey",in:"cookie",name:"sid"})
+  const pub = result.tools.tools.find(tool => tool.name === "billing_public")!._meta?.["groot.dev/access"]
+  const priv = result.tools.tools.find(tool => tool.name === "billing_private")!._meta?.["groot.dev/access"]
+  assert.deepEqual(pub, {scheme:"none",authorization:"public",discovery:"public"})
+  assert.deepEqual(priv, {scheme:"bearer",authorization:"operation",discovery:"authorized",resourceMetadata:"https://example.org/.well-known/oauth-protected-resource/mcp"})
+  const mixed = {feature:"shop",name:"mixed",http:true,mcp:true,dependencies:["operation:shop/priv"],execute:Effect.succeed}
+  const mixedResult = exportContracts([mixed],true,"app",{publicOperations:["operation:shop/mixed"],sessionCookieName:"sid"})
+  assert.deepEqual((mixedResult.openapi as any).paths["/v1/shop/mixed"].post.security,[{GrootBearer:[]},{GrootSession:[]}])
+  assert.equal((mixedResult.tools.tools[0]?._meta?.["groot.dev/access"] as any).scheme,"bearer")
+  const split = exportContracts([{...mixed,mcp:false,dependencies:[]},{...mixed,http:false}],true,"app",{publicOperations:["operation:shop/mixed"]})
+  assert.deepEqual((split.openapi as any).paths["/v1/shop/mixed"].post.security,[])
+  assert.equal((split.tools.tools[0]?._meta?.["groot.dev/access"] as any).scheme,"bearer")
+
+})
+
+test("live MCP advertises public grants only when every dependency is public", {timeout:15000}, async t => {
+  const host = new URL("../src/host.ts", import.meta.url).href, access = new URL("../src/access.ts", import.meta.url).href
+  const script = `import {Effect} from "effect"; import {run} from ${JSON.stringify(host)}; import {heimdallWithBackend} from ${JSON.stringify(access)};
+  const policy = heimdallWithBackend({authenticate:async(_handle,{clientId})=>({issuer:"trusted",subject:"reader",clientId}),tenant:()=>({require:async()=>{}})}, {clientId:"web",workspace:"north",permissions:{"operation:shop/public":"@public","operation:shop/mixed":"@public","operation:shop/dep":"orders.read"},mcpResource:{resource:"https://api.example/mcp",authorizationServers:["https://id.example"]},verifyMcpToken:()=>Effect.succeed({sessionHandle:"session",issuer:"trusted",subject:"reader",workspace:"north",permissions:["orders.read"]})});
+  run([{feature:"shop",name:"public",http:true,mcp:true,execute:Effect.succeed},{feature:"shop",name:"mixed",http:true,mcp:true,dependencies:["operation:shop/dep"],execute:Effect.succeed}],{access:policy})`
+  const child = spawn(process.execPath,["--input-type=module","--eval",script],{env:{...process.env,GROOT_ADDR:"127.0.0.1:0",NO_COLOR:"1"},stdio:["ignore","pipe","pipe"]})
+  const exit=once(child,"exit"); t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill("SIGKILL");await exit})
+  let logs=""; child.stdout.on("data",chunk=>logs+=chunk); child.stderr.on("data",chunk=>logs+=chunk)
+  let address:string|undefined;for(let i=0;i<80;i++){address=/Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs)?.[1];if(address)break;await setTimeout(50)} assert.ok(address,logs)
+  const headers={"content-type":"application/json",accept:"application/json, text/event-stream",authorization:"Bearer oauth"}
+  const init=await fetch(address+"/mcp",{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}})})
+  const session=init.headers.get("mcp-session-id");assert.ok(session)
+  const requestHeaders={...headers,"mcp-session-id":session,"mcp-protocol-version":"2025-11-25"}
+  await fetch(address+"/mcp",{method:"POST",headers:requestHeaders,body:JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})})
+  const reply=await (await fetch(address+"/mcp",{method:"POST",headers:requestHeaders,body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list",params:{}})})).json()
+  const tools=reply.result.tools as {name:string;_meta:Record<string,any>}[]
+  assert.deepEqual(tools.find(tool=>tool.name==="shop_public")?._meta["groot.dev/access"],{scheme:"none",authorization:"public",discovery:"public"})
+  assert.deepEqual(tools.find(tool=>tool.name==="shop_mixed")?._meta["groot.dev/access"],{scheme:"bearer",authorization:"operation",discovery:"authorized",resourceMetadata:"https://api.example/.well-known/oauth-protected-resource/mcp"})
+})

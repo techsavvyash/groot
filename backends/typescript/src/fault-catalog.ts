@@ -5,9 +5,10 @@ import ts from "typescript"
 export type CatalogEntry = {
   tag: string
   code: string
-  category: "invalid" | "unavailable"
-  status: 400 | 503
+  category: "invalid" | "unavailable" | "not_found" | "conflict" | "precondition_failed"
+  status: 400 | 404 | 409 | 412 | 503
   message: string
+  details?: Record<string, "string" | "boolean" | "number" | "integer">
 }
 
 export type LocatedFault = {
@@ -54,28 +55,41 @@ export function readFaultCatalog(root: string, feature: string): LocatedFault[] 
   return entries.elements.map(entry => {
     const item = unwrapLiteral(entry)
     if (!ts.isObjectLiteralExpression(item)) return fail(item, "fault catalog entry must be a static object")
-    const fields = new Map<string, string | number>()
+    const fields = new Map<string, string | number | Record<string, "string" | "boolean" | "number" | "integer">>()
     for (const property of item.properties) {
       if (!ts.isPropertyAssignment(property) || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)))
         return fail(property, "fault catalog fields must be explicit literals")
       const name = property.name.text
       const literal = unwrapLiteral(property.initializer)
+      if (name === "details") {
+        if (fields.has(name) || !ts.isObjectLiteralExpression(literal)) return fail(property, "fault details must be a static object")
+        const details: Record<string, "string" | "boolean" | "number" | "integer"> = Object.create(null)
+        for (const detail of literal.properties) {
+          if (!ts.isPropertyAssignment(detail) || !(ts.isIdentifier(detail.name) || ts.isStringLiteral(detail.name))) return fail(detail, "fault detail must be a literal")
+          const key = detail.name.text, type = unwrapLiteral(detail.initializer)
+          if (!/^[a-z][A-Za-z0-9_]{0,63}$/.test(key) || Object.hasOwn(details, key) || !ts.isStringLiteral(type) || !["string", "boolean", "number", "integer"].includes(type.text)) return fail(detail, "invalid fault detail")
+          details[key] = type.text as typeof details[string]
+        }
+        if (Object.keys(details).length > 16) return fail(property, "too many fault details")
+        fields.set(name, { ...details })
+        continue
+      }
       if (fields.has(name) || (name === "status" ? !ts.isNumericLiteral(literal) : !ts.isStringLiteral(literal)))
         return fail(property, "fault catalog fields must be unique literals")
       fields.set(name, name === "status" ? Number(literal.getText(source)) : (literal as ts.StringLiteral).text)
     }
-    const { tag, code, category, status, message } = Object.fromEntries(fields)
-    if (fields.size !== 5 || typeof tag !== "string" || !tagName.test(tag) ||
+    const { tag, code, category, status, message, details } = Object.fromEntries(fields)
+    if ((fields.size !== 5 && !(fields.size === 6 && details !== undefined)) || typeof tag !== "string" || !tagName.test(tag) ||
         typeof code !== "string" || code.length > 80 || !publicCode.test(code) || !code.startsWith(feature + ".") ||
-        (category !== "invalid" && category !== "unavailable") ||
-        status !== (category === "invalid" ? 400 : 503) ||
+        typeof category !== "string" || !Object.hasOwn({ invalid: 400, unavailable: 503, not_found: 404, conflict: 409, precondition_failed: 412 }, category) ||
+        status !== ({ invalid: 400, unavailable: 503, not_found: 404, conflict: 409, precondition_failed: 412 } as Record<string, number>)[category] ||
         typeof message !== "string" || !message.trim() || message.length > 512 || controls.test(message))
       return fail(item, "fault catalog entry requires a module-owned code, tag, supported category/status and safe public message")
     if (codes.has(code) || tags.has(tag)) return fail(item, "duplicate fault catalog code or tag")
     codes.add(code)
     tags.add(tag)
     const position = source.getLineAndCharacterOfPosition(item.getStart(source))
-    return { definition: { tag, code, category, status: status as 400 | 503, message },
+    return { definition: { tag, code, category: category as CatalogEntry["category"], status: status as CatalogEntry["status"], message, ...(details ? { details: details as NonNullable<CatalogEntry["details"]> } : {}) },
       source: { file: relative, line: position.line + 1, column: position.character + 1 } }
   })
 }

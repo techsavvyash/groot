@@ -346,3 +346,29 @@ func TestBuildRejectsMismatchedSnapshotIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestIRFaultDetailContract(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "tests", "model", "go.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture row
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	entry := rows(fixture, "errors")[0]
+	entry["details"] = row{"limit": "integer", "currency": "string", "rate": "number", "active": "boolean"}
+	if err := Validate(fixture); err != nil {
+		t.Fatalf("valid scalar details rejected: %v", err)
+	}
+	oversized := row{}
+	for _, letter := range "abcdefghijklmnopq" {
+		oversized[string(letter)] = "string"
+	}
+	for _, invalid := range []any{nil, row{}, oversized, "integer", row{"user.name": "string"}, row{"__proto__": "number"}, row{"valid": "object"}, row{"limit": 123}, row{"limit": nil}} {
+		entry["details"] = invalid
+		if err := Validate(fixture); err == nil {
+			t.Errorf("accepted invalid detail shape %#v", invalid)
+		}
+	}
+}

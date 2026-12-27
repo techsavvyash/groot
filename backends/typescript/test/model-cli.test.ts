@@ -88,6 +88,13 @@ test("extracts native error catalog without execution", () => {
     const result = model(root)
     assert.equal(result.errors[0]?.id, "error:payments/BadPayment")
     assert.equal(result.errors[0]?.code, "payments.bad_payment")
+    fs.writeFileSync(path.join(dir, "errors.ts"), `import { Fault } from "@groot/typescript-runtime"; export const Errors = Fault.catalog([{tag:"Limit",code:"payments.limit",category:"conflict",message:"Limit reached",status:409,details:{limit:"integer"}}]);`)
+    const limit = model(root).errors[0]!
+    assert.equal(limit.status, 409)
+    assert.deepEqual(limit.details, {limit:"integer"})
+    fs.writeFileSync(path.join(dir, "errors.ts"), `import { Fault } from "@groot/typescript-runtime"; export const Errors = Fault.catalog([{tag:"Limit",code:"payments.limit",category:"conflict",message:"Limit reached",status:409,details:{limit:"object"}}]);`)
+    assert.throws(() => model(root), /invalid fault detail/)
+
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 

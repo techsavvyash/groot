@@ -9,6 +9,7 @@ import (
 	"example.com/books/internal/invoices/domain"
 	"example.com/books/internal/invoices/ports/inbound"
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/validation"
 	"github.com/techsavvyash/groot/runtimes/go/httpx"
 )
 
@@ -27,7 +28,15 @@ func (input *PreviewRequest) UnmarshalJSON(data []byte) error {
 	}
 	quantity, hasQuantity := fields["quantity"]
 	unit, hasUnit := fields["unit_price_paise"]
-	if len(fields) != 2 || !hasQuantity || !hasUnit {
+	// Huma also accepts case-insensitive matches during schema validation.
+	// Report the declared key when the exact JSON name is missing.
+	if !hasQuantity {
+		return errors.New(huma.ErrorFormatter(validation.MsgExpectedRequiredProperty, "quantity"))
+	}
+	if !hasUnit {
+		return errors.New(huma.ErrorFormatter(validation.MsgExpectedRequiredProperty, "unit_price_paise"))
+	}
+	if len(fields) != 2 {
 		return errors.New("invalid invoice preview fields")
 	}
 	*input = PreviewRequest{Quantity: quantity, Unit: unit}

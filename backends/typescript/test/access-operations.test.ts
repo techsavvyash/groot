@@ -8,7 +8,7 @@ import { test } from "node:test"
 const example = path.resolve(import.meta.dirname,"../../../examples/books/typescript")
 const protocol = path.resolve(import.meta.dirname,"../src/protocol-cli.ts")
 
-test("access inventory matches actual composed roots and dependencies and fails closed", {timeout:60000}, () => {
+test("access inventory matches actual composed roots and dependencies and fails closed", {timeout:120000}, () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(),"groot-access-inventory-"))
   try {
     const root = path.join(scratch,"books")
@@ -49,10 +49,44 @@ test("access inventory matches actual composed roots and dependencies and fails 
     const heimdall = request("heimdall-operations")
     assert.equal(heimdall.error,undefined)
     assert.equal(heimdall.payload,original.payload)
-    fs.writeFileSync(app,originalApp)
 
     const transports = path.join(root,"src/bootstrap/transports.ts")
     const originalTransports = fs.readFileSync(transports,"utf8")
+    const protectedTransports = originalTransports.replace("Groot, Http, Mcp", "Groot, Http, Mcp, Custom as Extension")
+      .replace("export const Transports", `
+        const handler = (() => { throw new Error("PRIVATE_MOUNT_CANARY") })()
+        const routes = [{
+          method: "POST", path: "/events", operation: "operation:events/publish",
+          dependencies: ["operation:events/resolve", "operation:invoices/preview"], handler,
+        }] as const
+        export const Transports`)
+      .replace("Mcp.transport([...Registrations_invoices_mcp])", `Mcp.transport([...Registrations_invoices_mcp]),
+        Extension.authorized("events", routes),
+        Extension.authorized("files", [{
+          method: "GET", path: "/events/{id}", operation: "operation:files/show", handler,
+        }])`)
+    fs.writeFileSync(transports,protectedTransports)
+    const custom = request("heimdall-operations")
+    assert.equal(custom.error,undefined)
+    assert.deepEqual(JSON.parse(custom.payload!),[
+      "operation:events/publish", "operation:events/resolve", "operation:files/show",
+      ...JSON.parse(original.payload!),
+    ])
+    for (const declaration of [
+      protectedTransports.replace('operation: "operation:events/publish"', 'operation: dynamicOperation()'),
+      protectedTransports.replace('dependencies: ["operation:events/resolve", "operation:invoices/preview"]', 'dependencies: readDependencies()'),
+      protectedTransports.replace('Extension.authorized("events", routes)', 'Extension.authorized("events", [...routes])'),
+      protectedTransports.replace('export const Transports', 'const mutableAlias = routes; export const Transports'),
+      protectedTransports.replace('path: "/events"', 'path: "/healthz"'),
+    ]) {
+      fs.writeFileSync(transports,declaration)
+      const rejected = request("heimdall-operations")
+      assert.match(rejected.error ?? "",/cannot safely determine native access operations/)
+      assert.equal(rejected.payload,undefined)
+      assert.doesNotMatch(rejected.error!,/PRIVATE_MOUNT_CANARY/)
+    }
+    fs.writeFileSync(app,originalApp)
+
     fs.writeFileSync(transports,originalTransports.replace("Groot, Http, Mcp", "Groot, Http, Mcp, Custom").replace("Mcp.transport([...Registrations_invoices_mcp])", 'Mcp.transport([...Registrations_invoices_mcp]), Custom.transport("external", customLayer)'))
     assert.match(request().error ?? "",/cannot safely determine native access operations/)
     fs.writeFileSync(transports,originalTransports.replace("Http.transport([...Registrations_invoices_http])", "Http.transport(dynamicRegistrations)") + '\nconst PRIVATE_SOURCE_CANARY = "do-not-report"\n')

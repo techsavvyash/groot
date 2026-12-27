@@ -292,3 +292,26 @@ func TestGuardImpactDoesNotReadReferencesFromLiterals(t *testing.T) {
 		t.Fatal(index.Graph.Edges)
 	}
 }
+
+func TestFaultDetailChangesAreBreaking(t *testing.T) {
+	model := func(details Record) Record {
+		entry := Record{"id": "error:invoices/limit", "status": 412, "code": "invoices.limit"}
+		if details != nil {
+			entry["details"] = details
+		}
+		return Record{"errors": []any{entry}}
+	}
+	before := model(Record{"limit": "integer", "currency": "string"})
+	change := Difference{"errors", "error:invoices/limit", "changed details", true}
+	for _, shape := range []Record{nil, {"limit": "integer"}, {"limit": "number", "currency": "string"}, {"amount": "integer", "currency": "string"}} {
+		after := model(shape)
+		for _, diff := range []Diff{Compare(before, after), Compare(after, before)} {
+			if !slices.Contains(diff.Changes, change) {
+				t.Errorf("expected %v with %v, got %v", change, shape, diff.Changes)
+			}
+		}
+	}
+	if diff := Compare(before, model(Record{"currency": "string", "limit": "integer"})); len(diff.Changes) != 0 {
+		t.Errorf("object ordering changed the contract: %v", diff.Changes)
+	}
+}

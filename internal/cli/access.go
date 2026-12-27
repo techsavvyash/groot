@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	gocontracts "github.com/techsavvyash/groot/backends/go/contracts"
 	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/heimdallmap"
 	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/project"
 )
@@ -238,7 +240,7 @@ func compareHeimdallPermissions(operations []string, permissions map[string]stri
 		switch {
 		case !present:
 			report.Missing = append(report.Missing, id)
-		case !validPermission(permission):
+		case permission != heimdallmap.Public && !validPermission(permission):
 			report.Invalid = append(report.Invalid, id)
 		}
 		if present {
@@ -313,6 +315,10 @@ func checkHeimdallMap(path string) error {
 		return err
 	}
 	defer root.Close()
+	transportPath := filepath.Join(filepath.Dir(path), "heimdall.transport.json")
+	if err := heimdallmap.CheckTransport(root, transportPath); err != nil {
+		return fmt.Errorf("%s: %w", transportPath, err)
+	}
 	info, err := root.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -330,7 +336,7 @@ func checkHeimdallMap(path string) error {
 	}
 	operations, err := accessOperations(".", true)
 	if err != nil {
-		return errors.New("declare the Heimdall policy and run groot wire to verify native HTTP and MCP operations")
+		return errors.New("declare the Heimdall policy and run groot wire to verify native operations")
 	}
 	report := compareHeimdallPermissions(operations, permissions)
 	if !report.Valid {

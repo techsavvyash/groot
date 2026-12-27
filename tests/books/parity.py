@@ -141,7 +141,13 @@ def check_contracts(spec, tools):
     assert not get.get("parameters") and "requestBody" not in get
     rejected = ["400", "413", "415", "422"]
     for error in [schema(post["responses"][status]) for status in rejected] + [schema(get["responses"]["503"])]:
-        assert set(error["required"]) == set(error["properties"]) == {"code", "message"}, error
+        assert set(error["required"]) == {"code", "message"}, error
+        assert {"code", "message"} <= set(error["properties"]) <= {"code", "message", "fields", "details"}, error
+    for status in ("400", "422"):
+        issue = schema(post["responses"][status])["properties"]["fields"]["items"]
+        if "$ref" in issue:
+            issue = spec["components"]["schemas"][issue["$ref"].split("/")[-1]]
+        assert set(issue["required"]) == set(issue["properties"]) == {"path", "message"}, issue
     check_errors(post["x-groot-errors"], [INVALID])
     check_errors(get["x-groot-errors"], [STORE])
     line = schema(post["requestBody"])
@@ -221,13 +227,17 @@ def http(addr, path, body=None, status=200, headers=None, encoded=None):
         conn.close()
 
 
+def field_issues(*paths):
+    return [{"path": name, "message": "Invalid value"} for name in sorted(paths)]
+
+
 def verify_raw_requests(addr):
     """Send the bytes that a normal JSON client would reserialize or discard."""
     body = b'{"quantity":12,"unit_price_paise":10000}'
     valid = {"subtotal_paise": 120000, "discount_paise": 6000, "total_paise": 114000}
     invalid = {"code": "groot.invalid_request", "message": "Invalid request"}
 
-    def post(data, status, content_type="application/json", extra=None):
+    def post(data, status, content_type="application/json", extra=None, field=None):
         conn = HTTPConnection(addr, timeout=10)
         try:
             headers = {"Content-Type": content_type} if content_type else {}
@@ -237,7 +247,10 @@ def verify_raw_requests(addr):
                 expected = valid if status == 200 else invalid
                 if status == 413:
                     expected = {**invalid, "message": "Request body too large"}
-                assert json.load(response) == expected, (content_type, status)
+                if field:
+                    expected = {**expected, "fields": field_issues(field)}
+                result = json.load(response)
+                assert result == expected, (content_type, status, expected, result)
         finally:
             conn.close()
 
@@ -250,11 +263,13 @@ def verify_raw_requests(addr):
     post(body, 415, "text/plain")
     # The listener can reject from the headers before reading a single byte.
     post(None, 413, extra={"Content-Length": str((1 << 20) + 1), "Expect": "100-continue"})
-    for wrong_shape in (b"null", b"[]", body.replace(b"quantity", b"Quantity"),
-                        body.replace(b"12", b"12.00000000000000001"),
-                        body.replace(b"10000", b"10000.00000000000001"),
-                        body.replace(b"12", b'"12"'), body.replace(b"12", b'12,"Quantity":3')):
+    for wrong_shape in (b"null", b"[]", body.replace(b"12", b'12,"Quantity":3')):
         post(wrong_shape, 422)
+    post(body.replace(b"quantity", b"Quantity"), 422, field="quantity")
+    post(body.replace(b"unit_price_paise", b"Unit_price_paise"), 422, field="unit_price_paise")
+    post(body.replace(b"12", b"12.00000000000000001"), 422, field="quantity")
+    post(body.replace(b"10000", b"10000.00000000000001"), 422, field="unit_price_paise")
+    post(body.replace(b"12", b'"12"'), 422, field="quantity")
 
 
 class MCP:
@@ -300,18 +315,23 @@ class MCP:
 
     def invalid_arguments(self):
         valid = {"units": 12, "price_paise": 10000, "payments": 3}
-        invalid = {
-            "isError": True, "_meta": {"groot.dev/code": "groot.invalid_request"},
-            "content": [{"type": "text", "text": "Invalid request"}],
-        }
-        for bad in ({"units": 12}, {**valid, "units": 1.5}, {**valid, "units": None},
-                    {**valid, "units": "12"}, {**valid, "private_field": "do not echo"},
-                    {**valid, "old_quantity": 12}):
+        def invalid(*paths):
+            meta = {"groot.dev/code": "groot.invalid_request"}
+            if paths:
+                meta["groot.dev/fields"] = field_issues(*paths)
+            return {"isError": True, "_meta": meta,
+                    "content": [{"type": "text", "text": "Invalid request"}]}
+
+        cases = [({"units": 12}, ("payments", "price_paise")),
+                 ({**valid, "units": 1.5}, ("units",)), ({**valid, "units": None}, ("units",)),
+                 ({**valid, "units": "12"}, ("units",)),
+                 ({**valid, "private_field": "do not echo"}, ()), ({**valid, "old_quantity": 12}, ())]
+        for bad, paths in cases:
             result = self.rpc("tools/call", name=TOOL, arguments=bad)
-            assert result == invalid, result
+            assert result == invalid(*paths), result
         for token in ("12.00000000000000001", "1e-500", "0.999999999999999999", "1e500"):
             result = self.rpc("tools/call", name=TOOL, arguments={**valid, "units": "UNIT_TOKEN"}, unit_token=token)
-            assert result == invalid, (token, result)
+            assert result == invalid("units"), (token, result)
         exact = self.rpc("tools/call", name=TOOL, arguments={**valid, "units": "UNIT_TOKEN"}, unit_token="1.2e1")
         assert exact["structuredContent"] == {"total_paise": 114000, "instalments_paise": [38000] * 3}
         # A non-object arguments envelope is a JSON-RPC protocol failure.
@@ -348,13 +368,20 @@ def verify_memory(command, contracts):
             result = http(addr, PREVIEW, {"quantity": units, "unit_price_paise": price})
             assert result == {"subtotal_paise": units * price, "discount_paise": discount,
                               "total_paise": units * price - discount}, result
-        invalid = [{"quantity": q, "unit_price_paise": p}
-                   for q, p in [(0, 1), (1, 0), (100001, 1), (1, 10**9 + 1), (1.5, 1)]]
-        invalid.extend([{"quantity": 1}, {"quantity": 1, "unit_price_paise": 1, "unexpected": True}])
-        invalid.append({"quantity": 12, "unit_price_paise": 10000, "old_quantity": 12})
-        for body in invalid:
+        invalid = [
+            ({"quantity": q, "unit_price_paise": p}, field) for q, p, field in
+            [(0, 1, "quantity"), (1, 0, "unit_price_paise"), (100001, 1, "quantity"),
+             (1, 10**9 + 1, "unit_price_paise"), (1.5, 1, "quantity")]
+        ]
+        invalid.extend([({"quantity": 1}, "unit_price_paise"),
+                        ({"quantity": 1, "unit_price_paise": 1, "unexpected": True}, None),
+                        ({"quantity": 12, "unit_price_paise": 10000, "old_quantity": 12}, None)])
+        for body, field in invalid:
             result = http(addr, PREVIEW, body, 422)
-            assert result == {"code": "groot.invalid_request", "message": "Invalid request"}, result
+            expected = {"code": "groot.invalid_request", "message": "Invalid request"}
+            if field:
+                expected["fields"] = field_issues(field)
+            assert result == expected, (body, result)
         with host(command, {}, stdio=True) as proc:
             for client in (MCP(addr), MCP(proc)):
                 assert client.rpc("tools/list")["tools"] == tools
