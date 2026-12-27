@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 	spec "github.com/techsavvyash/groot/spec/ir/v2"
 	"gopkg.in/yaml.v3"
@@ -129,28 +131,35 @@ func normalize(input row) (row, error) {
 	if err := decoder.Decode(&model); err != nil {
 		return nil, err
 	}
-	return normalizeNumbers(model).(map[string]any), nil
+	value, err := normalizeNumbers(model)
+	if err != nil {
+		return nil, err
+	}
+	return value.(map[string]any), nil
 }
 
-func normalizeNumbers(value any) any {
+func normalizeNumbers(value any) (any, error) {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, item := range typed {
-			typed[key] = normalizeNumbers(item)
+			normalized, err := normalizeNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+			typed[key] = normalized
 		}
 	case []any:
 		for index, item := range typed {
-			typed[index] = normalizeNumbers(item)
+			normalized, err := normalizeNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+			typed[index] = normalized
 		}
 	case json.Number:
-		if number, err := typed.Int64(); err == nil {
-			return number
-		}
-		if number, err := typed.Float64(); err == nil {
-			return number
-		}
+		return irjson.NormalizeNumber(typed)
 	}
-	return value
+	return value, nil
 }
 
 func sortSection(model row, section string) {
@@ -223,14 +232,12 @@ func mergeAuthored(model row, data []byte, path, owner string, missing map[strin
 	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
 		return errors.New("expected a single YAML document")
 	}
-	if !safeModelYAML(document.Content[0]) {
-		return errors.New("invalid YAML model value")
+	value, err := authoredValue(document.Content[0], 0)
+	if err != nil {
+		return err
 	}
-	var authored row
-	if err := document.Decode(&authored); err != nil {
-		return errors.New("invalid authored model")
-	}
-	if authored["version"] != 2 {
+	authored := value.(row)
+	if authored["version"] != 2 && authored["version"] != int64(2) {
 		return errors.New("authored model version must be 2")
 	}
 	delete(authored, "version")
@@ -326,32 +333,78 @@ func itemNode(root *yaml.Node, section string, index int) *yaml.Node {
 	return root
 }
 
-func safeModelYAML(node *yaml.Node) bool {
-	switch node.Tag {
-	case "!!map", "!!seq", "!!str", "!!int", "!!bool", "!!float", "!!null":
-	default:
-		return false
+// Decode the JSON-compatible YAML subset directly from the syntax tree.
+// Decoding a whole mapping into interface{} first would round decimal tokens
+// before the IR can reject or normalize them.
+func authoredValue(node *yaml.Node, depth int) (any, error) {
+	invalid := func() (any, error) { return nil, fmt.Errorf("invalid YAML model value at line %d", node.Line) }
+	if node.Anchor != "" || depth >= irjson.MaxDepth && node.Kind != yaml.ScalarNode {
+		return invalid()
 	}
-	if node.Anchor != "" || node.Kind == yaml.AliasNode {
-		return false
-	}
-	if node.Kind == yaml.MappingNode {
+	switch node.Kind {
+	case yaml.MappingNode:
+		if node.Tag != "!!map" {
+			return invalid()
+		}
+		mapping := make(row, len(node.Content)/2)
 		for i := 0; i < len(node.Content); i += 2 {
-			if node.Content[i].Tag != "!!str" {
-				return false
+			key := node.Content[i]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || key.Anchor != "" {
+				return invalid()
 			}
+			if _, exists := mapping[key.Value]; exists {
+				return nil, fmt.Errorf("duplicate YAML model key at line %d", key.Line)
+			}
+			value, err := authoredValue(node.Content[i+1], depth+1)
+			if err != nil {
+				return nil, err
+			}
+			mapping[key.Value] = value
+		}
+		return mapping, nil
+	case yaml.SequenceNode:
+		if node.Tag != "!!seq" {
+			return invalid()
+		}
+		items := make([]any, len(node.Content))
+		for i, child := range node.Content {
+			value, err := authoredValue(child, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = value
+		}
+		return items, nil
+	case yaml.ScalarNode:
+		switch node.Tag {
+		case "!!str":
+			// yaml.v3 silently tags overflowing plain numerals as strings.
+			// An explicitly quoted token is intentional and stays a string.
+			if node.Style == 0 && irjson.IsDecimal(node.Value) {
+				return nil, fmt.Errorf("unrepresentable plain number at line %d, quote exact decimal bounds", node.Line)
+			}
+			return node.Value, nil
+		case "!!float":
+			raw := strings.ReplaceAll(node.Value, "_", "")
+			value, err := irjson.NormalizeNumber(json.Number(raw))
+			if err != nil {
+				return nil, fmt.Errorf("invalid or lossy number at line %d, quote exact decimal bounds", node.Line)
+			}
+			return value, nil
+		case "!!int", "!!bool", "!!null":
+			var value any
+			if err := node.Decode(&value); err != nil {
+				return invalid()
+			}
+			return value, nil
 		}
 	}
-	for _, child := range node.Content {
-		if !safeModelYAML(child) {
-			return false
-		}
-	}
-	return true
+	return invalid()
 }
 
 func enrichOperation(existing, authored row) error {
-	for key, value := range authored {
+	for _, key := range slices.Sorted(maps.Keys(authored)) {
+		value := authored[key]
 		if key == "source" || key == "evidence" {
 			return errors.New("native source and evidence are owned by the backend")
 		}

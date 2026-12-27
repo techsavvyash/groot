@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -172,5 +173,152 @@ func TestAliasCyclesAndRecordReferences(t *testing.T) {
 	}}
 	if _, err := Build(t.TempDir(), "shop", "go", model, nil); err != nil {
 		t.Fatalf("record recursion should remain valid: %v", err)
+	}
+}
+
+func TestNormalizeNumbersPreservesDecimalValue(t *testing.T) {
+	for _, token := range []string{"0", "-2", "0.1", "1.0", "1e3", "1e0", "9007199254740993.0", "9223372036854775807", "10000000000000000000"} {
+		var input map[string]any
+		decoder := json.NewDecoder(strings.NewReader(`{"value":` + token + `}`))
+		decoder.UseNumber()
+		if err := decoder.Decode(&input); err != nil {
+			t.Fatal(err)
+		}
+		normalized, err := Normalize(input)
+		if err != nil {
+			t.Errorf("%s rejected: %v", token, err)
+			continue
+		}
+		if token == "1.0" || token == "1e0" || token == "9007199254740993.0" {
+			if _, ok := normalized["value"].(int64); !ok {
+				t.Errorf("%s should normalize to int64, got %T", token, normalized["value"])
+			}
+		}
+		again, err := Normalize(normalized)
+		if err != nil || !reflect.DeepEqual(normalized, again) {
+			t.Errorf("%s changed after second normalization: %v", token, err)
+		}
+		switch normalized["value"].(type) {
+		case int64, float64:
+		default:
+			t.Errorf("%s produced %T", token, normalized["value"])
+		}
+	}
+	for _, token := range []string{"9223372036854775808", "1.0000000000000001", "1e999", "1e-999", "1e99999999999999999999999999999999999999999999"} {
+		var input map[string]any
+		decoder := json.NewDecoder(strings.NewReader(`{"value":` + token + `}`))
+		decoder.UseNumber()
+		if err := decoder.Decode(&input); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Normalize(input); err == nil {
+			t.Errorf("%s accepted despite losing value", token)
+		}
+	}
+}
+
+func TestWorkflowMissingCompensationDiagnosticStable(t *testing.T) {
+	workflow := row{"steps": []any{
+		row{"id": "step:b", "kind": "invoke", "compensateWith": "step:missing-b"},
+		row{"id": "step:a", "kind": "invoke", "compensateWith": "step:missing-a"},
+	}, "edges": []any{}}
+	for i := 0; i < 50; i++ {
+		if err := validateWorkflow(workflow); err == nil || err.Error() != "unknown compensation step step:missing-a" {
+			t.Fatalf("unexpected diagnostic: %v", err)
+		}
+	}
+}
+
+func TestRequirementAndAtomicReferences(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "tests", "model", "go.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := func() row {
+		var m row
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	t.Run("missing binding requires incomplete evidence", func(t *testing.T) {
+		m := fixture()
+		m["bindings"] = []any{}
+		if err := Validate(m); err == nil || !strings.Contains(err.Error(), "missing binding") {
+			t.Fatalf("missing binding accepted: %v", err)
+		}
+		m["incomplete"] = append(m["incomplete"].([]any), "bindings")
+		if err := Validate(m); err != nil {
+			t.Fatalf("incomplete binding rejected: %v", err)
+		}
+		m = fixture()
+		m["bindings"] = []any{}
+		diagnostic := row{"rule": "unresolved", "severity": "error", "message": "missing provider", "entityId": "module:payments"}
+		m["diagnostics"] = []any{diagnostic}
+		if err := Validate(m); err == nil || !strings.Contains(err.Error(), "missing binding") {
+			t.Fatalf("unrelated diagnostic concealed missing binding: %v", err)
+		}
+		diagnostic["entityId"] = rows(m, "requirements")[0]["id"]
+		if err := Validate(m); err != nil {
+			t.Fatalf("error evidence rejected: %v", err)
+		}
+	})
+	t.Run("consumer must support requirements", func(t *testing.T) {
+		m := fixture()
+		rows(m, "requirements")[0]["consumerId"] = "module:payments"
+		if err := Validate(m); err == nil || !strings.Contains(err.Error(), "invalid requirement consumer") {
+			t.Fatalf("module consumer accepted: %v", err)
+		}
+	})
+	t.Run("atomic references must exist and be compatible", func(t *testing.T) {
+		for _, id := range []string{"storage:payments/none", "storage:payments/journal", "host:http"} {
+			m := fixture()
+			rows(m, "storage")[0]["atomicWith"] = []any{id}
+			if err := Validate(m); err == nil || !strings.Contains(err.Error(), "invalid atomicWith") {
+				t.Errorf("atomicWith %s accepted: %v", id, err)
+			}
+		}
+		m := fixture()
+		rows(m, "storage")[0]["atomicWith"] = []any{text(rows(m, "operations")[0], "id")}
+		if err := Validate(m); err != nil {
+			t.Fatalf("valid operation reference rejected: %v", err)
+		}
+	})
+}
+
+func TestDecimalConstraintEquality(t *testing.T) {
+	for _, invalid := range []row{{"min": "bad-number"}, {"max": "1/2"}, {"min": 0, "max": "0x10"}} {
+		if err := validateTypeConstraints(invalid); err == nil {
+			t.Errorf("invalid decimal bounds accepted: %v", invalid)
+		}
+	}
+	if err := validateTypeConstraints(row{"min": 0.1, "max": "0.1"}); err != nil {
+		t.Fatalf("equal JSON decimal constraints rejected: %v", err)
+	}
+	if err := validateTypeConstraints(row{"min": 0.2, "max": "0.1"}); err == nil {
+		t.Fatal("inverted constraints accepted")
+	}
+}
+
+func TestPortMethodOverloadsAndDuplicates(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "tests", "model", "go.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model row
+	if err := json.Unmarshal(data, &model); err != nil {
+		t.Fatal(err)
+	}
+	typ := text(rows(model, "types")[0], "id")
+	method := row{"name": "run", "inputs": []any{}, "outputs": []any{}}
+	overload := row{"name": "run", "inputs": []any{typ}, "outputs": []any{}}
+	port := rows(model, "ports")[0]
+	port["methods"] = []any{method, overload}
+	if err := Validate(model); err != nil {
+		t.Fatalf("valid overload rejected: %v", err)
+	}
+	port["methods"] = append(port["methods"].([]any), row{"name": "run", "inputs": []any{}, "outputs": []any{}, "errorIds": []any{}})
+	if err := Validate(model); err == nil || !strings.Contains(err.Error(), "duplicate method signature") {
+		t.Fatalf("duplicate signature accepted: %v", err)
 	}
 }

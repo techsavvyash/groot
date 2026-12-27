@@ -2,8 +2,9 @@ package fullmodel
 
 import (
 	"fmt"
-	"math/big"
 	"slices"
+
+	"github.com/techsavvyash/groot/internal/irjson"
 )
 
 func validateTypes(model row) error {
@@ -77,31 +78,20 @@ func validateType(definition row) error {
 }
 
 func validateTypeConstraints(constraints row) error {
+	for _, key := range []string{"min", "max"} {
+		if text, ok := constraints[key].(string); ok && !irjson.IsDecimal(text) {
+			return fmt.Errorf("%s requires an exact decimal bound", key)
+		}
+	}
 	for _, pair := range [][2]string{{"min", "max"}, {"minimum", "maximum"}, {"minLength", "maxLength"}, {"precision", "scale"}} {
-		lower, hasLower := number(constraints[pair[0]])
-		upper, hasUpper := number(constraints[pair[1]])
+		lower, hasLower := constraints[pair[0]]
+		upper, hasUpper := constraints[pair[1]]
 		if pair[0] == "precision" {
 			lower, upper = upper, lower
 		}
-		if hasLower && hasUpper && lower.Cmp(upper) > 0 {
+		if comparison, ok := irjson.CompareNumbers(lower, upper); hasLower && hasUpper && ok && comparison > 0 {
 			return fmt.Errorf("inconsistent %s and %s constraints", pair[0], pair[1])
 		}
 	}
 	return nil
-}
-
-func number(value any) (*big.Rat, bool) {
-	switch number := value.(type) {
-	case int64:
-		return new(big.Rat).SetInt64(number), true
-	case int:
-		return new(big.Rat).SetInt64(int64(number)), true
-	case string:
-		return new(big.Rat).SetString(number)
-	case float64:
-		rat := new(big.Rat).SetFloat64(number)
-		return rat, rat != nil
-	default:
-		return nil, false
-	}
 }

@@ -8,17 +8,31 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 )
 
 // Validate rejects malformed IR, duplicate declarations, unresolved references
 // and inconsistent typed graph facts.
 func Validate(model map[string]any) error {
+	_, err := NormalizeAndValidate(model)
+	return err
+}
+
+// NormalizeAndValidate returns the very model checked by the schema and
+// semantic validator, ready for graph and compatibility queries.
+func NormalizeAndValidate(model map[string]any) (map[string]any, error) {
 	normalized, err := normalize(model)
-	if err != nil {
-		return errors.New("invalid JSON for IR 2.0")
+	if errors.Is(err, irjson.ErrLossyNumber) {
+		return nil, err
 	}
-	return validate(normalized)
+	if err != nil {
+		return nil, errors.New("invalid JSON for IR 2.0")
+	}
+	if err := validate(normalized); err != nil {
+		return nil, err
+	}
+	return normalized, nil
 }
 
 func validate(model row) error {
@@ -49,6 +63,39 @@ func validate(model row) error {
 				return fmt.Errorf("duplicate model identifier %s", id)
 			}
 			ids[id] = fields
+		}
+	}
+	for _, requirement := range rows(model, "requirements") {
+		consumer := text(requirement, "consumerId")
+		prefix, _, _ := strings.Cut(consumer, ":")
+		if !slices.Contains([]string{"provider", "family", "operation", "route", "tool"}, prefix) {
+			return fmt.Errorf("%s has invalid requirement consumer %s", text(requirement, "id"), consumer)
+		}
+	}
+	for _, storage := range rows(model, "storage") {
+		for _, target := range stringsField(storage, "atomicWith") {
+			prefix, _, _ := strings.Cut(target, ":")
+			if target == text(storage, "id") || !slices.Contains([]string{"storage", "operation", "event"}, prefix) || ids[target] == nil {
+				return fmt.Errorf("%s has invalid atomicWith reference %s", text(storage, "id"), target)
+			}
+		}
+	}
+	for _, port := range rows(model, "ports") {
+		seenMethods := map[string]bool{}
+		for _, method := range rows(port, "methods") {
+			errorIDs := stringsField(method, "errorIds")
+			slices.Sort(errorIDs)
+			key, err := json.Marshal(struct {
+				Name                    string
+				Inputs, Outputs, Errors []string
+			}{text(method, "name"), stringsField(method, "inputs"), stringsField(method, "outputs"), errorIDs})
+			if err != nil {
+				return errors.New("invalid method signature")
+			}
+			if seenMethods[string(key)] {
+				return fmt.Errorf("%s has duplicate method signature %s", text(port, "id"), text(method, "name"))
+			}
+			seenMethods[string(key)] = true
 		}
 	}
 	rawConfig, err := json.Marshal(model["configuration"])
@@ -108,7 +155,8 @@ func validate(model row) error {
 			aliases[text(definition, "id")] = []string{text(definition, "baseTypeId")}
 		}
 	}
-	for id, targets := range aliases {
+	for _, id := range slices.Sorted(maps.Keys(aliases)) {
+		targets := aliases[id]
 		if targets[0] == "" {
 			return fmt.Errorf("%s requires a base type", id)
 		}
@@ -289,6 +337,15 @@ func validateBindings(model row, ids map[string]row) error {
 		bound[requirement] = true
 		edges[consumer] = append(edges[consumer], target)
 	}
+	if !slices.Contains(stringsField(model, "incomplete"), "bindings") {
+		diagnostics := rows(model, "diagnostics")
+		for _, requirement := range rows(model, "requirements") {
+			id := text(requirement, "id")
+			if !bound[id] && !bindingError(diagnostics, requirement) {
+				return fmt.Errorf("missing binding for %s", id)
+			}
+		}
+	}
 	for _, family := range rows(model, "families") {
 		id := text(family, "id")
 		for _, candidate := range rows(family, "candidates") {
@@ -299,6 +356,23 @@ func validateBindings(model row, ids map[string]row) error {
 		return fmt.Errorf("provider graph: %w", err)
 	}
 	return nil
+}
+
+// A backend can explain an unresolved binding on the requirement itself,
+// its ambiguous port, or a consumer with a diagnostic chain naming the port.
+// An unrelated error must not mask missing bindings elsewhere in the graph.
+func bindingError(diagnostics []row, requirement row) bool {
+	id, port := text(requirement, "id"), text(requirement, "portId")
+	for _, d := range diagnostics {
+		if text(d, "severity") != "error" {
+			continue
+		}
+		entity := text(d, "entityId")
+		if entity == id || entity == port || entity == text(requirement, "consumerId") && slices.Contains(stringsField(d, "chain"), port) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateFamily(family row, config, ids map[string]row) error {
@@ -396,7 +470,8 @@ func validateWorkflow(workflow row) error {
 			return fmt.Errorf("%s requires a transaction tag", id)
 		}
 	}
-	for _, step := range steps {
+	for _, stepID := range slices.Sorted(maps.Keys(steps)) {
+		step := steps[stepID]
 		if id := text(step, "compensateWith"); id != "" && steps[id] == nil {
 			return fmt.Errorf("unknown compensation step %s", id)
 		}
