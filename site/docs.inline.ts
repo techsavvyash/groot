@@ -13,6 +13,102 @@ window.addEventListener("popstate", () => {
   historyTarget = location.hash ? location.href : ""
 })
 
+// Keep native disclosure semantics and ordinary links. Arrow keys are an
+// additional way to navigate the visible rows, independent of Tab order.
+function setupExplorer(nav: HTMLElement, signal: AbortSignal) {
+  const tree = nav.querySelector<HTMLElement>(".file-tree")!
+  const toggle = nav.querySelector<HTMLButtonElement>(".toggle-folders")!
+  const folders = Array.from(tree.querySelectorAll<HTMLDetailsElement>("details"))
+  const storageKey = "groot.docs.folders"
+  let saved: string[] = []
+  try {
+    const value = JSON.parse(sessionStorage.getItem(storageKey) ?? "[]")
+    if (Array.isArray(value)) saved = value
+  } catch {}
+
+  for (const folder of folders) {
+    folder.open = !!folder.querySelector("[aria-current]") || saved.includes(folder.dataset.folder!)
+  }
+
+  let expanded = folders.filter(folder => folder.open)
+  function updateTools() {
+    const collapsed = expanded.length === 0
+    toggle.classList.toggle("expand", collapsed)
+    toggle.title = collapsed ? "Expand all folders" : "Collapse all folders"
+    toggle.setAttribute("aria-label", toggle.title)
+  }
+  function rememberFolders() {
+    expanded = folders.filter(folder => folder.open)
+    const slugs = expanded.map(folder => folder.dataset.folder)
+    try { sessionStorage.setItem(storageKey, JSON.stringify(slugs)) } catch {}
+    updateTools()
+  }
+  for (const folder of folders) {
+    folder.addEventListener("toggle", () => {
+      // Ignore events queued by restoring the tree or opening all folders.
+      if (expanded.includes(folder) === folder.open) return
+      if (folder.open) reveal(folder.querySelector("a")!)
+      rememberFolders()
+    }, { signal })
+  }
+  updateTools()
+  toggle.addEventListener("click", () => {
+    const expand = folders.every(folder => !folder.open)
+    for (const folder of folders) folder.open = expand
+    rememberFolders()
+  }, { signal })
+
+  function reveal(item: HTMLElement) {
+    if (!tree.clientHeight) return
+    const y = item.getBoundingClientRect().top - tree.getBoundingClientRect().top
+    const overflow = y + item.offsetHeight - tree.clientHeight
+    if (y < 0) tree.scrollTop += y - 8
+    else if (overflow > 0) tree.scrollTop += overflow + 8
+  }
+  tree.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const item = event.target as HTMLElement
+    const folder = item.closest("details")
+    if (!folder) return
+    const rows = Array.from(tree.querySelectorAll<HTMLElement>("summary, details[open] a"))
+    const index = rows.indexOf(item)
+    if (index < 0) return
+    let next: HTMLElement | undefined
+    switch (event.key) {
+      case "ArrowDown": next = rows[index + 1]; break
+      case "ArrowUp": next = rows[index - 1]; break
+      case "Home": next = rows[0]; break
+      case "End": next = rows[rows.length - 1]; break
+      case "ArrowRight":
+        if (item.matches("summary")) {
+          if (folder.open) next = rows[index + 1]
+          else folder.open = true
+        }
+        break
+      case "ArrowLeft":
+        if (item.matches("summary")) folder.open = false
+        else next = folder.querySelector("summary")!
+        break
+      default: return
+    }
+    event.preventDefault()
+    if (next) {
+      next.focus({ preventScroll: true })
+      reveal(next)
+    }
+  }, { signal })
+
+  // Only scroll the tree. Calling scrollIntoView here would move the article.
+  return (focus = false) => {
+    const current = tree.querySelector<HTMLElement>('[aria-current="page"]')
+    const folder = current?.closest("details")
+    const target = folder?.open ? current : folder?.querySelector("summary")
+    if (!target) return
+    reveal(target)
+    if (focus) target.focus({ preventScroll: true })
+  }
+}
+
 document.addEventListener("nav", () => {
   const menu = document.querySelector<HTMLButtonElement>("#docs-menu")
   const chapters = document.querySelector<HTMLElement>("#chapters")
@@ -53,24 +149,15 @@ document.addEventListener("nav", () => {
   if (!menu || !chapters) return
   const drawer = window.matchMedia("(max-width: 850px)")
   const isOpen = () => menu.getAttribute("aria-expanded") === "true"
-  const active = chapters.querySelector<HTMLElement>('[aria-current="page"]')
+  const revealChapter = setupExplorer(chapters, signal)
   const jump = document.querySelector<HTMLDetailsElement>(".jump")
 
-  // Scrolling a link into view also moves the article. Scroll just the list.
-  function revealChapter() {
-    if (!active || !chapters?.clientHeight) return
-    const y = active.getBoundingClientRect().top - chapters.getBoundingClientRect().top
-    if (y < 0 || y + active.offsetHeight > chapters.clientHeight) {
-      chapters.scrollTop += y - chapters.clientHeight / 3
-    }
-  }
   function setMenu(open: boolean, restoreFocus = true) {
     menu!.setAttribute("aria-expanded", String(open))
     menu!.setAttribute("aria-label", open ? "Close chapters" : "Open chapters")
     document.body.classList.toggle("show-chapters", open)
     if (open) {
-      revealChapter()
-      active?.focus({ preventScroll: true })
+      revealChapter(true)
     } else if (restoreFocus) menu!.focus({ preventScroll: true })
   }
   revealChapter()
@@ -103,7 +190,7 @@ document.addEventListener("nav", () => {
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") setMenu(false, false)
     if (event.key !== "Tab") return
-    const items = chapters.querySelectorAll<HTMLElement>("button, a")
+    const items = chapters.querySelectorAll<HTMLElement>("button, summary, details[open] a")
     const first = items[0], last = items[items.length - 1]
     if (document.activeElement === (event.shiftKey ? first : last)) {
       event.preventDefault()

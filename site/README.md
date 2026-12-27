@@ -8,7 +8,8 @@ Quartz indexes `docs/index.md` for search. The build replaces the rendered root 
 
 ## Documentation
 
-- Keep the content in `docs/`. For a new page, add its slug to the chapter groups in `docs-shell.tsx`. The sidebar and previous and next links use this order. Chapter titles come from Markdown front matter.
+- Keep the content in `docs/`. For a new page, add its slug to the chapter groups in `docs-shell.tsx` and draw a 16×16 pixel icon in `forest/explorer.svg` with the slug as its symbol ID. The explorer and previous and next links use the chapter order. Titles come from Markdown front matter.
+- The explorer opens the current chapter's folder and remembers other folders for the browser tab. Use the up and down arrows to move through visible rows, left and right to close or open folders, and Home or End to jump to the first or last row.
 - `quartz.layout.ts` composes the navigation and reading view. `quartz.config.ts` sets the colors for Quartz, code and diagrams. `custom.scss` handles layout, the local Inter font and the small forest interactions. The initial theme is dark unless the reader saved a preference.
 - `docs.inline.ts` wires up keyboard, theme and navigation controls per chapter. The fireflies respond to a click or keyboard activation. Reduced-motion mode shows them without animation. `prepare-mermaid.mjs` uses the local Mermaid bundle and cancels work for chapters the reader has left.
 

@@ -64,19 +64,59 @@ export const Skip: QuartzComponent = () => (
   <a class="docs-skip" href="#chapter" data-router-ignore>Skip to content</a>
 )
 
+function FileIcon({ name }: { name: string }) {
+  return (
+    <svg class="file-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+      <use href={"/forest/explorer.svg#" + name} />
+    </svg>
+  )
+}
+
 export const Chapters: QuartzComponent = props => {
   const pages = chapters(props)
   return (
     <nav id="chapters" aria-label="Documentation">
-      <button type="button" class="close-chapters" aria-label="Close chapters">Close <span aria-hidden="true">×</span></button>
-      {groups.map(([section]) => (
-        <section>
-          <h2>{section}</h2>
-          {pages.filter(page => page.section === section).map(page => (
-            <a href={"/" + page.slug} aria-current={page.current ? "page" : undefined}>{page.name}</a>
-          ))}
-        </section>
-      ))}
+      <div class="explorer-tools">
+        <h2>Explorer</h2>
+        <button type="button" class="toggle-folders" aria-label="Collapse all folders" title="Collapse all folders">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 13V3q0-1 1-1h10" />
+            <rect x="6" y="6" width="12" height="12" rx="1.5" />
+            <path d="M9.5 12h5" /><path class="plus" d="M12 9.5v5" />
+          </svg>
+        </button>
+        <button type="button" class="close-chapters" aria-label="Close chapters" title="Close chapters">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <path d="M4.5 4.5l11 11M4.5 15.5l11-11" />
+          </svg>
+        </button>
+      </div>
+      <div class="file-tree">
+        {groups.map(([section, first]) => {
+          const files = pages.filter(page => page.section === section)
+          return (
+            <details class="chapter-folder" data-folder={first} open={files.some(file => file.current)}>
+              <summary>
+                <svg class="disclosure" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m5 3 4 4-4 4" />
+                </svg>
+                <svg class="folder-icon" viewBox="0 0 20 18" aria-hidden="true" shape-rendering="crispEdges">
+                  <use class="shut" href="/forest/explorer.svg#folder" />
+                  <use class="opened" href="/forest/explorer.svg#folder-open" />
+                </svg>
+                {section}
+              </summary>
+              <div class="files">
+                {files.map(file => (
+                  <a href={"/" + file.slug} aria-current={file.current ? "page" : undefined}>
+                    <FileIcon name={file.slug} />{file.name}
+                  </a>
+                ))}
+              </div>
+            </details>
+          )
+        })}
+      </div>
     </nav>
   )
 }

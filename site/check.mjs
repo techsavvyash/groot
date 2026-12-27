@@ -61,17 +61,35 @@ assert.equal(text(home.get("install-script")), "curl -fsSL https://groot.techsav
 assert.equal(text(home.get("install-go")), "go install github.com/techsavvyash/groot/cmd/groot@latest")
 const attrs = node => Object.fromEntries(node.attrs.map(a => [a.name, a.value]))
 const chapters = [...ids.keys()].filter(file => !["index.html", "404.html"].includes(file))
-function chapterLinks(node) {
-  if (node.tagName === "a") return [attrs(node)]
-  return (node.childNodes ?? []).flatMap(chapterLinks)
+function descendants(node, tag) {
+  if (node.tagName === tag) return [node]
+  return (node.childNodes ?? []).flatMap(child => descendants(child, tag))
 }
+const symbols = descendants(parse(read("forest/explorer.svg")), "symbol").map(node => attrs(node).id)
+assert.deepEqual(symbols.sort(), ["folder", "folder-open", ...chapters.map(file => file.slice(0, -5))].sort(),
+  "Give each chapter its own pixel icon in forest/explorer.svg")
 for (const file of chapters) {
   const elements = ids.get(file)
   for (const id of ["chapter", "chapters", "docs-menu", "docs-theme"]) {
     assert(elements.has(id), file + " missing " + id)
   }
-  const entries = chapterLinks(elements.get("chapters"))
-  const current = entries.filter(a => a["aria-current"] === "page")
+  const folders = descendants(elements.get("chapters"), "details")
+  const expanded = folders.filter(folder => "open" in attrs(folder))
+  assert.equal(expanded.length, 1, file + " should open one folder on arrival")
+  for (const folder of folders) {
+    const [summary] = descendants(folder, "summary")
+    assert(summary && text(summary).trim(), file + " missing folder label")
+    assert.deepEqual(descendants(summary, "use").map(node => attrs(node).href),
+      ["/forest/explorer.svg#folder", "/forest/explorer.svg#folder-open"])
+  }
+  const files = folders.flatMap(folder => descendants(folder, "a"))
+  for (const entry of files) {
+    assert.deepEqual(descendants(entry, "use").map(node => attrs(node).href),
+      ["/forest/explorer.svg#" + attrs(entry).href.slice(1)], file + " incorrect file icon")
+  }
+  const entries = files.map(attrs)
+  assert.equal(entries.filter(a => a["aria-current"] === "page").length, 1, file + " should highlight one chapter")
+  const current = descendants(expanded[0], "a").map(attrs).filter(a => a["aria-current"] === "page")
   assert.deepEqual(current.map(a => a.href), ["/" + file.slice(0, -5)], file + " incorrect active chapter")
   const destinations = entries.map(a => a.href.slice(1) + ".html")
   assert.deepEqual(destinations.sort(), [...chapters].sort(), file + " missing or duplicate chapter")
