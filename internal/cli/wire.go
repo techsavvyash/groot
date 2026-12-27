@@ -192,12 +192,12 @@ func committedWire(dir, path string, file filetree.File) bool {
 	return err == nil && bytes.Equal(data, file.Data)
 }
 
-func stageProject(dir string, root *os.Root, configDirectory string) (string, map[string]filetree.File, error) {
+func stageProject(dir string, root *os.Root, configDirectory string, exclude ...func(string) bool) (string, map[string]filetree.File, error) {
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
 		return "", nil, err
 	}
-	files, err := planning.Inventory(root, configDirectory)
+	files, err := planning.Inventory(root, configDirectory, exclude...)
 	if err != nil {
 		return "", nil, err
 	}

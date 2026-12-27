@@ -34,10 +34,29 @@ func listTemplates(args []string) error {
 	return nil
 }
 
+// Progress belongs to interactive commands. Redirected output and protocol
+// streams stay free of incidental messages.
+func terminalProgress(format string, args ...any) {
+	null, err := os.Stat(os.DevNull)
+	if err != nil {
+		return
+	}
+	for _, stream := range []*os.File{os.Stdout, os.Stderr} {
+		info, err := stream.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice == 0 || os.SameFile(info, null) {
+			return
+		}
+	}
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
 // A template is a real application. Keep the reviewed toolchain and bundle
 // the selected runtimes, even when the source came from a local checkout.
 func prepareTemplate(parent, framework string, app planning.Application, forPlan bool) error {
 	dir := filepath.Join(parent, app.Name)
+	if !forPlan {
+		terminalProgress("Preparing %s from the %s template and installing %s dependencies…", app.Name, app.Template, app.Language)
+	}
 	if err := starter.Create(framework, app.Template, dir, app); err != nil {
 		return err
 	}
@@ -85,6 +104,9 @@ func prepareTemplate(parent, framework string, app planning.Application, forPlan
 	if err := verifyNewProjectBundle(dir, app.Language); err != nil {
 		return err
 	}
+	if !forPlan {
+		terminalProgress("Generating provider and transport wiring…")
+	}
 	if err := run(exe, "wire"); err != nil {
 		return err
 	}
@@ -93,6 +115,7 @@ func prepareTemplate(parent, framework string, app planning.Application, forPlan
 	if forPlan {
 		return nil
 	}
+	terminalProgress("Checking configuration and architecture, then exporting OpenAPI and MCP contracts…")
 	for _, args := range [][]string{{"config", "sync"}, {"check"}, {"contracts", "export"}} {
 		if err := run(exe, args...); err != nil {
 			return err

@@ -252,7 +252,7 @@ func digest(data []byte) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func Inventory(root *os.Root, configDirectory string) (map[string]filetree.File, error) {
+func Inventory(root *os.Root, configDirectory string, exclude ...func(string) bool) (map[string]filetree.File, error) {
 	files := map[string]filetree.File{}
 	configDirectory = filepath.Clean(configDirectory)
 	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
@@ -270,7 +270,8 @@ func Inventory(root *os.Root, configDirectory string) (map[string]filetree.File,
 			return nil
 		}
 		if name == ".git" || name == "node_modules" || path == "dist" ||
-			(name == "service" && path == name) || path == configDirectory {
+			(name == "service" && path == name) || path == configDirectory ||
+			slices.ContainsFunc(exclude, func(skip func(string) bool) bool { return skip(path) }) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}

@@ -29,6 +29,7 @@ import (
 	"github.com/techsavvyash/groot/internal/live"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 const devPoll = 400 * time.Millisecond
@@ -70,6 +71,9 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 	// A stdio client owns one child session. A proxy listener or background
 	// restart would break the negotiated JSON-RPC stream.
 	if stdio {
+		if err := checkDevInPlace(manifest, launch); err != nil {
+			return err
+		}
 		if manifest.Language == "typescript" {
 			return runTypeScript("dev", false, manifest, launch)
 		}
@@ -95,26 +99,20 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 	}
 	bind, err := net.ResolveTCPAddr("tcp", address)
 	if err != nil {
-		if manifest.Language == "go" {
-			if diagnostic := verify(false, false); diagnostic != nil {
-				return diagnostic
-			}
-		}
-		return err
+		return devBindFailure(manifest, launch, err)
 	}
 	if !bind.IP.IsLoopback() {
+		if err := checkDevInPlace(manifest, launch); err != nil {
+			return err
+		}
 		return errors.New("groot dev requires a loopback address")
 	}
 	listener, err := net.ListenTCP("tcp", bind)
 	if err != nil {
-		if manifest.Language == "go" {
-			if diagnostic := verify(false, false); diagnostic != nil {
-				return diagnostic
-			}
-		}
-		return err
+		return devBindFailure(manifest, launch, err)
 	}
 	defer listener.Close()
+	terminalProgress("Preparing %s development revision…", manifest.Name)
 
 	var target atomic.Pointer[url.URL]
 	server, frontErrors := startDevProxy(listener, &target)
@@ -261,9 +259,52 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 	}
 }
 
+// Stdio wires the source project in place. Gate that project before any
+// generated files can be written. HTTP development gates its private candidate.
+func checkDevInPlace(manifest project.Manifest, launch launchOptions) error {
+	if err := verifyPinnedRuntime(manifest); err != nil {
+		return err
+	}
+	var model modelquery.Record
+	if launch.selected {
+		var err error
+		model, err = fullModel(".")
+		if err != nil {
+			return err
+		}
+	} else if err := checkAuthoredModel(manifest.Language); err != nil {
+		return err
+	}
+	if err := checkTrackedContracts(manifest); err != nil {
+		return err
+	}
+	if launch.selected {
+		return launch.validateHosts(model)
+	}
+	return nil
+}
+
+// Retain the diagnostic path when no candidate can be prepared.
+func devBindFailure(manifest project.Manifest, launch launchOptions, bindError error) error {
+	if err := checkDevInPlace(manifest, launch); err != nil {
+		return err
+	}
+	if manifest.Language == "go" {
+		if err := verify(false, false); err != nil {
+			return err
+		}
+	}
+	return bindError
+}
+
 func prepareRevision(ctx context.Context, dir, executable string, manifest project.Manifest, launch launchOptions) (*devRevision, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
+		return nil, err
+	}
+	settings, err := devSettings(root, manifest.Config.Directory, manifest.Language)
+	if err != nil {
+		root.Close()
 		return nil, err
 	}
 	var owned map[string]filetree.File
@@ -275,7 +316,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 			return nil, fmt.Errorf("GRT201 %w", err)
 		}
 	}
-	stage, _, err := stageProject(dir, root, manifest.Config.Directory)
+	stage, _, err := stageProject(dir, root, ".", settings.exclude)
 	root.Close()
 	if err != nil {
 		return nil, err
@@ -302,12 +343,17 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 		return nil
 	}
 	if manifest.Language == "go" {
-		next, err := regenerateOwnedWire(ctx, dir, stage, owned, ledger)
+		staged, err := os.OpenRoot(stage)
 		if err != nil {
 			return fail(err)
 		}
-		staged, err := os.OpenRoot(stage)
+		if err := toolkit.VerifyBundle(staged, manifest.Language); err != nil {
+			staged.Close()
+			return fail(err)
+		}
+		next, err := regenerateOwnedWire(ctx, dir, stage, owned, ledger)
 		if err != nil {
+			staged.Close()
 			return fail(err)
 		}
 		err = filetree.Apply(staged, []filetree.Change{{Path: wireLedger, Old: ledger, New: wireImage(next)}})
@@ -320,19 +366,6 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	}
 	if err := run(executable, "check"); err != nil {
 		return fail(err)
-	}
-	var program string
-	var arguments []string
-	if manifest.Language == "go" {
-		program = filepath.Join(stage, ".groot-dev-service")
-		if err := run("go", "build", "-o", program, "./cmd/service"); err != nil {
-			return fail(err)
-		}
-	} else {
-		if err := run("node", "node_modules/typescript/bin/tsc"); err != nil {
-			return fail(err)
-		}
-		program, arguments = "node", []string{filepath.Join(stage, "dist", "index.js")}
 	}
 	inspect := exec.CommandContext(ctx, executable, "inspect", "--full")
 	inspect.Dir = stage
@@ -355,6 +388,19 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 		return fail(err)
 	}
 	revision.catalog = liveCatalog(model)
+	var program string
+	var arguments []string
+	if manifest.Language == "go" {
+		program = filepath.Join(stage, ".groot-dev-service")
+		if err := run("go", "build", "-o", program, "./cmd/service"); err != nil {
+			return fail(err)
+		}
+	} else {
+		if err := run("node", "node_modules/typescript/bin/tsc"); err != nil {
+			return fail(err)
+		}
+		program, arguments = "node", []string{filepath.Join(stage, "dist", "index.js")}
+	}
 	port, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fail(err)
@@ -422,16 +468,159 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	}
 }
 
+type devSettingsPaths struct {
+	directories []string
+	mixed       map[string]bool
+	environment string
+}
+
+func devSettings(root *os.Root, configDirectory, language string) (devSettingsPaths, error) {
+	environment := os.Getenv("GROOT_ENV")
+	if environment == "" {
+		environment = "development"
+	}
+	settings := devSettingsPaths{
+		directories: []string{filepath.ToSlash(filepath.Clean(configDirectory))},
+		mixed:       map[string]bool{".": true},
+		environment: environment,
+	}
+	if override := os.Getenv("GROOT_CONFIG_DIRECTORY"); override != "" {
+		// A deployment can pass an absolute path that still lies inside the
+		// checkout. Treat it exactly like the corresponding local directory.
+		if !filepath.IsLocal(override) {
+			base, err := filepath.Abs(root.Name())
+			if err != nil {
+				return settings, err
+			}
+			if !filepath.IsAbs(override) {
+				override = filepath.Join(base, override)
+			}
+			override, err = filepath.Rel(base, override)
+			if err != nil {
+				return settings, err
+			}
+		}
+		if filepath.IsLocal(override) {
+			settings.directories = append(settings.directories, filepath.ToSlash(filepath.Clean(override)))
+		}
+	}
+	err := settings.findMixedDirectories(root, language)
+	return settings, err
+}
+
+func (settings devSettingsPaths) exclude(path string) bool {
+	// Tracked public artifacts may share a directory with deployment settings.
+	switch path {
+	case "api", "api/" + contractOpenAPI, "api/" + contractTools, "groot.yaml", "application.yaml":
+		return false
+	}
+	for _, directory := range settings.directories {
+		if settings.mixed[directory] {
+			name, local := strings.CutPrefix(path, directory+"/")
+			if directory == "." {
+				name, local = path, true
+			}
+			if local && settings.isInput(name) {
+				return true
+			}
+		} else if path == directory || strings.HasPrefix(path, directory+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (settings devSettingsPaths) isInput(name string) bool {
+	if strings.Contains(name, "/") {
+		return false
+	}
+	extension := filepath.Ext(name)
+	if extension != ".yaml" && extension != ".yml" {
+		return false
+	}
+	switch strings.TrimSuffix(name, extension) {
+	case "default", "local", settings.environment:
+		return true
+	default:
+		return false
+	}
+}
+
+func (settings devSettingsPaths) findMixedDirectories(root *os.Root, language string) error {
+	sourceRoots := []string{"internal", "cmd"}
+	if language == "typescript" {
+		sourceRoots = []string{"src"}
+	}
+	for _, directory := range settings.directories {
+		if directory == ".groot" || directory == ".groot/runtime" || strings.HasPrefix(directory, ".groot/runtime/") {
+			settings.mixed[directory] = true
+			continue
+		}
+		for _, source := range sourceRoots {
+			if directory == source {
+				settings.mixed[directory] = true
+				continue
+			}
+			if !strings.HasPrefix(directory, source+"/") {
+				continue
+			}
+			err := fs.WalkDir(root.FS(), directory, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if entry.IsDir() && path != directory {
+					switch entry.Name() {
+					case "node_modules", ".git", "vendor", "dist":
+						return fs.SkipDir
+					}
+				}
+				if !entry.IsDir() && devNativeSource(path, language) {
+					settings.mixed[directory] = true
+					return fs.SkipAll
+				}
+				return nil
+			})
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func devNativeSource(path, language string) bool {
+	if filepath.Base(path) == "groot.model.yaml" {
+		return true
+	}
+	extension := filepath.Ext(path)
+	if language == "go" {
+		return extension == ".go"
+	}
+	switch extension {
+	case ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs":
+		return true
+	default:
+		return false
+	}
+}
+
 func devFingerprint(dir, configDirectory string) (string, error) {
+	language := "go"
 	if manifest, err := project.Load(dir); err == nil {
 		configDirectory = manifest.Config.Directory
+		language = manifest.Language
 	}
-	configDirectory = filepath.ToSlash(filepath.Clean(configDirectory))
-	if override := os.Getenv("GROOT_CONFIG_DIRECTORY"); override != "" && filepath.IsLocal(override) {
-		configDirectory = filepath.ToSlash(filepath.Clean(override))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	settings, err := devSettings(root, configDirectory, language)
+	if err != nil {
+		return "", err
 	}
 	hash := sha256.New()
-	err := fs.WalkDir(os.DirFS(dir), ".", func(path string, entry fs.DirEntry, err error) error {
+	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -448,8 +637,11 @@ func devFingerprint(dir, configDirectory string) (string, error) {
 			}
 			return nil
 		}
-		if entry.IsDir() && (path == "dist" || path == configDirectory && path != ".") {
-			return fs.SkipDir
+		if path == "dist" || settings.exclude(path) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if entry.IsDir() || !devBuildInput(path) {
 			return nil
@@ -482,6 +674,8 @@ func devBuildInput(path string) bool {
 		return true
 	case ".json":
 		return strings.HasPrefix(path, "src/") || strings.HasPrefix(path, ".groot/runtime/")
+	case ".mod", ".sum":
+		return strings.HasPrefix(path, ".groot/runtime/")
 	case ".yaml":
 		return name == "groot.model.yaml"
 	default:

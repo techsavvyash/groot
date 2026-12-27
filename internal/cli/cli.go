@@ -184,6 +184,9 @@ func Run(args []string) error {
 		if err != nil {
 			return err
 		}
+		if args[0] == "dev" {
+			return runDev(manifest, launch)
+		}
 		if err := verifyPinnedRuntime(manifest); err != nil {
 			if asJSON {
 				if encodeErr := writeConfigJSON([]map[string]string{{"rule": "GRT100", "remediation": err.Error()}}); encodeErr != nil {
@@ -218,9 +221,6 @@ func Run(args []string) error {
 			if err := launch.validateHosts(model); err != nil {
 				return err
 			}
-		}
-		if args[0] == "dev" {
-			return runDev(manifest, launch)
 		}
 		if manifest.Language == "typescript" {
 			if args[0] == "build" {
