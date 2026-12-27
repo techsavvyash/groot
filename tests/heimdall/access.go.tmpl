@@ -11,6 +11,7 @@ import (
 	"time"
 
 	// BEGIN_TRANSPORT_OPTIONS
+	"crypto/x509"
 	"github.com/techsavvyash/groot/runtimes/go/access"
 	// END_TRANSPORT_OPTIONS
 	heimdallaccess "github.com/techsavvyash/groot/runtimes/go/access/heimdall"
@@ -38,28 +39,38 @@ func booksOptions() heimdallaccess.Options {
 		panic(err)
 	}
 	if options.MCPResource != nil {
-		options.VerifyMCPToken = func(_ context.Context, token, resource string) (heimdallaccess.MCPGrant, error) {
-			// Fixed OAuth grants model a verified account link in tests only.
-			grant := heimdallaccess.MCPGrant{
-				SessionHandle: "mcp-owner", Issuer: "https://identity.example.test", Subject: "person-3",
-				Workspace: "north", Permissions: []string{"plan.preview", "invoice.preview", "plan.split"},
-			}
-			if resource == "https://books.example.test/mcp" {
-				switch token {
-				case "opaque.test.owner":
-					return grant, nil
-				case "opaque.test.reviewer":
-					grant.SessionHandle, grant.Subject = "mcp-reviewer", "person-2"
-					return grant, nil
-				case "opaque.test.limited":
-					grant.Permissions = []string{"plan.preview", "invoice.preview"}
-					return grant, nil
-				case "opaque.test.wrong-account":
-					grant.Subject = "person-2"
-					return grant, nil
+		// Trust the isolated httptest server only in this disposable process.
+		cert, err := os.ReadFile(os.Getenv("BOOKS_TEST_CERT"))
+		pool := x509.NewCertPool()
+		if err != nil || !pool.AppendCertsFromPEM(cert) {
+			panic("missing test issuer certificate")
+		}
+		x509.SetFallbackRoots(pool)
+		options.VerifyMCPToken, err = heimdallaccess.NewMCPIntrospector(*options.MCPResource,
+			heimdallaccess.MCPIntrospection{
+				Issuer: "https://auth.example.test", Endpoint: os.Getenv("BOOKS_TEST_INTROSPECT"),
+				ClientID: "test-resource", ClientSecret: "test-secret", AllowedClients: []string{"assistant"},
+				ScopePermissions: map[string][]string{
+					"books.read": {"plan.preview", "invoice.preview"},
+					"books.split": {"plan.split"},
+				},
+			}, func(_ context.Context, identity heimdallaccess.OAuthIdentity) (heimdallaccess.LinkedSession, error) {
+				link := heimdallaccess.LinkedSession{
+					SessionHandle: "mcp-owner", Issuer: "https://identity.example.test", Subject: "person-3", Workspace: "north",
 				}
-			}
-			return heimdallaccess.MCPGrant{}, access.ErrUnauthenticated
+				switch identity.Subject {
+				case "external-owner":
+				case "external-reviewer":
+					link.SessionHandle, link.Subject = "mcp-reviewer", "person-2"
+				case "mismatched-link":
+					link.Subject = "person-2"
+				default:
+					return heimdallaccess.LinkedSession{}, access.ErrUnauthenticated
+				}
+				return link, nil
+			})
+		if err != nil {
+			panic(err)
 		}
 	}
 	// END_TRANSPORT_OPTIONS

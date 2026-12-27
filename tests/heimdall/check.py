@@ -28,7 +28,7 @@ TRANSPORT_OPTIONS = {
     "mcpResource": {
         "resource": BOOKS_ORIGIN + "/mcp",
         "authorizationServers": ["https://auth.example.test"],
-        "scopesSupported": ["books.read"],
+        "scopesSupported": ["books.read", "books.split"],
     },
 }
 
@@ -155,6 +155,30 @@ def verify_host(command, tools, language):
         client.plan(12, 10000, 3, [38000] * 3)
 
 
+@contextmanager
+def introspection_server():
+    """Use the real verifiers over TLS with a private, per-test trust store."""
+    with TemporaryDirectory(prefix="groot-introspection-") as folder:
+        root = Path(folder)
+        binary = root / "issuer"
+        subprocess.run(["go", "build", "-o", binary, HERE / "testdata/introspect.go"],
+                       cwd=root, check=True, timeout=120, env={**os.environ, "GOWORK": "off"})
+        with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=root) as issuer:
+            try:
+                endpoint = issuer.stdout.readline().strip()
+                assert endpoint.startswith("https://127.0.0.1:") and endpoint.endswith("/introspect"), endpoint
+                certificate = str(root / "issuer.pem")
+                yield {"BOOKS_TEST_INTROSPECT": endpoint, "BOOKS_TEST_CERT": certificate,
+                       "NODE_EXTRA_CA_CERTS": certificate, "GODEBUG": "x509usefallbackroots=1"}, root / "revoked"
+            finally:
+                issuer.stdin.close()
+                try:
+                    issuer.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    issuer.kill()
+                    raise
+
+
 def verify_transport_host(command, tools, language):
     resource = TRANSPORT_OPTIONS["mcpResource"]
     challenge = f'Bearer resource_metadata="{BOOKS_ORIGIN}{MCP_RESOURCE_PATH}"'
@@ -164,7 +188,7 @@ def verify_transport_host(command, tools, language):
     stale_cookie = ("Cookie", "__Host-books=stale-session")
     invoice = {"quantity": 1, "unit_price_paise": 101}
     list_tools = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
-    with scoped_host(command, language, {}) as addr:
+    with introspection_server() as (issuer, revoked), scoped_host(command, language, issuer) as addr:
         assert request(addr, PREVIEW, 200, body=invoice)["total_paise"] == 101
         assert request(addr, PREVIEW, 200, body=invoice, headers=[stale_cookie, origin])["total_paise"] == 101
         assert request(addr, PREVIEW, 403, body=invoice, headers=[owner_cookie])["code"] == "groot.forbidden"
@@ -191,9 +215,12 @@ def verify_transport_host(command, tools, language):
             "scopes_supported": resource["scopesSupported"],
             "bearer_methods_supported": ["header"],
         }, metadata
-        for invalid_token in (None, "opaque.test.invalid", "opaque.test.wrong-account", "mcp-owner"):
+        for invalid_token in (None, "opaque.test.invalid", "opaque.test.wrong-account", "mcp-owner",
+                              "opaque.test.wrong-audience", "opaque.test.wrong-client", "opaque.test.expired",
+                              "opaque.test.unlinked"):
             denied = request(addr, "/mcp", 401, invalid_token, list_tools, challenge=challenge)
             assert denied["code"] == "groot.unauthenticated"
+        assert request(addr, "/mcp", 503, "opaque.test.outage", list_tools)["code"] == "groot.access_unavailable"
         request(addr, "/mcp", 401, body=list_tools, headers=[owner_cookie], challenge=challenge)
         token_cookie = ("Cookie", "__Host-books=opaque.test.owner")
         request(addr, "/mcp", 401, body=list_tools, headers=[token_cookie], challenge=challenge)
@@ -202,16 +229,21 @@ def verify_transport_host(command, tools, language):
         request(addr, "/mcp", 403, "opaque.test.owner", list_tools, [("X-Groot-Workspace", "south")])
         # The reviewer lacks workspace authority, the owner has an insufficient
         # OAuth grant. Neither may discover or invoke a tool that needs plan.split.
+        call = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": TOOL, "arguments": ARGUMENTS}, "id": 3}
         for label in ("reviewer", "limited"):
             caller = MCP(addr, {"Authorization": "Bearer opaque.test." + label})
             assert caller.rpc("tools/list")["tools"] == []
-            call = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": TOOL, "arguments": ARGUMENTS}, "id": 3}
             required = challenge.replace("Bearer ", 'Bearer error="insufficient_scope", ') if label == "limited" else "Bearer"
             denied = request(addr, "/mcp", 403, body=call, headers=list(caller.headers.items()), challenge=required)
             assert denied["code"] == "groot.forbidden", denied
         owner = MCP(addr, {"Authorization": "Bearer opaque.test.owner"})
         assert owner.rpc("tools/list")["tools"] == tools
         owner.plan(12, 10000, 3, [38000] * 3)
+        # Revoking the external grant must take effect on a previously
+        # authenticated MCP connection even with an active Heimdall session.
+        revoked.touch()
+        denied = request(addr, "/mcp", 401, body=call, headers=list(owner.headers.items()), challenge=challenge)
+        assert denied["code"] == "groot.unauthenticated", denied
 
 
 def verify_postgres(cli, project, command, test_env):

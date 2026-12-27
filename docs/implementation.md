@@ -21,6 +21,9 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [Heimdall authentication and authorization](https://github.com/techsavvyash/groot/issues/13) and [scoped Effect integration](https://github.com/techsavvyash/groot/issues/14)
 - [Standalone CLI, Go install and binary distribution](https://github.com/techsavvyash/groot/issues/15)
 - [Upgrade the running Groot CLI](https://github.com/techsavvyash/groot/issues/16)
+- [Public operations, browser sessions and workspace access](https://github.com/techsavvyash/groot/issues/19)
+- [Hosted MCP authorization](https://github.com/techsavvyash/groot/issues/20)
+- [Error details, status codes and field validation](https://github.com/techsavvyash/groot/issues/21)
 
 ## Verify a standalone release
 
@@ -44,7 +47,7 @@ The [upgrade command](quickstart.md#upgrade-the-cli) reads a small [release mani
 Run the offline tests with `go test -race ./internal/upgrade`, `node --test site/release-manifest.test.mjs` and `python3 tests/delivery/install_binary.py`. After publishing, test the live channel with an older upgrade-capable CLI. Use the previous stable release as the source for each new test.
 
 ```sh
-GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@v0.2.0
+GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@v0.2.1
 python3 tests/delivery/cli_upgrade.py --cli "$work/previous/groot" --release "$work/bin/groot"
 ```
 
@@ -77,12 +80,14 @@ The published check fetches a fresh GitHub clone, verifies the selected revision
 [Connect Heimdall](heimdall.md) and run the [paired Books test](https://github.com/techsavvyash/groot/blob/main/tests/heimdall/check.py) against a matching installed toolkit.
 
 ```sh
-python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
+python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed --transport-options
 ```
 
 Add `--postgres` to check that denied callers cannot observe a catalog outage through HTTP or MCP. The test uses a disposable database and verifies that existing authorized sessions recover. This check runs automatically when PostgreSQL verification is enabled.
 
-The test maps five canonical operations to four product permissions. It checks that missing entries stop a build, an unauthorized dependency hides a tool, and provider outages surface as errors. It starts detached applications using the [Go](https://github.com/techsavvyash/groot/tree/main/runtimes/go/access/heimdall) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/heimdall-effect.test.ts) adapters with the official SDK fixtures. In TypeScript it verifies that the SDK and application share one Effect installation and that a host releases its client on both shutdown and failed startup. The release suite also exercises session ownership, rotating stdio credentials and cancellation.
+The `--transport-options` pass checks mixed public and protected access, browser credentials, two workspaces, MCP discovery and delegated grants. The packaged apps use the official Heimdall fixtures and the built-in [token introspection](heimdall.md#use-token-introspection) client against a local HTTPS server. The test checks active, expired, unlinked and revoked grants, the audience and client ID, and an unavailable provider. A real integration needs an authorization server and a product-specific account link.
+
+The baseline maps five canonical operations to four product permissions. It checks that missing entries stop a build, an unauthorized dependency hides a tool, and provider outages surface as errors. It starts detached applications using the [Go](https://github.com/techsavvyash/groot/tree/main/runtimes/go/access/heimdall) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/heimdall-effect.test.ts) adapters with the official SDK fixtures. In TypeScript it verifies that the SDK and application share one Effect installation and that a host releases its client on both shutdown and failed startup. The release suite also exercises session ownership, rotating stdio credentials and cancellation.
 
 ## Run IR fuzzing
 
@@ -90,6 +95,7 @@ From the framework checkout, run a short campaign across all IR targets, or isol
 
 ```sh
 ./scripts/fuzz-ir.sh 5s
+./scripts/fuzz-ir.sh 10000x FuzzFaultDetails
 ./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility
 ./scripts/fuzz-ir.sh 10000x FuzzLinkAcceptancePermutations
 GROOT_FUZZ_WORKERS=1 ./scripts/fuzz-ir.sh 2m FuzzValidateFixture
@@ -127,6 +133,7 @@ Each run stops on failure. Go prints the reproducer command and normally saves a
 | Native compiler responses | Reject conflicting project headers, configuration and null inventories. Compare the TypeScript startup check against full validation so malformed diagnostics cannot hide errors. Check project identity before caching plans, reloading a service or comparing staged Git source. |
 | Native type extraction | Project recursive Go types and mutate paired Effect HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |
 | Workflows and graphs | Check transaction state on every generated path. Compare reverse impact against an independent transitive closure. |
+| Public errors | [FuzzFaultDetails](https://github.com/techsavvyash/groot/blob/main/internal/fullmodel/fuzz_test.go) mutates field names, types and counts on the Go and TypeScript fixtures. It compares IR acceptance with the runtime’s detail checks and rejects an explicitly empty schema. |
 | Compatibility | Compare old and new request domains, response guarantees, shared recursive types, workspace registrations and release decisions. The acceptance suite checks all 131,072 combinations in its bounded list model, including omitted defaults and duplicate values. Both Books applications also face a simulated older client. |
 
 `go test ./...` replays the Go seeds and saved regression inputs. `npm test` runs the seeded TypeScript mutations. Set `GROOT_FUZZ_TIME=30s` when running `./scripts/verify.sh` to include a fresh Go campaign and the schema mutation test. A passing campaign covers the generated cases for the selected budget. Keep service-specific compatibility and migration tests in the release process.

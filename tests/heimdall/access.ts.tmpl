@@ -71,20 +71,24 @@ export const policy = Access.heimdallEffect(client, {
   clientId: "web", mcpClientId: "tools", workspace: "north", permissions,
   // BEGIN_TRANSPORT_OPTIONS
   ...transportSettings,
-  verifyMcpToken: (token, resource) => {
-    if (resource === "https://books.example.test/mcp") {
-      // Fixed OAuth grants model a verified account link in tests only.
-      const grant = {
-        sessionHandle: "mcp-owner", issuer: "https://identity.example.test", subject: "person-3",
-        workspace: "north", permissions: ["plan.preview", "invoice.preview", "plan.split"],
-      }
-      if (token === "opaque.test.owner") return Effect.succeed(grant)
-      if (token === "opaque.test.reviewer") return Effect.succeed({ ...grant, sessionHandle: "mcp-reviewer", subject: "person-2" })
-      if (token === "opaque.test.limited") return Effect.succeed({ ...grant, permissions: ["plan.preview", "invoice.preview"] })
-      if (token === "opaque.test.wrong-account") return Effect.succeed({ ...grant, subject: "person-2" })
+  verifyMcpToken: Access.mcpIntrospector(transportSettings.mcpResource, {
+    issuer: "https://auth.example.test", endpoint: process.env.BOOKS_TEST_INTROSPECT!,
+    clientId: "test-resource", clientSecret: "test-secret", allowedClients: ["assistant"],
+    scopePermissions: {
+      "books.read": ["plan.preview", "invoice.preview"],
+      "books.split": ["plan.split"],
+    },
+  }, identity => {
+    const link = {
+      sessionHandle: "mcp-owner", issuer: "https://identity.example.test", subject: "person-3", workspace: "north",
     }
-    return Effect.fail(new Access.Unauthenticated())
-  },
+    switch (identity.subject) {
+      case "external-owner": return Effect.succeed(link)
+      case "external-reviewer": return Effect.succeed({ ...link, sessionHandle: "mcp-reviewer", subject: "person-2" })
+      case "mismatched-link": return Effect.succeed({ ...link, subject: "person-2" })
+      default: return Effect.fail(new Access.Unauthenticated())
+    }
+  }),
   // END_TRANSPORT_OPTIONS
   ...(process.env.BOOKS_TEST_STDIO ? {stdioSession: Effect.succeed(process.env.BOOKS_TEST_STDIO)} : {}),
 })
