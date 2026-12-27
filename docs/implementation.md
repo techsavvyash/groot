@@ -16,6 +16,7 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [Architecture analysis and compatibility](https://github.com/techsavvyash/groot/issues/8)
 - [Planning, generation and delivery](https://github.com/techsavvyash/groot/issues/9)
 - [Storage, reliability and recovery](https://github.com/techsavvyash/groot/issues/10)
+- [Books developer experience and language parity](https://github.com/techsavvyash/groot/issues/11)
 
 ## Which design applies?
 
@@ -42,7 +43,7 @@ The published check fetches a fresh GitHub clone, verifies the selected revision
 - [x] **Create and serve.** The Go lifecycle test in `cmd/groot/integration_test.go` generates Shipping, checks stale wiring, verifies a real quote by HTTP and MCP and checks termination. The TypeScript test in `tests/acceptance/typescript_test.go` builds a temporary app, checks its IR, probes health and OpenAPI, lists MCP tools and compares the HTTP and MCP quote.
 - [x] **Inspect explicit exports.** `tests/conformance/check.py` compares two real payments projections against separate goldens and a common graph. It checks schema failures and graph failures separately. The two ports belong to one provider. Legacy Wire sets can be absent. An empty export list says nothing about constructor requirements.
 - [x] **Exercise native lifetimes.** Go runtime tests cover cancellation, listener failure and stdio. TypeScript provider tests cover shared identity, isolated graphs, ambiguous registrations and cleanup after failed acquisition. These tests cover different failure paths.
-- [x] **Keep business logic reusable.** `examples/books` tests Go pricing, plans, memory snapshots and the combined application. The [Books walkthrough](books-preview.md) shows HTTP preview and an MCP tool combining preview with plan splitting. The captured [HTTP schema](books.huma.openapi.json) and [tool listing](books.mcp.tools.json) are examples.
+- [x] **Run the same service in both languages.** The [Books walkthrough](books-preview.md) uses a single declaration, an HTTP controller, a standalone list handler and a composed MCP tool. [The acceptance suite](https://github.com/techsavvyash/groot/tree/main/tests/books) exercises detached builds, PostgreSQL, stdio, custom project identities, reviewed plan replay, typed extensions and a live change to both transports.
 - [x] **Verify the published checkout.** [e77feb8](https://github.com/techsavvyash/groot/tree/e77feb8) passed `./scripts/verify.sh --published e77feb8` from a fresh HTTPS clone. This includes both language backends, compiled hosts, cross-language checks and detached application builds.
 - [x] **Repeat the complete developer walkthrough.** Exercise both languages in a clean sibling directory including a path with spaces. Add Quote and Estimate and a separate comparison tool. Verify a private method stays unreachable, changing a rule changes both callers, unrelated files stay intact and a second generation causes no diff. Reinstall from the generated dependency lock, run the native build and tests, then run the compiled TypeScript app without Go.
 

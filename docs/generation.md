@@ -78,9 +78,28 @@ An inbound port expresses what callers may request from a service. Bind a standa
 
 The standalone quote handler takes one service. The Estimates controller has two. The HTTP adapter publishes `PUT /v2/shipping/estimate` and the MCP adapter publishes `compare_shipping`. The native operation IDs remain `operation:shipping/estimate` and `operation:shipping/compare`. Neither publishes Tax by itself. Put cross-transport business decisions in the service. Keep parsing, output formatting and transport-specific orchestration in `adapters/inbound`.
 
-The HTTP generator supports GET, POST, PUT, PATCH and DELETE with literal paths. The Go skeleton uses a required `value` query parameter for GET and DELETE and a JSON body for POST, PUT and PATCH. For richer contracts, edit the native Huma DTOs and registration. In Effect, generate an explicit handler with `--uses` and export Effect Schema `Input` and `Output` values alongside `handle`. Export optional `Metadata` for the public method, path or tool name, summary and declared errors. Grouped handlers can share a controller while retaining separate contracts. See [typed contracts](contracts.md) and [startup address configuration](configuration.md).
+The HTTP generator supports GET, POST, PUT, PATCH and DELETE with literal paths. For the introductory string service it uses a required `value` query parameter for GET and DELETE and a JSON body for POST, PUT and PATCH. Grouped handlers can share a controller while retaining separate contracts. See [typed contracts](contracts.md) and [startup address configuration](configuration.md).
 
 For a service already bound to one inbound port, add another with `--implementation` on the inbound-port generator. Consumers of either port share the provider. Review [a plan](planning.md) before changing a populated project. Generators reject conflicting destinations and protect existing generated files.
+
+### Generate from a typed port
+
+When `--uses` names one unambiguous, supported method, Groot can derive a native adapter from its signature. It takes the method's parameter names for the request and puts the return value under `result`. This works for a method with no input, including an MCP tool with an empty argument object.
+
+Run these commands inside either [Books starter](books-preview.md).
+
+```sh
+groot generate http invoices/estimate --uses Preview \
+  --controller Invoices --method POST --path /v1/invoices/estimate
+groot generate mcp invoices/available --uses PlanLister --name available_plans
+groot wire
+groot contracts export
+groot test
+```
+
+A request with `quantity` and `unit_paise` goes through the existing pricing service. The new tool calls `PlanLister` and returns `{"result":[1,3]}`. No second service instance is needed. The [extension test](https://github.com/techsavvyash/groot/blob/main/tests/books/extensions.py) checks both generated contracts against running servers.
+
+Review all derived fields before publishing. For ambiguous methods, sensitive data or a custom composition, define the public contract and mapping explicitly. In Go, edit the Huma structs and handler. In Effect, export `Input` and `Output` schemas, `handle` and optional `Metadata` with public names and failures. A project pinned to an earlier Effect runtime may need [a runtime upgrade](quickstart.md#upgrade-a-pinned-runtime) and `npm ci` for finite numeric schemas.
 
 ## Build and move the service
 

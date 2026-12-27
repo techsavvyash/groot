@@ -100,6 +100,22 @@ Each section is an array. Inspect `incomplete` before using an empty array to in
 | What can call this operation? | Follow each route or tool to its host and operation. Check permissions, error IDs and each transport's input and output types separately. |
 | Is a change safe? | Compare the same semantic IDs across snapshots. A move changes evidence. A change in a required request field changes a contract. Check incompleteness on both sides. |
 
+### Declare which sections are complete
+
+A native module's `groot.model.yaml` may include `covers`. It is a source-level claim, so consumers of IR 2.0 still read the standard `incomplete` list. The following module explicitly declares that it publishes no events, depends on no remote links and adds no application-specific telemetry.
+
+```yaml
+version: 2
+covers: [events, links, telemetry]
+events: []
+links: []
+telemetry: []
+```
+
+Each claimed section needs its own array. Every discovered module must participate before Groot can clear that section. The two additional names are `workflows` and `storage`. Workflow coverage requires every exposed operation to have a workflow. Storage coverage checks outbound ports, implementation bindings and providers. Unknown operations, unresolved references or an incomplete module inventory keep the affected sections incomplete. Adding a route does not inherit an old workflow claim.
+
+The [Go declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/go/internal/invoices/groot.model.yaml) and [Effect declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/src/modules/invoices/groot.model.yaml) cover all five. In Effect, the compiler checks that the active entry point loads the composition, the typed module imports resolve and the registered dependencies match the actual handlers. A private provider without a transport contributes no public operation.
+
 ### Identity and evidence
 
 Use `module:payments`, `port:payments/outbound/Journal` and `family:payments/journal` as stable references. A candidate such as `provider:payments/journal/memory` is distinct from the family. A requirement has one binding even when that family has several candidates. Two ports on the same family share the selected object.

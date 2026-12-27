@@ -67,6 +67,23 @@ curl -fsS http://127.0.0.1:8080/v1/payments \
 
 Look for `result` equal to `example`. The same service is available through the `create_payment` tool. See [hosting](hosting.md) to select a single transport or run MCP over stdio.
 
+## Reuse one declaration in Go and TypeScript
+
+The [Books declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/application.yaml) specifies `application.template: books`. The installed toolkit supplies a reviewed set of source files, business rules, tests and contracts. Run `groot templates --json` to list the bundled choices. A project without a template uses the ordinary generators.
+
+Save the declaration as `application.yaml` in a new parent directory. Review each result separately. Replace `GO_ID` and `TS_ID` with the respective plan IDs.
+
+```sh
+groot plan application.yaml --project books-go --lang go --module example.org/books --json
+groot apply application.yaml --project books-go --lang go --module example.org/books --expect GO_ID
+groot plan application.yaml --project books-ts --lang typescript --json
+groot apply application.yaml --project books-ts --lang typescript --expect TS_ID
+```
+
+The overrides apply to project creation. `--project` sets the destination and service identity. `--lang` chooses the target backend. `--module` sets the Go import path. Repeat the same values on apply. Changing the target or inputs requires a new review. Groot leaves the shared YAML in the parent directory unchanged and puts each resolved declaration in its project.
+
+Run `groot plan --json` from each new project to check for an empty file list. You can add a service or operation to the declaration before the first review. Rerunning a plan keeps authored logic intact. [Try it with both Books hosts](books-preview.md).
+
 ## Add to an existing project
 
 Inside an existing service, put `application.yaml` next to `groot.yaml`. You can omit the `application` header. Here the second service stays private.
@@ -93,6 +110,7 @@ The [version 1 schema](https://groot-docs.vercel.app/spec/application/v1/applica
 
 | Declaration | Effect |
 | --- | --- |
+| `application.template` | Choose a named bundled starter during creation, such as `books`. |
 | `modules[].layout` | Choose `compact` or `split` for the one module entry point. Use the refactor command to move an existing declaration. |
 | `ports.outbound` and `services[].requires` | Declare a storage or external capability, then inject it into a service using the native type system. |
 | `ports.inbound` | Add named application ports. With `implementation: create` an additional port uses the existing provider. |

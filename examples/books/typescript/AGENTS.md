@@ -1,5 +1,8 @@
 # books agent guide
 
+- This is a read-only invoice preview. Keep prices in integer paise. Change pricing in `src/modules/invoices/domain/price.ts` and test HTTP and MCP for the same total.
+- Preserve `api/openapi.json` and `api/mcp.json` as reviewable snapshots. After deliberate contract changes run `groot wire` and `groot contracts export`, inspect the diff and run `groot contracts check`.
+- Add workflow evidence in the invoices module's `groot.model.yaml` when exposing a new operation. Confirm coverage with `groot inspect --full --json`.
 - Run Groot commands from the project root and read `groot.yaml` for project settings.
 - Put domain rules, application services and ports under `src/modules/<module>`. Keep inbound and outbound adapters separate and respect module imports and exports.
 - Keep domain, application and ports independent of `@groot`, Node I/O, transport, storage drivers and OpenTelemetry. Put I/O in adapters.

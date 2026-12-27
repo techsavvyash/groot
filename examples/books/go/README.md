@@ -4,7 +4,7 @@ This Groot service uses Go packages. Run commands from this directory.
 
 ## Get started
 
-Install project dependencies with `go mod download`, then run the development server.
+A project created with `groot new` is ready for `groot dev`. After cloning a project, run `go mod download` first. The following commands also verify wiring and architecture.
 
 ```sh
 groot wire
@@ -24,6 +24,7 @@ groot generate service tracking/lookup --dry-run
 groot generate service tracking/lookup
 groot generate http tracking/lookup
 groot wire
+groot contracts export
 ```
 
 Use different names if `tracking` already exists. Add MCP registrations as needed. Typed settings live with their modules. Run `groot config sync` after changing them and use `groot config validate` to check a deployment. Shared defaults are in `config/default.yaml` and local overrides belong in `config/local.yaml`. Supply secrets through the environment.
@@ -36,17 +37,23 @@ When this project contains `.groot/runtime`, that directory carries its pinned G
 
 ## Try Books Preview
 
-The memory catalog is active by default. Start the checked service with `groot run`, then send an invoice preview and list the payment counts.
+The in-memory catalog supports one or three payments. The two HTTP operations and the MCP tool below are read-only. With `groot dev` running, use a second terminal.
 
-~~~sh
-curl -sS http://127.0.0.1:8080/v1/invoices/preview \
+```sh
+curl -fsS http://127.0.0.1:8080/v1/invoices/preview \
   -H 'Content-Type: application/json' \
   -d '{"quantity":12,"unit_price_paise":10000}'
-curl -sS http://127.0.0.1:8080/v1/payment-plans
-~~~
+curl -fsS http://127.0.0.1:8080/v1/payment-plans
+```
 
-The discounted total is 114000 paise, with payment counts 1 and 3. Connect an MCP client to `http://127.0.0.1:8080/mcp` and call `preview_payment_plan` with `{"units":12,"price_paise":10000,"payments":3}` to get three instalments of 38000 paise each.
+The total is 114,000 paise after a 6,000 paise discount. Connect an MCP client to `http://127.0.0.1:8080/mcp`. Call `preview_payment_plan` with `{"units":12,"price_paise":10000,"payments":3}` for three instalments of 38,000 paise each. No invoice is issued.
 
-To use the PostgreSQL catalog, review the migration with `groot migrate plan --schema public`. Supply `GROOT_MIGRATION_DSN` to `groot migrate apply --schema public --expect <plan-id>`, then run `groot migrate verify --schema public`. The migration creates the catalog and seeds the same payment counts as memory. Set `GROOT_INVOICES__CATALOG__PROVIDER=postgres` and supply `GROOT_INVOICES__POSTGRES__DSN` using a role with SELECT access to `invoices_payment_plans`. Preview requests never write to the catalog.
+Use `groot inspect workflow invoices/preview-plan --json` to follow the operations. The [Books walkthrough](https://groot-docs.vercel.app/books-preview) includes a live pricing change and typed extensions for both languages.
 
-Use `groot test` for memory-backed native tests. Set `GROOT_TEST_POSTGRES` to a disposable, migrated Books database to also run the native PostgreSQL integration test.
+## Switch the catalog to PostgreSQL
+
+Review `migrations/001_invoices_payment_plans.sql` and `groot migrate plan --schema public --json`. Supply `GROOT_MIGRATION_DSN` to the migration commands. Apply with `groot migrate apply --schema public --expect REVIEWED_ID` and then run `groot migrate verify --schema public`.
+
+Start the service with `GROOT_INVOICES__CATALOG__PROVIDER=postgres` and `GROOT_INVOICES__POSTGRES__DSN` carrying a separate read-only connection. The service reads `invoices_payment_plans` and never applies migrations. Keep migration credentials out of its environment.
+
+Use `groot test` for the default tests. Set `GROOT_TEST_POSTGRES` to a disposable database with the Books migration already applied to exercise the PostgreSQL adapter.

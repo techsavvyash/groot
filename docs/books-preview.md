@@ -1,630 +1,173 @@
 ---
-title: "D · Books design example"
+title: "D · Books Preview in Go and Effect"
 ---
 
 # Books Preview from end to end
 
-> For current decisions on declarations and shared instances, see [Modules and providers](providers.md). This chapter preserves the earlier design and examples.
+A customer orders twelve items at ₹100 each. HTTP quotes ₹1,140 after a 5% discount. An MCP client can ask for a payment schedule and get three instalments of ₹380. Both answers come from the same pricing rule.
 
-A complete application design for the proposed Groot API. The Go listings show the application author's files. Groot packages and generated startup code are hypothetical. The example uses a read-only memory store for plan settings and is local and unauthenticated. It never issues an invoice or writes customer data.
+This chapter runs the same microservice in [Go](https://github.com/techsavvyash/groot/tree/main/examples/books/go) and [Effect TypeScript](https://github.com/techsavvyash/groot/tree/main/examples/books/typescript). Each service is independent. Previewing a price or a schedule never issues an invoice, takes a payment or changes a ledger. You can run every example through section 5 without a database.
 
-**User story.** A seller wants to preview a bulk discount. The web app displays totals and available payment plans separately. An assistant should answer “What would 12 notebooks at ₹100 each cost, split into three payments?” with one tool call.
+## 1. Start both services
 
-| Interaction | Dependencies | Form |
-| --- | --- | --- |
-| POST /v1/invoices/preview | Preview | Method on an HTTP handler |
-| GET /v1/payment-plans | Plans | Standalone registration function |
-| MCP preview_payment_plan | Preview and Plans | Method on an MCP handler |
-
-Example policies only. Buy 10 or more units of the same item to receive 5% off. Round the discount down to a whole paise. Offer one or three payments. Put any remainder in the first payment. Reject plans with zero-value payments.
-
-See the [route, error and architecture checks](contracts.md) and [generated Huma OpenAPI output](books.huma.openapi.json).
-
-## Try the design from the outside
-
-Proposed commands for a developer after creating the files below.
+[Install Groot](quickstart.md) once. Run these commands in a directory where you want two new projects.
 
 ```sh
-groot dev
+groot templates
+groot new books-go --lang go --template books
+groot new books-ts --lang typescript --template books
 ```
 
-From another terminal, preview a sale.
+Groot installs the project dependencies, pins the runtime under `.groot/runtime` and prepares the wiring and contracts. Each directory has its own `application.yaml`, `groot.yaml`, `README.md` and `AGENTS.md`. You can move a project outside the Groot checkout. Keep its pinned runtime and lockfiles in version control.
+
+Start the Go app in one terminal.
 
 ```sh
-curl -s http://127.0.0.1:8080/v1/invoices/preview \
+cd books-go
+GROOT_ADDR=127.0.0.1:8080 groot dev
+```
+
+Start the Effect app in another terminal from the same parent directory.
+
+```sh
+cd books-ts
+GROOT_ADDR=127.0.0.1:8081 groot dev
+```
+
+The local examples have no access policy. Keep them on loopback. After both report ready, run the [comparison client](https://github.com/techsavvyash/groot/blob/main/examples/books/compare.mjs) from a Groot checkout with Node.js 24 or later.
+
+```sh
+node examples/books/compare.mjs
+```
+
+The client sends real HTTP requests, initializes MCP, lists tools and compares the results. To use other ports, pass the Go and Effect port numbers in that order. The following sections also work with just one running app.
+
+### Review the files before creating a project
+
+Use the [shared declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/application.yaml) with [plan and apply](planning.md) for a reviewable alternative to `groot new`. In an empty directory with a copy of that file, run the following commands. Replace `REVIEWED_ID` with the ID you approved.
+
+```sh
+groot plan application.yaml --project accounts --lang typescript --json
+groot apply application.yaml --project accounts --lang typescript --expect REVIEWED_ID
+cd accounts
+groot plan --json
+```
+
+The last plan has no file changes. For a Go service, use `--lang go --module example.org/team/accounts` on both commands. The declaration chooses the project structure, services, ports, providers, routes and tools. The `books` template supplies the actual domain code, tests and migration. A generic declaration cannot infer a discount policy.
+
+## 2. Find the business rule
+
+Start with the source inside `internal/invoices` in Go or `src/modules/invoices` in TypeScript.
+
+| Change | Go | Effect TypeScript |
+| --- | --- | --- |
+| Pricing and input bounds | `domain/price.go` | `domain/price.ts` |
+| Preview and payment orchestration | `app/preview.go`, `app/plans.go` | `app/preview.ts`, `app/plans.ts` |
+| Capabilities consumed by handlers | `ports/inbound` | `ports/inbound` |
+| Catalog boundary | `ports/outbound/plan-store.go` | `ports/outbound/plan-store.ts` |
+| Provider declarations | `services.go` | `services.ts` |
+| Domain failures exposed by adapters | `errors.go` | `errors.ts` |
+| Workflow and storage evidence | `groot.model.yaml` | `groot.model.yaml` |
+
+The domain uses integer paise. A quantity from 1 through 100,000 and a unit price from 1 through 1,000,000,000 paise keep the subtotal exact in both languages. At ten units or more, the discount is the subtotal divided by 20 rounded down. The payment service puts any division remainder in the first instalment. Splitting 101 paise three ways produces `[35, 33, 33]`. A two-paise total cannot fund three positive instalments.
+
+The two transports share one preview provider. One plans provider implements `PlanLister` and `PlanSplitter`. The HTTP list handler has access to listing. The MCP tool has access to splitting and previewing. Both reach the catalog through `PlanStore`. The [provider guide](providers.md) explains why an extra binding does not create an extra provider instance.
+
+## 3. Expose HTTP
+
+Run these requests against port 8080. Substitute 8081 to exercise the Effect service.
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/invoices/preview \
   -H 'Content-Type: application/json' \
   -d '{"quantity":12,"unit_price_paise":10000}'
+curl -fsS http://127.0.0.1:8080/v1/payment-plans
 ```
+
+The preview response has three integer fields.
 
 ```json
 {"subtotal_paise":120000,"discount_paise":6000,"total_paise":114000}
 ```
 
-GET /v1/payment-plans returns `{"counts":[1,3]}`. An MCP client connected to /mcp calls the following tool after initialization.
+The independent GET handler returns `{"counts":[1,3]}`. The POST operation belongs to the invoices controller. Look in `adapters/inbound/httpapi` in Go or `adapters/inbound/http` in Effect for methods, paths, schemas and handlers.
+
+Try zero for `quantity`. Both hosts reject the body with HTTP 422 and `{"code":"groot.invalid_request","message":"Invalid request"}`. Storage failure on the list operation returns HTTP 503 with code `invoices.plan_store_unavailable`. Pricing remains available when a running service loses access to the catalog.
+
+Inspect `/openapi.json` on each host. Compare it with the exported [Go OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books/go/api/openapi.json) or [Effect OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/api/openapi.json). Your project name appears in the API title.
+
+## 4. Compose two services in MCP
+
+Connect an MCP client over Streamable HTTP to `http://127.0.0.1:8080/mcp`. To use stdio, launch `groot run --transport mcp --mcp-mode stdio` in the project directory as the client's server process.
+
+Call `preview_payment_plan` with these arguments.
 
 ```json
-{
-  "name": "preview_payment_plan",
-  "arguments": {"units":12,"price_paise":10000,"payments":3}
-}
+{"units":12,"price_paise":10000,"payments":3}
 ```
 
-The structured result contains the same total and the requested breakdown.
+The tool returns this structured content.
 
 ```json
 {"total_paise":114000,"instalments_paise":[38000,38000,38000]}
 ```
 
-## Project layout
+The payments controller in `adapters/inbound/mcp` converts the tool arguments, calls `Preview`, then asks `PlanSplitter` to split the total. Choosing two payments against the default catalog returns `isError: true` and `_meta["groot.dev/code"]` equal to `invoices.plan_unavailable`. The public [Go tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books/go/api/mcp.json) and [Effect tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/api/mcp.json) include the declared failures.
 
-```text
-books/
-├── go.mod                            example.com/books
-├── cmd/service/
-│   ├── main.go                       scaffolded
-│   ├── wire_gen.go                   generated injector
-│   └── startup_gen.go                generated host registration
-├── internal/bootstrap/app.go        application declaration
-└── internal/invoices/
-    ├── module.go                     handlers and error catalog
-    ├── providers.go                  native Wire set (generation only)
-    ├── errors.go                     catalog mapping
-    ├── ports/inbound/invoices.go      use cases called by HTTP and MCP
-    ├── ports/outbound/plans.go        storage contract
-    ├── domain/
-    │   ├── price.go
-    │   └── price_test.go
-    ├── app/
-    │   ├── preview.go
-    │   ├── plans.go
-    │   └── plans_test.go
-    └── adapters/
-        ├── inbound/
-        │   ├── httpapi/
-        │   │   ├── routes.go
-        │   │   ├── preview.go
-        │   │   └── plans.go
-        │   └── mcp/
-        │       ├── tools.go
-        │       └── preview_plan.go
-        └── outbound/
-            └── memory/
-                └── plans.go
+## 5. Change the application
+
+While `groot dev` runs, change `subtotal / 20` to `subtotal / 10` in the pricing file. The same HTTP request now totals 108,000 paise. The tool returns three instalments of 36,000. Restore the original rule before running the unchanged tests. A forbidden domain import such as `net/http` or `node:fs` produces `GRT101` and leaves the last healthy revision running.
+
+For a permanent change, add another controller method and a tool. Run these commands from either project.
+
+```sh
+groot generate http invoices/estimate --uses Preview \
+  --controller Invoices --method POST --path /v1/invoices/estimate
+groot generate mcp invoices/available --uses PlanLister --name available_plans
+groot wire
+groot contracts export
+groot contracts check
 ```
 
-The scaffold supplies go.mod with the chosen Groot version. See [the wiring walkthrough](wiring.md) for the application declaration and generated buildApp function. All examples below use the same proposed API.
+The generator derives the new wire format from the port signature. POST `{"quantity":12,"unit_paise":10000}` to `/v1/invoices/estimate` for `{"result":{"subtotal":120000,"discount":6000,"total":114000}}`. Call `available_plans` with `{}` for `{"result":[1,3]}`. The original contracts remain unchanged. Give a custom public vocabulary or a multi-service composition its own explicit handler, as the preview tool does.
 
-## 1. Start the application
+Review `application.yaml` alongside any native changes. The [full IR](ir-v2.md) flags workflows as incomplete until the new operations have workflow declarations. An earlier claim of complete coverage cannot silently cover a new route.
 
-**cmd/service/main.go**
+## 6. Switch to PostgreSQL
 
-```go
-package main
+The memory catalog is the default. To try durable storage, use a disposable PostgreSQL database and inspect `migrations/001_invoices_payment_plans.sql`. The migration creates a table with a primary key on `payments`, restricts counts to 1 through 120 and seeds 1 and 3. Reapplying a verified migration leaves subsequent catalog edits intact.
 
-import (
-	"log"
-
-	"github.com/techsavvyash/groot"
-)
-
-func main() {
-	if err := groot.Run(buildApp); err != nil {
-		log.Fatal(err)
-	}
-}
+```sh
+groot migrate plan --schema public --json
+# Supply GROOT_MIGRATION_DSN to the migration commands using your secret manager.
+groot migrate apply --schema public --expect REVIEWED_ID
+groot migrate verify --schema public
 ```
 
-Groot supplies buildApp in startup_gen.go. The development command regenerates it from declared modules. Run owns configuration, startup, signal handling and graceful shutdown. Adding a handler leaves main.go untouched.
+Give the application a separate role with schema access and `SELECT` on `invoices_payment_plans`. Supply its DSN in `GROOT_INVOICES__POSTGRES__DSN`, remove the migration credential from the service environment and restart.
 
-**internal/invoices/providers.go**
-
-```go
-//go:build wireinject
-
-package invoices
-
-import (
-	"example.com/books/internal/invoices/adapters/outbound/memory"
-	"example.com/books/internal/invoices/app"
-	"example.com/books/internal/invoices/ports/inbound"
-	"example.com/books/internal/invoices/ports/outbound"
-	"github.com/goforj/wire"
-)
-
-var Providers = wire.NewSet(
-	memory.NewPlans,
-	wire.Bind(new(outbound.PlanStore), new(*memory.Plans)),
-	app.NewPreview,
-	wire.Bind(new(inbound.Previewer), new(*app.Preview)),
-	app.NewPlans,
-	wire.Bind(new(inbound.PlanLister), new(*app.Plans)),
-	wire.Bind(new(inbound.PlanSplitter), new(*app.Plans)),
-)
+```sh
+GROOT_INVOICES__CATALOG__PROVIDER=postgres groot run
 ```
 
-The CLI inserts new service constructors here. The wireinject build tag keeps Wire out of normal builds. The application package can be loaded without this file.
+Use a separate database or schema for independently named projects. The [integration test](https://github.com/techsavvyash/groot/blob/main/tests/books/parity.py) deliberately creates both implementations under the same project name to verify that one can read the other's migration history. The service never applies migrations during startup. See [storage and migrations](migrations.md) for deployment and recovery.
 
-**internal/invoices/module.go**
+## 7. Verify and ship
 
-```go
-package invoices
-
-import (
-	"example.com/books/internal/invoices/adapters/inbound/httpapi"
-	mcptools "example.com/books/internal/invoices/adapters/inbound/mcp"
-	"github.com/techsavvyash/groot"
-)
-
-var Module = groot.Module{
-	Name:   "invoices",
-	Errors: Catalog,
-	Handlers: groot.Handlers(
-		httpapi.NewHandler,
-		httpapi.RegisterPlans,
-		mcptools.NewHandler,
-	),
-}
+```sh
+groot inspect --full --json
+groot inspect workflow invoices/preview-plan --json
+groot storage check
+groot check --json
+groot test
+groot build
+groot doctor --json
 ```
 
-There are two supported registration shapes. A constructor returns a handler with a Register method, or a standalone registration function takes the transport host and its dependencies directly. The generator distinguishes them by signature. Both ultimately call the same typed transport helpers. Constructors and registration functions run once per application instance.
+The unmodified starter has three operations, three declared workflows and one store. Its IR has no diagnostics or incomplete sections. Coverage refers to the declared application model. It cannot prove that an arbitrary change to the business logic is correct.
 
-**internal/invoices/errors.go**
+Move `dist/app` out of the checkout. Run `./service` for Go or `node index.js` for Effect from the copied directory. Keep `dist/contracts` and `dist/groot` for API review, provenance and compatibility checks.
 
-```go
-package invoices
+The [original design sketch](https://github.com/techsavvyash/groot/blob/4bbb1bb/docs/books-preview.md) records the earlier proposal. The current developer path is exercised by the [Books acceptance suite](https://github.com/techsavvyash/groot/tree/main/tests/books).
 
-import (
-	"example.com/books/internal/invoices/domain"
-	"example.com/books/internal/invoices/ports/inbound"
-	"github.com/techsavvyash/groot/fault"
-)
-
-var Catalog = fault.Catalog{
-	fault.Define(domain.ErrInvalidLine, "invoices.invalid_line", fault.Invalid, "Invalid quantity or unit price"),
-	fault.Define(inbound.ErrPlan, "invoices.plan_unavailable", fault.Invalid, "Payment plan unavailable"),
-	fault.Define(inbound.ErrStore, "invoices.plan_store_unavailable", fault.Unavailable, "Payment plans temporarily unavailable"),
-}
-```
-
-The domain and inbound contract own ordinary Go errors. This module-owned catalog attaches stable codes and safe public text. Transports propagate errors to Groot for classification, telemetry and presentation.
-
-## 2. Calculate an invoice
-
-**internal/invoices/domain/price.go**
-
-```go
-package domain
-
-import "errors"
-
-var ErrInvalidLine = errors.New("invalid quantity or price")
-
-type Totals struct {
-	Subtotal int64
-	Discount int64
-	Total    int64
-}
-
-func Price(quantity, unitPaise int64) (Totals, error) {
-	if quantity < 1 || quantity > 100_000 ||
-		unitPaise < 1 || unitPaise > 1_000_000_000 {
-		return Totals{}, ErrInvalidLine
-	}
-	subtotal := quantity * unitPaise
-	var discount int64
-	if quantity >= 10 {
-		discount = subtotal / 20
-	}
-	return Totals{
-		Subtotal: subtotal,
-		Discount: discount,
-		Total:    subtotal - discount,
-	}, nil
-}
-```
-
-The input bounds are illustrative business limits that also keep multiplication within int64. Every amount is in INR paise. The domain has no transport dependencies.
-
-**internal/invoices/app/preview.go**
-
-```go
-package app
-
-import "example.com/books/internal/invoices/domain"
-
-type Preview struct{}
-
-func NewPreview() *Preview { return &Preview{} }
-
-func (*Preview) Calculate(quantity, unitPaise int64) (domain.Totals, error) {
-	return domain.Price(quantity, unitPaise)
-}
-```
-
-Preview is deliberately thin here. It gives both clients a single entry point if product lookup or actor-specific limits arrive later. A framework should also allow a simple function when that extra layer has no value.
-
-### Define the inbound ports
-
-**internal/invoices/ports/inbound/invoices.go**
-
-```go
-package inbound
-
-import (
-	"context"
-	"errors"
-
-	"example.com/books/internal/invoices/domain"
-)
-
-var (
-	ErrPlan  = errors.New("payment plan unavailable")
-	ErrStore = errors.New("payment plan store unavailable")
-)
-
-type Previewer interface {
-	Calculate(quantity, unitPaise int64) (domain.Totals, error)
-}
-
-type PlanLister interface {
-	Counts(context.Context) ([]int64, error)
-}
-
-type PlanSplitter interface {
-	Split(ctx context.Context, total, count int64) ([]int64, error)
-}
-```
-
-The HTTP preview and MCP tool both call Previewer. Only the HTTP plans endpoint needs PlanLister. Only the MCP tool needs PlanSplitter. The same app.Plans instance implements both planning ports. HTTP and MCP are inbound adapters. Their framework registration methods are outside these contracts.
-
-### Load available plans through an outbound port
-
-**internal/invoices/ports/outbound/plans.go**
-
-```go
-package outbound
-
-import "context"
-
-// Counts returns a fresh sorted snapshot of distinct positive payment counts.
-// An empty slice disables all plans. A failed read must return an error.
-type PlanStore interface {
-	Counts(context.Context) ([]int64, error)
-}
-```
-
-**internal/invoices/adapters/outbound/memory/plans.go**
-
-```go
-package memory
-
-import "context"
-
-type Plans struct{ counts []int64 }
-
-func NewPlans() *Plans { return &Plans{counts: []int64{1, 3}} }
-
-func (p *Plans) Counts(ctx context.Context) ([]int64, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return append([]int64{}, p.counts...), nil
-}
-```
-
-The same port can be backed by PostgreSQL, DynamoDB or MongoDB. The [storage design](contracts.md#storage-providers) specifies binding and conformance tests.
-
-**internal/invoices/app/plans.go**
-
-```go
-package app
-
-import (
-	"context"
-	"example.com/books/internal/invoices/ports/inbound"
-	"fmt"
-	"slices"
-
-	"example.com/books/internal/invoices/ports/outbound"
-)
-
-type Plans struct{ store outbound.PlanStore }
-
-func NewPlans(store outbound.PlanStore) *Plans { return &Plans{store: store} }
-
-func (p *Plans) Counts(ctx context.Context) ([]int64, error) {
-	counts, err := p.store.Counts(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: %w", inbound.ErrStore, err)
-	}
-	return counts, nil
-}
-
-func (p *Plans) Split(ctx context.Context, total, count int64) ([]int64, error) {
-	counts, err := p.Counts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !slices.Contains(counts, count) || total < count {
-		return nil, inbound.ErrPlan
-	}
-	amounts := make([]int64, count)
-	for i := range amounts {
-		amounts[i] = total / count
-	}
-	amounts[0] += total % count
-	return amounts, nil
-}
-```
-
-## 3. Expose HTTP
-
-The [Huma experiment](huma-experience.md) uses native Huma registration with the standard library mux. The application ports remain unchanged. These files show the recommended Groot surface, including a proposed catalog helper named httpx.Public. The isolated tests used a local error mapper in its place.
-
-**internal/invoices/adapters/inbound/httpapi/routes.go**
-
-```go
-package httpapi
-
-import (
-	"net/http"
-
-	"example.com/books/internal/invoices/ports/inbound"
-	"github.com/danielgtaylor/huma/v2"
-)
-
-type Handler struct{ preview inbound.Previewer }
-
-func NewHandler(preview inbound.Previewer) *Handler {
-	return &Handler{preview: preview}
-}
-
-func (h *Handler) Register(api huma.API) {
-	huma.Register(api, huma.Operation{
-		OperationID: "previewInvoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/invoices/preview",
-		Summary:     "Preview an invoice in INR paise",
-		Tags:        []string{"Invoices"},
-		Errors:      []int{400, 413, 415},
-	}, h.Preview)
-}
-
-func RegisterPlans(api huma.API, plans inbound.PlanLister) {
-	huma.Register(api, huma.Operation{
-		OperationID: "listPaymentPlans",
-		Method:      http.MethodGet,
-		Path:        "/v1/payment-plans",
-		Summary:     "List available payment counts",
-		Tags:        []string{"Invoices"},
-		Errors:      []int{503},
-	}, listPlans(plans))
-}
-```
-
-**internal/invoices/adapters/inbound/httpapi/preview.go**
-
-```go
-package httpapi
-
-import (
-	"context"
-
-	"example.com/books/internal/invoices/domain"
-	"github.com/techsavvyash/groot/httpx"
-)
-
-type PreviewInput struct{ Body PreviewRequest }
-
-type PreviewRequest struct {
-	Quantity int64 `json:"quantity" minimum:"1" maximum:"100000" example:"12" doc:"Number of units"`
-	Unit     int64 `json:"unit_price_paise" minimum:"1" maximum:"1000000000" example:"10000" doc:"Price per unit in INR paise"`
-}
-
-type PreviewOutput struct{ Body PreviewResponse }
-
-type PreviewResponse struct {
-	Subtotal int64 `json:"subtotal_paise"`
-	Discount int64 `json:"discount_paise"`
-	Total    int64 `json:"total_paise"`
-}
-
-func (h *Handler) Preview(ctx context.Context, in *PreviewInput) (*PreviewOutput, error) {
-	t, err := h.preview.Calculate(in.Body.Quantity, in.Body.Unit)
-	if err != nil {
-		return nil, httpx.Public(ctx, err, domain.ErrInvalidLine)
-	}
-	return &PreviewOutput{Body: PreviewResponse{
-		Subtotal: t.Subtotal,
-		Discount: t.Discount,
-		Total:    t.Total,
-	}}, nil
-}
-```
-
-**internal/invoices/adapters/inbound/httpapi/plans.go**
-
-```go
-package httpapi
-
-import (
-	"context"
-
-	"example.com/books/internal/invoices/ports/inbound"
-	"github.com/techsavvyash/groot/httpx"
-)
-
-type PlansResponse struct {
-	Counts []int64 `json:"counts" nullable:"false"`
-}
-type PlansOutput struct{ Body PlansResponse }
-
-func listPlans(plans inbound.PlanLister) func(context.Context, *struct{}) (*PlansOutput, error) {
-	return func(ctx context.Context, _ *struct{}) (*PlansOutput, error) {
-		counts, err := plans.Counts(ctx)
-		if err != nil {
-			return nil, httpx.Public(ctx, err, inbound.ErrStore)
-		}
-		return &PlansOutput{Body: PlansResponse{Counts: counts}}, nil
-	}
-}
-```
-
-Huma derives the two operation schemas from these signatures. The response omits the outer Body field. Groot must install its shared error model before registering either route. The native Errors list records status codes. See the [generated OpenAPI output](books.huma.openapi.json) for the resulting response schemas.
-
-## 4. Compose two services in MCP
-
-Use the official SDK's typed mcp.AddTool. The local adapter package is named mcptools so mcp refers to the SDK. The proposed mcpx.Public helper performs catalog lookup and returns a safe error result. The [isolated experiment](mcp-experience.md) used a local mapper and receiving middleware. See [tool discovery](books.mcp.tools.json) and the [successful call](books.mcp.result.json).
-
-**internal/invoices/adapters/inbound/mcp/tools.go**
-
-```go
-package mcptools
-
-import (
-	"example.com/books/internal/invoices/ports/inbound"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-)
-
-type Handler struct {
-	preview inbound.Previewer
-	plans   inbound.PlanSplitter
-}
-
-func NewHandler(p inbound.Previewer, s inbound.PlanSplitter) *Handler { return &Handler{p, s} }
-
-func (h *Handler) Register(server *mcp.Server) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "preview_payment_plan",
-		Description: "Preview an invoice in INR paise and split the discounted total into payments. No invoice is issued.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, h.PreviewPlan)
-}
-```
-
-**internal/invoices/adapters/inbound/mcp/preview_plan.go**
-
-```go
-package mcptools
-
-import (
-	"context"
-
-	"example.com/books/internal/invoices/domain"
-	"example.com/books/internal/invoices/ports/inbound"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/techsavvyash/groot/mcpx"
-)
-
-type PlanInput struct {
-	Units    int64 `json:"units" jsonschema:"Number of units (1 to 100000)"`
-	Price    int64 `json:"price_paise" jsonschema:"Unit price in INR paise (1 to 1000000000)"`
-	Payments int64 `json:"payments" jsonschema:"Requested payment count under current store policy"`
-}
-type PlanOutput struct {
-	Total       int64   `json:"total_paise" jsonschema:"Discounted total in INR paise"`
-	Instalments []int64 `json:"instalments_paise" jsonschema:"Individual payments in INR paise"`
-}
-
-func (h *Handler) PreviewPlan(ctx context.Context, _ *mcp.CallToolRequest, in PlanInput) (*mcp.CallToolResult, PlanOutput, error) {
-	t, err := h.preview.Calculate(in.Units, in.Price)
-	if err != nil {
-		return mcpx.Public(ctx, err, domain.ErrInvalidLine), PlanOutput{}, nil
-	}
-	a, err := h.plans.Split(ctx, t.Total, in.Payments)
-	if err != nil {
-		return mcpx.Public(ctx, err, inbound.ErrPlan, inbound.ErrStore), PlanOutput{}, nil
-	}
-	return nil, PlanOutput{Total: t.Total, Instalments: a}, nil
-}
-```
-
-The MCP handler combines two independent calculations. It knows neither the 5% rule nor how a remainder is distributed. If accepting a plan ever writes business state, create one application operation to own that change.
-
-## 5. Test the rules without starting Groot
-
-**internal/invoices/domain/price_test.go**
-
-```go
-package domain
-
-import "testing"
-
-func TestPrice(t *testing.T) {
-	for _, tc := range []struct{ qty, unit, want int64 }{
-		{9, 10000, 90000},
-		{10, 10000, 95000},
-		{12, 10000, 114000},
-		{11, 101, 1056},
-	} {
-		got, err := Price(tc.qty, tc.unit)
-		if err != nil || got.Total != tc.want {
-			t.Fatalf("%+v got %+v, %v", tc, got, err)
-		}
-	}
-	if _, err := Price(0, 10000); err != ErrInvalidLine {
-		t.Fatal("expected invalid line")
-	}
-}
-```
-
-**internal/invoices/app/plans_test.go**
-
-```go
-package app_test
-
-import (
-	"context"
-	"errors"
-	"example.com/books/internal/invoices/adapters/outbound/memory"
-	"example.com/books/internal/invoices/app"
-	"example.com/books/internal/invoices/ports/inbound"
-	"slices"
-	"testing"
-)
-
-func TestPlans(t *testing.T) {
-	ctx := context.Background()
-	p := app.NewPlans(memory.NewPlans())
-	got, err := p.Split(ctx, 100, 3)
-	if err != nil || !slices.Equal(got, []int64{34, 33, 33}) {
-		t.Fatalf("got %v, %v", got, err)
-	}
-	if _, err := p.Split(ctx, 100, 2); !errors.Is(err, inbound.ErrPlan) {
-		t.Fatal("expected unsupported plan")
-	}
-}
-```
-
-## 6. What Groot assembles
-
-Equivalent generated calls for combined mode, with lifecycle handling omitted.
-
-```go
-preview := app.NewPreview()
-plans := app.NewPlans(memory.NewPlans())
-
-httpapi.NewHandler(preview).Register(api)
-httpapi.RegisterPlans(api, plans)
-mcptools.NewHandler(preview, plans).Register(server)
-```
-
-The same Preview instance serves HTTP and MCP. Only the HTTP router knows paths. Only the MCP server knows tool names. The plain Go application services are immutable and safe to share in this example.
-
-## 7. Acceptance checks for a future runtime
-
-| Scenario | Expected observation |
-| --- | --- |
-| Preview 12 units at 10000 paise | HTTP and MCP return 114000 paise. Three payments sum to that total. |
-| Send a zero quantity | HTTP 422 and a safe MCP tool error. No payment calculation. |
-| Request two payments | MCP returns a plan error. The HTTP invoice preview remains available. |
-| Remove NewPlans from the module | Wiring reports both RegisterPlans and mcptools.NewHandler as unsatisfied consumers. |
-| Register a duplicate method and path | Startup fails before listening. |
-| Add a PDF preview tool later | Add its constructor and registration without modifying pricing or HTTP. |
-
----
-
-[Design overview](index.md) · [Previous chapter](architecture.md) · [Next chapter](wiring.md)
+[Design overview](index.md) · [Architecture](architecture.md) · [Generation and delivery](generation.md)

@@ -17,6 +17,18 @@ Keep `bin/groot` and `lib/groot` together under the prefix. After installation t
 
 If you already know the required ports, adapters, HTTP routes and MCP tools, [create the service from one reviewed application.yaml](planning.md). The walkthrough below shows how to add them individually.
 
+## Run a complete example
+
+To start with typed endpoints, a working business rule and tests, choose a [Books Preview](books-preview.md) starter. Both use an in-memory catalog until you select PostgreSQL.
+
+```sh
+groot templates
+groot new books-go --template books --lang go
+groot new books-ts --template books --lang typescript
+```
+
+From either directory, run `groot dev`. To serve both at once, use `GROOT_ADDR=127.0.0.1:8081 groot dev` for the second service. The walkthrough includes the same pricing change in each project and a comparison client for both transports.
+
 ## Choose a language
 
 Run **one** of these commands from outside the Groot workspace. The default is Go.
@@ -103,8 +115,8 @@ Substitute the returned plan ID. An incompatible runtime interface version, edit
 
 For TypeScript, reinstall the reviewed dependencies with `npm ci`. Run `groot wire`, `groot check`, `groot test`, `groot build` and `groot doctor`. Review the complete diff. To roll back, restore the tested application revision with its runtime files and dependency locks, select the earlier toolkit and repeat the checks. A runtime upgrade does not migrate a database.
 
-## Current limits
+## What the CLI verifies
 
-Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations and native types. Its default operation accepts a string and returns a string. Keep `.groot.json` and `.groot-generated.json` under version control. Edit [native application and transport declarations](generation.md) and run `groot wire` to refresh the generated composition. Editing the bookkeeping files alone cannot register an operation.
+Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations, the application bootstrap, port capabilities and native types. The introductory quote takes a string. For a typed operation, use [a handler with an explicit port](generation.md) and review the derived public fields. Keep `.groot.json` and `.groot-generated.json` under version control in Effect applications. Edit native declarations and run `groot wire` to refresh the composition.
 
 This introductory service uses no authentication or durable storage. Keep it on loopback. Separate [provider selection](providers.md) from data migration.

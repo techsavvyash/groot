@@ -90,6 +90,12 @@ Set `PLAN_ID` to the reviewed plan's `id`. Planning is offline. Status and verif
 
 Review the SQL itself. The CLI flags changes outside its supported additive forms. For flagged work, supply `--allow-destructive`, `--schema` and `--expect` after explicit review and a recovery drill. Transaction control and commands such as `CREATE INDEX CONCURRENTLY` cannot run inside this transaction. The app never applies a migration on startup.
 
+### Seed a new catalog
+
+The [Books migration](https://github.com/techsavvyash/groot/blob/main/examples/books/go/migrations/001_invoices_payment_plans.sql) creates a table and inserts the two initial payment counts in one migration. The classifier accepts a literal `INSERT ... VALUES` into an unconditionally created table earlier in that same migration. Inserts into an existing table, `CREATE TABLE IF NOT EXISTS` followed by a seed, and computed inserts still require explicit review.
+
+A second verified apply skips the recorded migration. Changing a payment count later is an operational data change. Reapplying the original seed would overwrite that decision. The [Books walkthrough](books-preview.md) runs the service with read-only catalog access and separate migration credentials.
+
 ## Keep a rollback window
 
 The [generated-service drill](https://github.com/techsavvyash/groot/blob/main/tests/storage/generated.py) uses a private database for each language. It exercises the earlier artifact against an expanded schema, starts the replacement and checks restored data. The [cross-language drill](https://github.com/techsavvyash/groot/blob/main/tests/storage/cross.py) checks receipts and local effects after restore. Run both before relying on a particular schema transition.

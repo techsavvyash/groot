@@ -17,6 +17,18 @@ groot version --json
 
 The installed CLI and language tools move together under the prefix. The source checkout can be removed after installation.
 
+## Compare a working service in two languages
+
+[Books Preview](docs/books-preview.md) calculates invoice totals and splits them into instalments. Run these commands outside the checkout after installing Groot.
+
+```sh
+groot templates
+groot new books-go --template books --lang go
+groot new books-ts --template books --lang typescript
+```
+
+Run `groot dev` from `books-go` and `GROOT_ADDR=127.0.0.1:8081 groot dev` from `books-ts` in separate terminals. From this checkout run `node examples/books/compare.mjs` to call the HTTP endpoints and MCP tool on both servers. The default store is in memory. The [two native implementations](examples/books) include the same PostgreSQL migration.
+
 ## Scaffold a service
 
 From a directory outside the checkout, run the steps below. For an Effect project, use `groot new shipping --lang typescript` in the first step.
@@ -89,6 +101,7 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 
 | Command | Behavior |
 | --- | --- |
+| `groot templates --json` | List bundled starters and their supported languages. Use `--template books` with `groot new` to install a complete example. |
 | `groot generate module shipping --layout compact` | Create a module. Use `groot refactor module shipping --layout split` as it grows. |
 | `groot generate port outbound shipping/rates` | Create a service-owned storage port. |
 | `groot generate adapter outbound shipping/memory --implements Rates` | Add an adapter for that port. |
@@ -140,7 +153,7 @@ Quartz builds the guide from `docs/` and publishes the versioned schemas and pub
 
 ## Architecture references
 
-- [Books Preview](docs/books-preview.md) shows grouped handlers, a standalone registration function and an MCP tool.
+- [Books Preview](docs/books-preview.md) shows typed controllers, an independent handler, MCP composition and a shared store in both languages.
 - [Architecture and reliability](docs/architecture.md) covers domain boundaries, application contracts and durable services.
 - [Developer experience](docs/framework.md) covers conventions and proposed extensions.
 - [Wire investigation](docs/wire-experience.md) and [dependency wiring](docs/wiring.md) explain constructor sharing and build-time checks.

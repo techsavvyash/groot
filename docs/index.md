@@ -39,7 +39,7 @@ flowchart TD
   R --> A["Memory adapter"]
 ```
 
-[Follow the Books example](books-preview.md) through the Go types, handlers, generated wiring and tests.
+[Run Books Preview in Go and Effect](books-preview.md) to compare both servers, change one pricing rule and switch the payment catalog to PostgreSQL.
 
 ## Decisions and trade-offs
 
@@ -61,11 +61,13 @@ flowchart TD
 4. Read the [compiler design](compiler.md) and the public formats for [provider exports](ir-v1.md) and [application structure](ir-v2.md).
 5. Use [impact and compatibility checks](queries.md) before a change. The [verification guide](implementation.md) lists the corresponding tests.
 
-Appendices A–C record the [Wire](wire-experience.md), [Huma](huma-experience.md) and [MCP](mcp-experience.md) investigations. Appendices D–G preserve the original [Books example](books-preview.md), [workflow proposal](framework.md), [wiring proposal](wiring.md) and [Shipping alternative](developer-api.md).
+Appendices A–C record the [Wire](wire-experience.md), [Huma](huma-experience.md) and [MCP](mcp-experience.md) investigations. Appendix D is the [live Books walkthrough](books-preview.md). Appendices E–G preserve the [workflow proposal](framework.md), [wiring proposal](wiring.md) and [Shipping alternative](developer-api.md).
 
 ## What has been exercised
 
-The original walkthrough captured a [Go OpenAPI document](books.huma.openapi.json), [tool listing](books.mcp.tools.json) and [tool result](books.mcp.result.json). They record the early Books experiment. For current contracts, generate a service and use `groot contracts export`.
+The [Books release tests](https://github.com/techsavvyash/groot/tree/main/tests/books) scaffold both languages, compare live contracts, change a rule during development and exercise PostgreSQL with a read-only application role. See the exported [Go contracts](https://github.com/techsavvyash/groot/tree/main/examples/books/go/api) and [Effect contracts](https://github.com/techsavvyash/groot/tree/main/examples/books/typescript/api).
+
+The [first Go OpenAPI document](books.huma.openapi.json), [tool listing](books.mcp.tools.json) and [tool result](books.mcp.result.json) remain available as historical references.
 
 Both backends have acceptance tests for the same business rule reached over two transports, launch profiles, typed contracts, telemetry, staged generation and stand-alone packaging. The [database guide](migrations.md) covers provider selection, a rollback window and recovery. The [verification guide](implementation.md) explains how to reproduce these checks.
 
