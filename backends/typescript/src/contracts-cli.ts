@@ -82,11 +82,21 @@ export async function contracts(root: string, environment = "") {
     exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
     materializeSchema?: (node: SchemaNode, definitions: Record<string, SchemaNode>) => unknown
     Config?: typeof import("@groot/typescript-runtime").Config
+    startupOptions?: typeof import("@groot/typescript-runtime").startupOptions
   }
   if (typeof runtime.exportContracts !== "function")
     throw new Error(
       "installed TypeScript runtime does not support contract export",
     )
+  if (environment) {
+    if (typeof runtime.startupOptions !== "function") throw new Error("installed TypeScript runtime does not support transport profiles")
+    const profile = runtime.startupOptions(path.join(root, "groot.yaml"), process.env)
+    for (const transport of ["http", "mcp"] as const) {
+      const id = "host:" + transport
+      if (profile[transport] && !host.has(id)) throw new Error(`deployment enables ${transport} but the application does not declare that host`)
+      host.set(id, profile[transport])
+    }
+  }
   const reader = new StaticTransportReader(root)
   const catalogs = new Map(normalized.map(({ feature }) => [feature, readFaultCatalog(root, feature).map(entry => entry.definition)]))
   const active = normalized.flatMap(item => (["http", "mcp"] as const).flatMap(transport => {

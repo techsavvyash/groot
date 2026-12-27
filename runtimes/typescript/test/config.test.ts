@@ -291,5 +291,6 @@ test("resolves only public startup string transport expressions", async () => {
   })
   const store = await Effect.runPromise(Config.make(schema, { directory: "/nonexistent", env: {} }))
   assert.deepEqual(await Effect.runPromise(Config.resolveTransportMetadata(store.service, { path: { concat: [{ config: "shipping.prefix" }, "/quote"] }, toolName: "shipping_quote" })), { path: "/api/quote", toolName: "shipping_quote" })
+  for (const path of ["/healthz", "/readyz/child", "/openapi.json", "/docs/x", "/mcp"]) await assert.rejects(Effect.runPromise(Config.resolveTransportMetadata(store.service, { path })))
   for (const key of ["shipping.mutable", "shipping.secret", "shipping.unknown"]) await assert.rejects(Effect.runPromise(Config.resolveStartupString(store.service, { config: key })))
 })

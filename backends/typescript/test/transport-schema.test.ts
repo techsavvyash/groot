@@ -64,6 +64,7 @@ test("rejects malformed or unsupported native declarations with stable diagnosti
     ['export let Input=Schema.String; export const Output=Schema.String;', /project-local const/],
     ['export const Input=Schema.Struct({...unknown}); export const Output=Schema.String;', /schema field/],
     ['export const Input=Schema.Number; export const Output=Schema.String; export const Metadata={path:"//outside"};', /invalid static transport metadata/],
+    ['export const Input=Schema.Number; export const Output=Schema.String; export const Metadata={path:"/healthz/private"};', /invalid static transport metadata/],
     ['export const Input=Schema.String; export const Output=Schema.String; export const Metadata={declaredErrors:["shipping.bad","shipping.bad"]};', /GRT503 .*distinct literal codes/],
     ['const dynamic=()=>Schema.String;export const Input=dynamic(); export const Output=Schema.String;', /unsupported native Schema constructor/],
     ['export const Input=Schema.String;', /export both/],

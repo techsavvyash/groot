@@ -628,7 +628,7 @@ export function resolveTransportMetadata<T extends object>(service: ConfigServic
   return Effect.gen(function* () {
     const path = metadata.path === undefined ? undefined : yield* resolveStartupString(service, metadata.path)
     const toolName = metadata.toolName === undefined ? undefined : yield* resolveStartupString(service, metadata.toolName)
-    if (path !== undefined && (path.length > 512 || !path.startsWith("/") || path.includes("//") || path.split("/").some(segment => segment === "." || segment === ".." || !/^[A-Za-z0-9._~-]*$/.test(segment)))) return yield* Effect.fail(new ConfigError("invalid HTTP path"))
+    if (path !== undefined && (["/healthz", "/readyz", "/openapi.json", "/docs", "/mcp"].some(prefix => path === prefix || path.startsWith(prefix + "/")) || path.length > 512 || !path.startsWith("/") || path.includes("//") || path.split("/").some(segment => segment === "." || segment === ".." || !/^[A-Za-z0-9._~-]*$/.test(segment)))) return yield* Effect.fail(new ConfigError("invalid HTTP path"))
     if (toolName !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(toolName)) return yield* Effect.fail(new ConfigError("invalid MCP tool name"))
     const { path: _path, toolName: _toolName, ...rest } = metadata
     return { ...rest, ...(path === undefined ? {} : { path: path as `/${string}` }), ...(toolName === undefined ? {} : { toolName }) }

@@ -201,6 +201,7 @@ export function validTransportAddress(transport: "http" | "mcp", value: string):
 }
 
 function validPath(value: string): boolean {
+  if (["/healthz", "/readyz", "/openapi.json", "/docs", "/mcp"].some(prefix => value === prefix || value.startsWith(prefix + "/"))) return false
   if (value.length > 512 || !value.startsWith("/") || value.includes("//")) return false
   return value.split("/").every((part) => part !== "." && part !== ".." && /^[A-Za-z0-9._~-]*$/.test(part))
 }

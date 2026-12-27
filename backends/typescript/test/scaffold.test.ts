@@ -686,3 +686,150 @@ test("generator accepts multiple outbound requirements and controller transport 
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test(
+  "profile preflight rejects undeclared hosts and skips disabled address metadata",
+  { timeout: 120000 },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-profile-"))
+    const run = (cwd: string, ...args: string[]) =>
+      spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+    try {
+      assert.equal(run(dir, "new", "demo").status, 0)
+      const project = path.join(dir, "demo")
+      for (const args of [
+        ["service", "shipping/quote"],
+        ["http", "shipping/estimate", "--uses", "Quote"],
+        ["mcp", "shipping/quote"],
+        ["config", "shipping"],
+      ]) {
+        const r = run(project, "generate", ...args)
+        assert.equal(r.status, 0, r.stderr)
+      }
+      fs.writeFileSync(
+        path.join(project, "src/modules/shipping/config.ts"),
+        `import { Config } from "@groot/typescript-runtime"; export const Settings = Config.group("shipping", { prefix: Config.string("prefix", { lifecycle: "startup" }) })`,
+      )
+      fs.writeFileSync(
+        path.join(project, "src/modules/shipping/app/quote.ts"),
+        `import * as fs from "node:fs"; import * as Effect from "effect/Effect"; export const QuoteService = Effect.sync(() => { fs.writeFileSync("acquired", "yes"); return {execute: (value: string) => Effect.succeed(value)} })`,
+      )
+      fs.writeFileSync(
+        path.join(project, "src/modules/shipping/adapters/inbound/http/estimate.ts"),
+        `import { Effect, Schema } from "effect"; export const Input=Schema.Struct({value:Schema.String}); export const Output=Schema.Struct({result:Schema.String}); export const Metadata={path:{concat:[{config:"shipping.prefix"},"/estimate"]}} as const; export const declaredErrors=[] as const; export const handle=(service:{execute(value:string):Effect.Effect<string,unknown>}, input:typeof Input.Type)=>Effect.map(service.execute(input.value),result=>({result}))`,
+      )
+      let result = spawnSync("npm", ["install", "--ignore-scripts"], { cwd: project, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stderr)
+      result = run(project, "wire")
+      assert.equal(result.status, 0, result.stderr)
+      result = spawnSync("npm", ["run", "build"], { cwd: project, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stdout + result.stderr)
+      const contractCLI = path.resolve(import.meta.dirname, "../src/contracts-cli.ts"),
+        env = { ...process.env, GROOT_HTTP_ENABLED: "false", GROOT_MCP_ENABLED: "true" }
+      result = spawnSync(process.execPath, [contractCLI, project], { env, encoding: "utf8" })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /registration key has no default/)
+      result = spawnSync(process.execPath, [contractCLI, project, "test"], { env, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stderr)
+      const document = JSON.parse(result.stdout)
+      assert.deepEqual(Object.keys(document.openapi.paths), [])
+      assert.ok(document.tools.tools.some((tool: { name: string }) => tool.name === "shipping_quote"))
+      result = spawnSync(process.execPath, [contractCLI, project, "test"], {
+        env: { ...env, GROOT_HTTP_ENABLED: "true" },
+        encoding: "utf8",
+      })
+      assert.notEqual(result.status, 0)
+      result = spawnSync(process.execPath, [contractCLI, project, "test"], {
+        env: { ...env, GROOT_HTTP_ENABLED: "true", GROOT_MCP_STDIO: "true" },
+        encoding: "utf8",
+      })
+      assert.equal(result.status, 0, result.stderr)
+      result = spawnSync(process.execPath, [contractCLI, project, "test"], {
+        env: {
+          ...env,
+          GROOT_HTTP_ENABLED: "true",
+          GROOT_MCP_STDIO: "false",
+          GROOT_MCP_TRANSPORT: "stdio",
+        },
+        encoding: "utf8",
+      })
+      assert.notEqual(result.status, 0)
+      const stdio = spawn(process.execPath, ["dist/index.js"], {
+        cwd: project,
+        env: { ...env, GROOT_MCP_STDIO: "true" },
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+      let output = "",
+        errors = ""
+      stdio.stdout.on("data", (chunk) => (output += chunk))
+      stdio.stderr.on("data", (chunk) => (errors += chunk))
+      stdio.stdin.end(
+        [
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-11-25",
+              clientInfo: { name: "test", version: "1" },
+              capabilities: {},
+            },
+          },
+          { jsonrpc: "2.0", method: "notifications/initialized" },
+          { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+        ]
+          .map((x) => JSON.stringify(x))
+          .join("\n") + "\n",
+      )
+      assert.equal(await new Promise((resolve) => stdio.once("exit", resolve)), 0, errors)
+      assert.ok(output.includes("shipping_quote"))
+      assert.ok(fs.existsSync(path.join(project, "acquired")))
+      fs.rmSync(path.join(project, "acquired"))
+      const transports = path.join(project, "src/bootstrap/transports.ts")
+      const originalTransports = fs.readFileSync(transports, "utf8")
+      let source = originalTransports.replace(/Http\.transport\(\[[^\]]*\]\),?\s*/g, "")
+      fs.writeFileSync(transports, source)
+      result = run(project, "wire")
+      assert.equal(result.status, 0, result.stderr)
+      result = spawnSync("npm", ["run", "build"], { cwd: project, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stdout + result.stderr)
+      result = spawnSync(process.execPath, ["dist/index.js"], {
+        cwd: project,
+        env: { ...env, GROOT_HTTP_ENABLED: "true", GROOT_MCP_STDIO: "false" },
+        encoding: "utf8",
+        timeout: 5000,
+      })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stdout + result.stderr, /deployment enables http/)
+      assert.equal(fs.existsSync(path.join(project, "acquired")), false)
+      result = spawnSync(process.execPath, [contractCLI, project, "test"], {
+        env: { ...env, GROOT_HTTP_ENABLED: "true" },
+        encoding: "utf8",
+      })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /deployment enables http/)
+      fs.writeFileSync(transports, originalTransports.replace(/Mcp\.transport\(\[[^\]]*\]\),?\s*/g, ""))
+      result = run(project, "wire")
+      assert.equal(result.status, 0, result.stderr)
+      result = spawnSync("npm", ["run", "build"], { cwd: project, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stdout + result.stderr)
+      result = spawnSync(process.execPath, ["dist/index.js"], {
+        cwd: project,
+        env: { ...env, GROOT_HTTP_ENABLED: "false", GROOT_MCP_ENABLED: "true", GROOT_MCP_STDIO: "false" },
+        encoding: "utf8",
+        timeout: 5000,
+      })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stdout + result.stderr, /deployment enables mcp/)
+      assert.equal(fs.existsSync(path.join(project, "acquired")), false)
+      result = spawnSync(process.execPath, [contractCLI, project, "test"], {
+        env: { ...env, GROOT_HTTP_ENABLED: "false", GROOT_MCP_ENABLED: "true" },
+        encoding: "utf8",
+      })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /deployment enables mcp/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
