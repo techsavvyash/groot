@@ -148,11 +148,19 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy, na
   )
 }
 
+/** Effect encodes an empty struct as a non-object schema. MCP requires an object root. */
+function mcpParameters(input: Contract["input"] | undefined) {
+  if (!input) return Input
+  const ast = input.ast
+  if (ast._tag === "Objects" && ast.propertySignatures.length === 0 && ast.indexSignatures.length === 0 && !ast.encoding && (!ast.checks || ast.checks.length === 0)) return Tool.EmptyParams
+  return input
+}
+
 function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" | "mcp-stdio" = "mcp") {
   const name = operation.contract?.toolName ?? operationName(operation)
   const tool = Tool.make(name, {
     description: operation.contract?.summary ?? `Run ${operation.feature} ${operation.name}`,
-    parameters: operation.contract?.input ?? Input,
+    parameters: mcpParameters(operation.contract?.input),
     success: operation.contract?.output ?? Output,
     failure: PublicFailure
   })
@@ -375,7 +383,7 @@ export function exportContracts(operations: readonly Operation[], protectedAcces
       return {
       ...(meta ? { _meta: meta } : {}),
       name: operation.contract?.toolName ?? operationName(operation), description: operation.contract?.summary ?? `Run ${operation.feature} ${operation.name}`,
-      inputSchema: schema(operation.contract?.input ?? Input, operation.contract?.strictInput), outputSchema: schema(operation.contract?.output ?? Output),
+      inputSchema: schema(mcpParameters(operation.contract?.input), operation.contract?.strictInput), outputSchema: schema(operation.contract?.output ?? Output),
       annotations: { readOnlyHint: operation.contract?.readOnly ?? false, destructiveHint: !(operation.contract?.readOnly ?? false), idempotentHint: false, openWorldHint: true }
     }}) }
   }

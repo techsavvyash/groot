@@ -14,7 +14,7 @@ export type SchemaNode = (
   { kind: "union"; members: SchemaNode[] } |
   { kind: "nullable"; node: SchemaNode } |
   { kind: "ref"; name: string }
-) & { checks?: Checks }
+) & { checks?: Checks; finite?: boolean }
 
 export type StartupString = string | { config: string } | { concat: StartupString[] }
 
@@ -330,6 +330,7 @@ class Parser {
     switch (operation) {
       case "String": return { kind: "string" }
       case "Number": return { kind: "number" }
+      case "Finite": return { kind: "number", finite: true }
       case "Int": return { kind: "integer" }
       case "Boolean": return { kind: "boolean" }
       case "Null": return { kind: "literal", values: [null] }

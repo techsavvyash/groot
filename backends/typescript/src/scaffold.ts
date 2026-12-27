@@ -1,3 +1,4 @@
+import { parseBootstrap } from "./application-bootstrap.ts"
 import * as fs from "node:fs"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -5,6 +6,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
 import { nativeTransports } from "./native-transports.ts"
+import { typedMethod, shapeSchema, shapeProjection, shapeNative, shapeSample } from "./typed-port.ts"
 import { model } from "./model-cli.ts"
 import { memoryStore, postgresAdapter, storeMethods } from "./postgres-scaffold.ts"
 
@@ -199,43 +201,7 @@ function applicationModules(root: string, requested: readonly string[], update: 
   if (!fs.existsSync(file)) return [...requested]
   let text = fs.readFileSync(file, "utf8")
   let source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-  const parsed = () => {
-    if ((source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length) throw new Error("invalid native application source")
-    const imports = new Map<string, string>()
-    for (const statement of source.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
-      const match = /^\.\.\/modules\/([^/]+)\/module\.js$/.exec(statement.moduleSpecifier.text)
-      if (match && statement.importClause?.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) for (const item of statement.importClause.namedBindings.elements) if ((item.propertyName?.text ?? item.name.text) === "Module") imports.set(item.name.text, match[1]!)
-    }
-    const runtimeImports = new Map<string, string>()
-    let transportsLocal: string | undefined
-    for (const statement of source.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && statement.importClause?.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)) for (const item of statement.importClause.namedBindings.elements) {
-      if (statement.moduleSpecifier.text === "@groot/typescript-runtime") runtimeImports.set(item.name.text, item.propertyName?.text ?? item.name.text)
-      if (statement.moduleSpecifier.text === "./transports.js" && (item.propertyName?.text ?? item.name.text) === "Transports") transportsLocal = item.name.text
-    }
-    const declarations = source.statements.filter(ts.isVariableStatement).filter(s => s.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) && (s.declarationList.flags & ts.NodeFlags.Const)).flatMap(s => [...s.declarationList.declarations]).filter(d => ts.isIdentifier(d.name) && d.name.text === "Application")
-    if (declarations.length !== 1) throw new Error("expected one exported Application declaration")
-    const initializer = declarations[0]!.initializer
-    if (!initializer || !ts.isCallExpression(initializer) || !ts.isPropertyAccessExpression(initializer.expression) || !ts.isIdentifier(initializer.expression.expression) || runtimeImports.get(initializer.expression.expression.text) !== "Groot" || initializer.expression.name.text !== "application" || initializer.arguments.length !== 1 || !ts.isObjectLiteralExpression(initializer.arguments[0]!)) throw new Error("unsupported application bootstrap declaration")
-    let modules: ts.ArrayLiteralExpression | undefined, transports: ts.Expression | undefined
-    const seenProperties = new Set<string>()
-    for (const prop of initializer.arguments[0]!.properties) {
-      if (ts.isShorthandPropertyAssignment(prop) && ["access", "limits", "readiness", "telemetry"].includes(prop.name.text)) {
-        if (seenProperties.has(prop.name.text) || prop.objectAssignmentInitializer) throw new Error("unsupported application bootstrap property")
-        seenProperties.add(prop.name.text)
-        continue
-      }
-      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || !["name", "modules", "transports", "access", "limits", "readiness", "telemetry"].includes(prop.name.text) || seenProperties.has(prop.name.text)) throw new Error("unsupported application bootstrap property")
-      seenProperties.add(prop.name.text)
-      if (prop.name.text === "name" && (!ts.isStringLiteral(prop.initializer) || !slug.test(prop.initializer.text))) throw new Error("invalid application name")
-      if (prop.name.text === "modules" && ts.isArrayLiteralExpression(prop.initializer)) modules = prop.initializer
-      if (prop.name.text === "transports") transports = prop.initializer
-    }
-    if (!["name", "modules", "transports"].every(name => seenProperties.has(name))) throw new Error("incomplete application bootstrap declaration")
-    if (!modules || !transports || !ts.isIdentifier(transports) || !transportsLocal || transports.text !== transportsLocal) throw new Error("unsupported application bootstrap declaration")
-    const names = modules.elements.map(element => { if (!ts.isIdentifier(element) || !imports.has(element.text)) throw new Error("unsupported application module reference"); return imports.get(element.text)! })
-    if (new Set(names).size !== names.length) throw new Error("duplicate application module")
-    return { modules, names }
-  }
+  const parsed = () => parseBootstrap(source)
   let state = parsed()
   const missing = requested.filter(name => !state.names.includes(name))
   if (missing.length && !update) throw new Error(`application is missing module ${missing[0]}`)
@@ -846,15 +812,42 @@ function special(): boolean {
         const classType = classSymbol && checker.getTypeOfSymbolAtLocation(classSymbol, declaration)
         const service = classType?.getProperty("Service")
         const shape = service && checker.getTypeOfSymbolAtLocation(service, declaration)
-        const execute = shape?.getProperty("execute")
+        if (!shape || shape.getProperties().length !== 1) return false
+        const execute = shape.getProperty("execute")
         const signature = execute && checker.getTypeOfSymbolAtLocation(execute, declaration).getCallSignatures()[0]
         if (!signature || signature.parameters.length !== 1) return false
         const argument = checker.getTypeOfSymbolAtLocation(signature.parameters[0]!, declaration)
         return !!(argument.flags & ts.TypeFlags.String) && /^Effect<string(?:,|>)/.test(checker.typeToString(signature.getReturnType()))
       }
       // Fresh scaffolded projects may not have dependencies installed yet.
-      return /execute\s*\(\s*\w+\s*:\s*string\s*\)\s*:\s*Effect\.Effect<string\b/.test(fs.readFileSync(file, "utf8"))
+      const fallback = (candidate: string, name: string, visited = new Set<string>()): boolean => {
+        if (visited.has(candidate) || !fs.existsSync(candidate)) return false
+        visited.add(candidate)
+        const ast = ts.createSourceFile(candidate, fs.readFileSync(candidate, "utf8"), ts.ScriptTarget.Latest, true)
+        const declaration = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === name)
+        if (!declaration || !ts.isClassDeclaration(declaration)) return false
+        const outer = declaration.heritageClauses?.[0]?.types[0]?.expression
+        if (!outer || !ts.isCallExpression(outer) || !ts.isCallExpression(outer.expression)) return false
+        const shape = outer.expression.typeArguments?.[1]
+        if (shape && ts.isTypeLiteralNode(shape) && shape.members.length === 1) {
+          const member = shape.members[0]
+          if (!member || !ts.isMethodSignature(member) || !member.name || member.name.getText(ast) !== "execute" || member.parameters.length !== 1 || member.parameters[0]?.type?.kind !== ts.SyntaxKind.StringKeyword) return false
+          return !!member.type && ts.isTypeReferenceNode(member.type) && member.type.typeName.getText(ast).endsWith(".Effect") && member.type.typeArguments?.[0]?.kind === ts.SyntaxKind.StringKeyword
+        }
+        if (!shape || !ts.isTypeReferenceNode(shape) || !shape.typeName.getText(ast).endsWith(".Service.Shape") || shape.typeArguments?.length !== 1) return false
+        const query = shape.typeArguments[0]
+        if (!query || !ts.isTypeQueryNode(query) || !ts.isIdentifier(query.exprName)) return false
+        const alias = query.exprName.text
+        for (const node of ast.statements) if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && /^\.\/[A-Za-z0-9_-]+\.js$/.test(node.moduleSpecifier.text) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
+          const specifier = node.importClause.namedBindings.elements.find(item => item.name.text === alias)
+          if (specifier) return fallback(path.resolve(path.dirname(candidate),node.moduleSpecifier.text.replace(/\.js$/, ".ts")),specifier.propertyName?.text ?? specifier.name.text,visited)
+        }
+        return false
+      }
+      return fallback(file, symbol)
     })
+    const typed = !supportsEcho && single && program ? typedMethod(program, path.join(modules, feature, "ports/inbound", `${portNames[0]}.ts`), requested[0]!) : undefined
+    if (!supportsEcho && !typed) throw new Error("cannot derive a typed transport for these ports; install dependencies and write an explicit handler for complex or multiple methods")
     const imports = requested
       .map(
         (symbol, i) =>
@@ -869,19 +862,21 @@ function special(): boolean {
     const steps = requested.map((_, i) => `  results.push(yield* service${i}.execute(input.value))`).join("\n")
     const metadata = kind === "http" ? { ...(method ? { method } : {}), ...(routePath ? { path: routePath } : {}) } : { ...(toolName ? { toolName } : {}) }
     const metadataSource = Object.keys(metadata).length ? `export const Metadata = ${JSON.stringify(metadata)} as const\n` : ""
-    const outputSchema = single ? "{ result: Schema.String }" : "{ results: Schema.Array(Schema.String) }"
-    const handlerBody = !supportsEcho ? '  return yield* Effect.fail(new Error("Implement this handler"))' : single ? "  return { result: yield* service0.execute(input.value) }" : `  const results: string[] = []\n${steps}\n  return { results }`
-    const expected = single ? `{ result: "example" }` : `{ results: [${requested.map(() => '"example"').join(", ")}] }`
+    const inputSchema = typed ? `{ ${typed.parameters.map(parameter => `${JSON.stringify(parameter.wire)}: ${shapeSchema(parameter.shape)}`).join(", ")} }` : "{ value: Schema.String }"
+    const outputSchema = typed ? `{ result: ${shapeSchema(typed.output)} }` : single ? "{ result: Schema.String }" : "{ results: Schema.Array(Schema.String) }"
+    const handlerBody = typed ? `  const result = yield* service0.${typed.method}(${typed.parameters.map(parameter => shapeNative(parameter.shape, `input.${parameter.wire}`)).join(", ")})\n  return { result: ${shapeProjection(typed.output,"result")} }` : single ? "  return { result: yield* service0.execute(input.value) }" : `  const results: string[] = []\n${steps}\n  return { results }`
+    const expected = typed ? `{ result: ${shapeSample(typed.output,true)} }` : single ? `{ result: "example" }` : `{ results: [${requested.map(() => '"example"').join(", ")}] }`
+    const inputSample = typed ? `{ ${typed.parameters.map(parameter => `${JSON.stringify(parameter.wire)}: ${shapeSample(parameter.shape,true)}`).join(", ")} }` : `{ value: "example" }`
     write(
       target,
-      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\nimport * as Schema from "effect/Schema"\n${imports}\nexport const Input = Schema.Struct({ value: Schema.String })\nexport const Output = Schema.Struct(${outputSchema})\n${metadataSource}export const declaredErrors: readonly string[] = []\nexport function handle(${params}, input: typeof Input.Type): Effect.Effect<typeof Output.Type, unknown> {\n return Effect.gen(function* () {\n${handlerBody}\n })\n}\n`,
+      `import * as Context from "effect/Context"\nimport * as Effect from "effect/Effect"\nimport * as Schema from "effect/Schema"\n${imports}\nexport const Input = Schema.Struct(${inputSchema})\nexport const Output = Schema.Struct(${outputSchema})\n${metadataSource}export const declaredErrors: readonly string[] = []\nexport function handle(${params}, input: typeof Input.Type): Effect.Effect<typeof Output.Type, unknown> {\n return Effect.gen(function* () {\n${handlerBody}\n })\n}\n`,
     )
-    const fakeServices = requested
+    const fakeServices = typed ? `{ ${typed.method}: () => Effect.succeed(${shapeSample(typed.output,false)}) }` : requested
       .map(() => `{ execute: value => Effect.succeed(value) }`)
       .join(", ")
     write(
       testFile,
-      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n ${supportsEcho ? `assert.deepEqual(await Effect.runPromise(handle(${fakeServices}, { value: "example" })), ${expected})` : `await assert.rejects(Effect.runPromise(handle(${requested.map(() => "{}").join(", ")}, { value: "example" })), /Implement this handler/)`}\n})\n`,
+      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n assert.deepEqual(await Effect.runPromise(handle(${fakeServices}, ${inputSample})), ${expected})\n})\n`,
     )
     items.push({
       feature,

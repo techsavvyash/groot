@@ -1,7 +1,9 @@
 import * as Schema from "effect/Schema"
 
 type Checks = { readonly min?: number; readonly max?: number; readonly minLength?: number; readonly maxLength?: number; readonly pattern?: string }
-export type SchemaNode = ({ readonly kind: "string" | "number" | "integer" | "boolean" | "null" } | { readonly kind: "literal"; readonly values: readonly (string | number | boolean | null)[] } | { readonly kind: "record"; readonly fields: readonly { readonly name: string; readonly node: SchemaNode; readonly optional: boolean }[] } | { readonly kind: "array"; readonly element: SchemaNode } | { readonly kind: "union"; readonly members: readonly SchemaNode[] } | { readonly kind: "nullable"; readonly node: SchemaNode } | { readonly kind: "ref"; readonly name: string }) & { readonly checks?: Checks }
+export type SchemaNode = ({ readonly kind: "string" | "number" | "integer" | "boolean" | "null" } | { readonly kind: "literal"; readonly values: readonly (string | number | boolean | null)[] } | { readonly kind: "record"; readonly fields: readonly { readonly name: string; readonly node: SchemaNode; readonly optional: boolean }[] } | { readonly kind: "array"; readonly element: SchemaNode } | { readonly kind: "union"; readonly members: readonly SchemaNode[] } | { readonly kind: "nullable"; readonly node: SchemaNode } | { readonly kind: "ref"; readonly name: string }) & { readonly checks?: Checks; readonly finite?: boolean }
+/** Marks support for preserving finite numeric schemas during contract export. */
+export const supportsFiniteSchemas = true
 type SafeSchema = Schema.Top & Schema.Codec<unknown, unknown, never, never>
 /** Materialize a closed data-only schema tree; no application module is imported. */
 export function materializeSchema(node: SchemaNode, definitions: Readonly<Record<string, SchemaNode>> = {}): SafeSchema {
@@ -9,10 +11,11 @@ export function materializeSchema(node: SchemaNode, definitions: Readonly<Record
   let count = 0
   function build(value: SchemaNode, depth: number): SafeSchema {
     if (!value || typeof value !== "object" || depth > 64 || ++count > 4096) throw new Error("invalid schema tree")
+    if (value.finite !== undefined && (value.kind !== "number" || value.finite !== true)) throw new Error("invalid finite schema")
     let result: Schema.Top
     switch (value.kind) {
       case "string": result = Schema.String; break
-      case "number": result = Schema.Number; break
+      case "number": result = value.finite ? Schema.Finite : Schema.Number; break
       case "integer": result = Schema.Int; break
       case "boolean": result = Schema.Boolean; break
       case "null": result = Schema.Null; break

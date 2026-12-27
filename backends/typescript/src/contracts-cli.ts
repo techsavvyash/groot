@@ -25,6 +25,14 @@ export function wiringDiagnostic(stderr: string): string | undefined {
   return undefined
 }
 
+/** Detect finite numeric nodes, including named definitions, without executing source. */
+export function requiresFiniteSchemas(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false
+  if (Array.isArray(node)) return node.some(requiresFiniteSchemas)
+  const record = node as Record<string, unknown>
+  return record.kind === "number" && record.finite === true || Object.values(record).some(requiresFiniteSchemas)
+}
+
 /** Export generated native contracts without importing application modules. */
 export async function contracts(root: string, environment = "") {
   root = path.resolve(root)
@@ -98,6 +106,7 @@ export async function contracts(root: string, environment = "") {
   )) as {
     exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean, name?: string) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
     materializeSchema?: (node: SchemaNode, definitions: Record<string, SchemaNode>) => unknown
+    supportsFiniteSchemas?: boolean
     Config?: typeof import("@groot/typescript-runtime").Config
     startupOptions?: typeof import("@groot/typescript-runtime").startupOptions
   }
@@ -137,6 +146,7 @@ export async function contracts(root: string, environment = "") {
     if (native?.input && native.output) {
       if (typeof runtime.materializeSchema !== "function")
         throw new Error("installed TypeScript runtime does not support typed contracts; run groot runtime update and npm ci")
+      if ((requiresFiniteSchemas(native.input) || requiresFiniteSchemas(native.output) || requiresFiniteSchemas(native.definitions)) && runtime.supportsFiniteSchemas !== true) throw new Error("installed TypeScript runtime does not support finite typed contracts; run groot runtime update and npm ci")
       const { declaredErrors: _, path: _path, toolName: _toolName, ...annotations } = native.metadata
       contract = {
         ...annotations,
@@ -168,6 +178,7 @@ export async function contracts(root: string, environment = "") {
 }
 if (
   process.argv[1] &&
+  fs.existsSync(process.argv[1]) &&
   fs.realpathSync(process.argv[1]) ===
     fs.realpathSync(fileURLToPath(import.meta.url))
 ) {

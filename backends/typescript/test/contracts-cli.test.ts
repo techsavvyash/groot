@@ -4,7 +4,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
-import { contracts, wiringDiagnostic } from "../src/contracts-cli.ts"
+import { contracts, wiringDiagnostic, requiresFiniteSchemas } from "../src/contracts-cli.ts"
 
 const scaffold = path.resolve(import.meta.dirname, "../src/scaffold.ts")
 test("exports generated contracts without executing project code and rejects stale registration", async () => {
@@ -51,7 +51,7 @@ test("exports generated contracts without executing project code and rejects sta
       fs.writeFileSync(path.join(directory,"estimate.ts"), `
         import { Effect, Schema } from "effect"
         const Code = Schema.String.pipe(Schema.check(Schema.isMinLength(3)))
-        export const Input = Schema.Struct({ code: Code, items: Schema.optionalKey(Schema.Array(Schema.Number)) })
+        export const Input = Schema.Struct({ code: Code, items: Schema.optionalKey(Schema.Array(Schema.Finite)) })
         export const Output = Schema.Struct({ accepted: Schema.Boolean })
         export const Metadata = ${metadata} as const
         export const declaredErrors = [] as const
@@ -71,6 +71,17 @@ test("exports generated contracts without executing project code and rejects sta
     assert.match(JSON.stringify(richTool?.outputSchema),/accepted/)
     assert.match(JSON.stringify(operation.post["x-groot-errors"]),/shipping.invalid_order/)
     assert.match(JSON.stringify(richTool),/"groot.dev\/errors".*shipping.invalid_order/)
+    const installedRuntime = path.join(root, "node_modules/@groot/typescript-runtime/dist/index.js")
+    assert.ok(fs.realpathSync(installedRuntime).startsWith(fs.realpathSync(root) + path.sep), "fixture must not edit a shared runtime")
+    const runtimeSource = fs.readFileSync(installedRuntime, "utf8")
+    const oldRuntime = runtimeSource.replace(", supportsFiniteSchemas", "")
+    assert.notEqual(oldRuntime, runtimeSource)
+    try {
+      fs.writeFileSync(installedRuntime, oldRuntime)
+      const oldExport = spawnSync(process.execPath, [path.resolve(import.meta.dirname,"../src/contracts-cli.ts"), root], {encoding:"utf8"})
+      assert.notEqual(oldExport.status, 0)
+      assert.match(oldExport.stderr, /finite typed contracts; run groot runtime update and npm ci/)
+    } finally { fs.writeFileSync(installedRuntime, runtimeSource) }
 
     fs.mkdirSync(path.join(root, "config"), { recursive: true })
     fs.writeFileSync(path.join(root, "config/staging.yaml"), "shipping: {prefix: /staging, tool_name: staging_quote}\n")
@@ -95,4 +106,11 @@ test("sanitizes wire diagnostics without losing source location", () => {
   assert.equal(wiringDiagnostic("src/modules/shop/app/quote.ts:12:4: TypeScript TS2322; private TOKEN detail"), "src/modules/shop/app/quote.ts:12:4: TypeScript TS2322")
   assert.equal(wiringDiagnostic("stale wiring: src/bootstrap/composition.generated.ts; run groot wire"), "stale wiring: src/bootstrap/composition.generated.ts")
   for (const input of ["private TOKEN", "../private.ts:1:2: TypeScript TS2322; private", "/private.ts:1:2: TypeScript TS2322; private", "src/quote.ts:1:2: TypeScript TS2322 private"]) assert.equal(wiringDiagnostic(input), undefined)
+})
+
+
+test("recognizes finite schemas through nested named definitions", () => {
+  assert.equal(requiresFiniteSchemas({kind:"record",fields:[{node:{kind:"ref",name:"Count"}}]}),false)
+  assert.equal(requiresFiniteSchemas({Count:{kind:"array",element:{kind:"number",finite:true}}}),true)
+  assert.equal(requiresFiniteSchemas({kind:"number"}),false)
 })

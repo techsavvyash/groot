@@ -22,3 +22,10 @@ test("materializes portable array length constraints", async () => {
   const json = Schema.toJsonSchemaDocument(schema).schema as {minItems?:number;maxItems?:number}
   assert.equal(json.minItems,1); assert.equal(json.maxItems,3)
 })
+
+
+test("finite numeric DTOs export native JSON number schemas", () => {
+ const schema=materializeSchema({kind:"number",finite:true})
+ assert.deepEqual(Schema.toJsonSchemaDocument(schema).schema,{type:"number"})
+ assert.throws(()=>materializeSchema({kind:"string",finite:true}),/invalid finite/)
+})

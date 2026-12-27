@@ -15,7 +15,7 @@ export * as Fault from "./fault.ts"
 
 export { Http, Mcp, Custom, type CustomTransport } from "./transports.ts"
 
-export { materializeSchema, type SchemaNode } from "./schema.ts"
+export { materializeSchema, supportsFiniteSchemas, type SchemaNode } from "./schema.ts"
 
 export * as Access from "./access.ts"
 

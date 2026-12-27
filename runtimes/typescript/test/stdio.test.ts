@@ -53,3 +53,15 @@ test("stdio applies access policy and redacts authentication failures", { timeou
     }
   }
 })
+
+test("empty typed MCP inputs retain object-root schemas in live and exported contracts", { timeout: 15000 }, async () => {
+  const host = new URL("../src/host.ts", import.meta.url).href
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { Effect, Schema } from "effect"; import { run, exportContracts } from ${JSON.stringify(host)}; const operations=[{feature:"shipping",name:"available",http:false,mcp:true,contract:{input:Schema.Struct({}),output:Schema.Struct({count:Schema.Number})},execute:()=>Effect.succeed({count:3})}]; console.error(JSON.stringify(exportContracts(operations).tools)); run(operations)`], { env: { ...process.env, GROOT_MCP_STDIO: "true", NO_COLOR: "1" }, stdio: ["pipe", "pipe", "pipe"] })
+  let stdout="", stderr=""; child.stdout.on("data",chunk=>stdout+=chunk); child.stderr.on("data",chunk=>stderr+=chunk)
+  child.stdin.end([{jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}},{jsonrpc:"2.0",method:"notifications/initialized"},{jsonrpc:"2.0",id:2,method:"tools/list",params:{}},{jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"shipping_available",arguments:{}}}].map(message=>JSON.stringify(message)).join("\n")+"\n")
+  const [code]=await once(child,"exit"); assert.equal(code,0,stderr)
+  const replies=stdout.trim().split("\n").map(line=>JSON.parse(line)), tools=replies.find(reply=>reply.id===2).result
+  assert.deepEqual(tools,JSON.parse(stderr.trim()))
+  assert.equal(tools.tools[0].inputSchema.type,"object")
+  assert.deepEqual(replies.find(reply=>reply.id===3).result.structuredContent,{count:3})
+})

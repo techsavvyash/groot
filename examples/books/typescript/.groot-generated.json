@@ -1,7 +1,7 @@
 {
   ".groot.json": "23206e3def2d2f869231aac8b7af4d20cb19b88ddc3f3a399b90b0a474e0b7b5",
   "src/settings.ts": "daf6def0956d2b5172844df28daee5c9400e2760c8d04e62c400321724634fc6",
-  "src/bootstrap/composition.generated.ts": "2f39c96d0c808dae1109055a8f6bc318b39f449c9e67792a93e2e58543b1189d",
+  "src/bootstrap/composition.generated.ts": "af7f8538d6ccabd1fd181e57a08b13f909a31f77b4ea3ed84c7d7cc9aed4da57",
   "src/modules/invoices/services.ts": "c7cc4b697cc936bd80bedc43868fadb39eab4696866db48c42d1110e1346691a",
   "src/modules/invoices/module.ts": "473b662952227f0736c4ec86ea6ed458c7f010c37638d388289da1333dcd634f",
   "src/modules/invoices/families/catalog-config.ts": "86de3eaff6d42fb85a44b350f44a17c11769ce4f42737270bf8b6eb3523094b1",

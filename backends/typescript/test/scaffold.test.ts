@@ -834,7 +834,7 @@ test(
   },
 )
 
-test("custom typed ports receive safe editable transport stubs", { timeout: 120000 }, () => {
+test("custom typed ports receive working typed transport handlers", { timeout: 120000 }, () => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"groot-typed-port-"))
   const run=(cwd:string,...args:string[])=>spawnSync(process.execPath,[scaffold,...args],{cwd,encoding:"utf8"})
   try {
@@ -846,6 +846,11 @@ test("custom typed ports receive safe editable transport stubs", { timeout: 1200
     for (const transport of ["http","mcp"]) { result=run(root,"generate",transport,"shipping/estimate","--uses","Quote"); assert.equal(result.status,0,result.stderr) }
     result=run(root,"wire"); if(result.status!==0){ const check=spawnSync("npm",["run","typecheck"],{cwd:root,encoding:"utf8"}); assert.fail(result.stderr+check.stdout+check.stderr) }
     result=spawnSync("npm",["run","typecheck"],{cwd:root,encoding:"utf8"}); assert.equal(result.status,0,result.stdout+result.stderr)
-    for (const transport of ["http","mcp"]) assert.match(fs.readFileSync(path.join(root,`src/modules/shipping/adapters/inbound/${transport}/estimate.ts`),"utf8"),/Implement this handler/)
+    for (const transport of ["http","mcp"]) assert.match(fs.readFileSync(path.join(root,`src/modules/shipping/adapters/inbound/${transport}/estimate.ts`),"utf8"),/service0\.calculate\(input\.value\)/)
+    result=spawnSync("npm",["run","build"],{cwd:root,encoding:"utf8"}); assert.equal(result.status,0,result.stdout+result.stderr)
+    result=spawnSync(process.execPath,["--test","test/shipping-estimate-http.test.mjs","test/shipping-estimate-mcp.test.mjs"],{cwd:root,encoding:"utf8"}); assert.equal(result.status,0,result.stdout+result.stderr)
+    fs.writeFileSync(path.join(root,"src/modules/shipping/ports/inbound/quote.ts"),`import * as Context from "effect/Context"; import type * as Effect from "effect/Effect"; export class Quote extends Context.Service<Quote, { calculate(value:number): Effect.Effect<number>; another(): Effect.Effect<number> }>()("shipping/Quote") {}`)
+    result=run(root,"generate","http","shipping/unsupported","--uses","Quote"); assert.notEqual(result.status,0); assert.match(result.stderr,/exactly one method/)
+    assert.equal(fs.existsSync(path.join(root,"src/modules/shipping/adapters/inbound/http/unsupported.ts")),false)
   } finally {fs.rmSync(dir,{recursive:true,force:true})}
 })
