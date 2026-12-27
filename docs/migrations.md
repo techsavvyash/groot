@@ -127,12 +127,13 @@ return storage.Enqueue(ctx, tx, reminder, storage.EnqueueOptions{
 In Effect, use the transaction's SQL client. `deliverAfter` accepts an Effect `DateTime` or a JavaScript `Date`. Groot snapshots the instant when you construct the Effect and rejects invalid dates before issuing SQL.
 
 ```ts
-import { DateTime } from "effect"
-import { enqueue } from "@groot/typescript-storage"
+import type { DateTime } from "effect/DateTime"
+import type { SqlClient } from "effect/sql"
+import { enqueue, type Event } from "@groot/typescript-storage"
 
-const due = DateTime.makeUnsafe("2030-05-01T09:00:00+05:30")
-// Inside the same transaction as the invoice write
-yield* enqueue(sql, reminder, { deliverAfter: due })
+function enqueueReminder(sql: SqlClient.SqlClient, reminder: Event, due: DateTime) {
+  return enqueue(sql, reminder, { deliverAfter: due })
+}
 ```
 
 Omit the options for immediate delivery. A past time or Go's zero time also makes the event eligible on commit. Go rounds fractional microseconds up so the database cannot release an event early. Effect uses millisecond precision.

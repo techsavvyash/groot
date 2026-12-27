@@ -224,6 +224,8 @@ export const policy = Access.heimdallEffect(
 
 The HTTP adapter accepts one named cookie or one bearer credential. Both use the same bound-session checks. A duplicate session cookie or a cookie plus an authorization header returns 401. Browser cookies never authenticate `/mcp`.
 
+For a web app at `https://books.example.test` and an API at `https://api.example.test`, enable [host CORS](hosting.md#use-a-separate-browser-origin) with the front-end origin and credentials. Keep that origin in `sessionCookie.origins` too. The browser can then send the host-only cookie to the API with `credentials: "include"` and read authentication errors. CORS and session validation are separate checks.
+
 The helpers set a host-only `HttpOnly`, `Secure` cookie with `SameSite=Lax` and `Path=/`. Cookie writes and unsafe cookie-authenticated requests require an exact configured HTTPS `Origin`. A missing origin is accepted for read-only requests. Cross-site fetches with cookies are rejected. Use [OWASP’s CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) when designing the rest of your browser flow.
 
 | Handler step | Go | Effect TypeScript |

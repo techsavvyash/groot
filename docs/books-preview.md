@@ -225,6 +225,9 @@ The starter runs on loopback and previews prices. When adding sign-in or issuing
 | Highlight a rejected form field | [Validation paths](contracts.md#validation-fields) | Match paths to controls and fall back to a form-level alert if the path is absent. |
 | Team, role and screen permissions | [Read the verified Heimdall actor](heimdall.md#call-heimdall-as-the-signed-in-person) | Call the SDK through the same client that authenticated this request. |
 | Multiple businesses in one deployment | [Request-selected workspace](heimdall.md#select-a-workspace-per-request) | Use the verified workspace in repository queries and cache keys. Check access to the invoice itself. |
+| Browser app on a separate origin | [Host middleware and CORS](hosting.md#use-a-separate-browser-origin) | List trusted origins and keep the cookie and workspace checks enabled. |
+| Bill attachments and template imports | [Per-route body limits and deadlines](hosting.md#set-limits-per-route) | Register the upload path and budget for the full request, including multipart overhead. |
+| Payment reminders | [Scheduled outbox delivery](migrations.md#schedule-a-reminder) | Enqueue in the invoice transaction. Recheck that payment is still due before sending. |
 
 ## 7. Verify and ship
 

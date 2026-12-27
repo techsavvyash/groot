@@ -63,6 +63,112 @@ The [TypeScript policy interface](https://github.com/techsavvyash/groot/blob/mai
 
 MCP discovery filters tools by operation permission. A composed operation also checks its declared inbound dependencies, so access to a comparison does not implicitly grant access to its underlying capabilities. Stdio passes an empty credential envelope with transport `mcp-stdio`. A policy can authenticate that transport using application-owned configuration. Handlers can use the verified subject and workspace in both request and stdio modes. The [access acceptance test](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/access_test.go) exercises HTTP, MCP discovery, direct calls to hidden tools and verification failures.
 
+## Use a separate browser origin
+
+Suppose `https://books.example.test` calls `https://api.example.test`. Enable CORS in the application bootstrap and keep the existing access policy. Groot handles preflight before authentication and capacity checks. A browser on the allowed origin can read the response to a failed request, including the host's `401`, `403`, `413` and `429`. Preflight still works when every request slot is busy.
+
+These examples also install a small response-header middleware. That part is optional. Omit the middleware field if you only need CORS.
+
+### Go
+
+Import `net/http` and `time` in `internal/bootstrap/application.go`. Keep the service's name, modules, transports and access policy. Add these fields to its `groot.Application` literal.
+
+```go
+CORS: &groot.CORS{
+    AllowedOrigins:   []string{"https://books.example.test"},
+    AllowedMethods:   []string{"GET", "POST"},
+    ExposedHeaders:   []string{"WWW-Authenticate", "X-Books-Host"},
+    AllowCredentials: true,
+    MaxAge:           10 * time.Minute,
+},
+HTTPMiddleware: []func(http.Handler) http.Handler{
+    func(next http.Handler) http.Handler {
+        return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+            w.Header().Set("X-Books-Host", "active")
+            next.ServeHTTP(w, r)
+        })
+    },
+},
+```
+
+### Effect TypeScript
+
+In `src/bootstrap/application.ts`, add the following declarations. Pass `cors` and `httpMiddleware` alongside the existing fields of `Groot.application({ … })`.
+
+```ts
+import { Effect } from "effect"
+import { HttpMiddleware, HttpServerResponse } from "effect/http"
+
+const cors = {
+  allowedOrigins: ["https://books.example.test"],
+  allowedMethods: ["GET", "POST"],
+  exposedHeaders: ["WWW-Authenticate", "X-Books-Host"],
+  allowCredentials: true,
+  maxAgeSeconds: 600,
+}
+
+const httpMiddleware = [
+  HttpMiddleware.make(app => Effect.map(app, response =>
+    HttpServerResponse.setHeader(response, "x-books-host", "active")
+  )),
+]
+```
+
+Run `groot wire`, `groot check` and `groot run`. For a Books service with the settings above, send a preflight without any session.
+
+```sh
+curl -i -X OPTIONS http://127.0.0.1:8080/v1/invoices/preview \
+  -H 'Origin: https://books.example.test' \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: content-type,authorization'
+```
+
+Expect `204` with the exact origin, allowed method and requested headers. An unlisted origin, method or header fails the preflight with `403` and no permission to read the response. The [Books host test](https://github.com/techsavvyash/groot/blob/main/tests/heimdall/check.py) exercises this with both generated applications.
+
+### Browser and middleware behavior
+
+- CORS is off by default. List exact HTTPS origins without a path or trailing slash. Wildcards are rejected. Outside production you may also list an HTTP loopback origin such as `http://localhost:5173`. The development proxy switches the origin list when a healthy revision takes over. Its listener stays on loopback.
+- The default methods are `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`. The default request headers are `Authorization`, `Content-Type` and `X-Groot-Workspace`. `AllowedHeaders` or `allowedHeaders` replaces this list. An empty list permits no extra request headers. The optional preflight cache duration is at most 24 hours.
+- Browser credentials are off by default. For a [Heimdall cookie](heimdall.md#sign-in-refresh-and-log-out), also list the front end under `sessionCookie.origins` and send `credentials: "include"` in `fetch`. The cookie rules still reject cross-site requests. The two HTTPS subdomains above are different origins on the same site. See the [Fetch standard on CORS credentials](https://fetch.spec.whatwg.org/#cors-protocol-and-credentials).
+- The built-in policy handles registered HTTP and custom routes. Use `Custom.authorized` for a declared Effect route. An opaque custom layer supplies no route inventory. Management endpoints and MCP keep their own behavior, including public, credential-free OAuth discovery.
+- Built-in CORS runs first and answers preflight directly. For ordinary requests, the first middleware listed wraps the rest, followed by host admission, authentication and the handler. Use middleware for work such as tracing or response headers. Keep it lightweight, and leave authorization and body parsing to the host and adapters. A middleware that ends a request itself is responsible for that response.
+
+## Set limits per route
+
+A bill attachment can have a larger request body and a longer deadline while ordinary JSON requests keep tighter budgets. Add `Limits` to the Go application or `limits` to the Effect application. Use the exact HTTP method and registered path template. The examples assume you have already registered the attachment endpoint.
+
+```go
+Limits: groot.Limits{
+    BodyBytes:      256 << 10,
+    RequestTimeout: 5 * time.Second,
+    HTTPRoutes: map[string]groot.RequestLimits{
+        "POST /v1/bills/{id}/attachments": {
+            BodyBytes:      8 << 20,
+            RequestTimeout: 45 * time.Second,
+        },
+    },
+},
+```
+
+```ts
+const limits = {
+  bodyBytes: 256 << 10,
+  requestTimeoutMs: 5_000,
+  httpRoutes: {
+    "POST /v1/bills/:id/attachments": {
+      bodyBytes: 8 << 20,
+      requestTimeoutMs: 45_000,
+    },
+  },
+}
+```
+
+By default the host admits up to 1 MiB per request and sets a 30-second deadline. A route inherits every omitted field. Go also treats a zero field as inherited. In TypeScript, supply a positive integer or omit the field. Each body limit includes the exact boundary and applies to chunked uploads too. A multipart request includes its envelope. Allow space for that overhead.
+
+With HTTP enabled, a key that matches no registered route stops startup. A literal path, a path with parameters and another method on the same path can have distinct budgets. Query strings and user-supplied IDs never become configuration keys. Concurrency stays service-wide. The web overrides leave MCP limits unchanged.
+
+Groot buffers admitted bodies, so consider upload concurrency when choosing a limit. In Go, propagate the request context to work that must stop at the deadline. Effect interrupts timed-out work. A client sending a stalled upload can see a closed connection. For a manually grouped Huma operation, set its native `MaxBodyBytes` above the inclusive Groot limit if the group would cap it. Groot reports that conflict at startup. Generated Go routes need only the Groot setting.
+
 ## Readiness and shutdown
 
 `GET /healthz` reports liveness. `GET /readyz` reports readiness and returns 503 while draining or when a readiness check fails. These GET probes do not require business authentication. The host reserves `/healthz`, `/readyz`, `/docs`, `/openapi.json`, `/mcp` and their subpaths. Choose a separate business path if `groot check` reports `GRT306`.

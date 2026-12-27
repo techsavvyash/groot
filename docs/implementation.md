@@ -24,6 +24,9 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [Public operations, browser sessions and workspace access](https://github.com/techsavvyash/groot/issues/19)
 - [Hosted MCP authorization](https://github.com/techsavvyash/groot/issues/20)
 - [Error details, status codes and field validation](https://github.com/techsavvyash/groot/issues/21)
+- [Host middleware and CORS](https://github.com/techsavvyash/groot/issues/22)
+- [Per-route body and timeout limits](https://github.com/techsavvyash/groot/issues/23)
+- [Scheduled outbox delivery](https://github.com/techsavvyash/groot/issues/24)
 
 ## Verify a standalone release
 
@@ -47,7 +50,7 @@ The [upgrade command](quickstart.md#upgrade-the-cli) reads a small [release mani
 Run the offline tests with `go test -race ./internal/upgrade`, `node --test site/release-manifest.test.mjs` and `python3 tests/delivery/install_binary.py`. After publishing, test the live channel with an older upgrade-capable CLI. Use the previous stable release as the source for each new test.
 
 ```sh
-GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@v0.2.1
+GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@v0.3.0
 python3 tests/delivery/cli_upgrade.py --cli "$work/previous/groot" --release "$work/bin/groot"
 ```
 
@@ -85,7 +88,7 @@ python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed --transp
 
 Add `--postgres` to check that denied callers cannot observe a catalog outage through HTTP or MCP. The test uses a disposable database and verifies that existing authorized sessions recover. This check runs automatically when PostgreSQL verification is enabled.
 
-The `--transport-options` pass checks mixed public and protected access, browser credentials, two workspaces, MCP discovery and delegated grants. The packaged apps use the official Heimdall fixtures and the built-in [token introspection](heimdall.md#use-token-introspection) client against a local HTTPS server. The test checks active, expired, unlinked and revoked grants, the audience and client ID, and an unavailable provider. A real integration needs an authorization server and a product-specific account link.
+The `--transport-options` pass checks host middleware and CORS with a real `OPTIONS` request, browser credentials, a `401` challenge, a `413` rejection and a `429` while the only admission slot is occupied. The same run checks mixed public and protected access, two workspaces, MCP discovery and delegated grants. The packaged apps use the official Heimdall fixtures and the built-in [token introspection](heimdall.md#use-token-introspection) client against a local HTTPS server. The test checks active, expired, unlinked and revoked grants, the audience and client ID, and an unavailable provider. A real integration needs an authorization server and a product-specific account link.
 
 The baseline maps five canonical operations to four product permissions. It checks that missing entries stop a build, an unauthorized dependency hides a tool, and provider outages surface as errors. It starts detached applications using the [Go](https://github.com/techsavvyash/groot/tree/main/runtimes/go/access/heimdall) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/heimdall-effect.test.ts) adapters with the official SDK fixtures. In TypeScript it verifies that the SDK and application share one Effect installation and that a host releases its client on both shutdown and failed startup. The release suite also exercises session ownership, rotating stdio credentials and cancellation.
 
@@ -215,6 +218,9 @@ The [published checkout at 6561498](https://github.com/techsavvyash/groot/tree/6
 - [x] **Upgrade and roll back installed applications.** `python3 tests/delivery/releases.py --published --revision 7f2fe2c` installed two revisions, moved the checkout away, generated both applications with [1d47779](https://github.com/techsavvyash/groot/tree/1d47779) and upgraded their pinned runtimes with [7f2fe2c](https://github.com/techsavvyash/groot/tree/7f2fe2c). Each preserved a handwritten edit, passed the new checks, tests and packaging, then rebuilt from its earlier source with the earlier CLI. The toolkit ships its matching language backend. `tests/delivery/upgrade.py` covers incompatible runtime ABIs and tampered files.
 
 ## 5. Data ownership and production readiness
+
+- [x] **Run the browser against a separate API origin.** The [Go](https://github.com/techsavvyash/groot/blob/main/runtimes/go/http_host_test.go) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/http-options.test.ts) host tests cover preflights, host errors, registered route precedence, request deadlines and oversized bodies. The [reload test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/dev.py) checks that the browser origin changes only when a healthy revision replaces the running one.
+- [x] **Schedule delivery across worker restarts.** The [shared database test](https://github.com/techsavvyash/groot/blob/main/tests/storage/cross.py) switches languages between enqueue and first claim, compares lease time with the requested instant and checks that future work has zero attempts. See [scheduled reminders](migrations.md#schedule-a-reminder).
 
 - [x] **Use the same storage contract in two runtimes.** [Evidence at 5689f31](https://github.com/techsavvyash/groot/tree/5689f31) · The [inventory suite](https://github.com/techsavvyash/groot/tree/main/tests/storage) checks memory and PostgreSQL against shared cases, including isolation, expected versions, rollback and contention. Both writers also use the same PostgreSQL schema in a mixed-language run.
 - [x] **Commit one authorized command.** [Evidence at 6561498](https://github.com/techsavvyash/groot/tree/6561498) · `tests/storage/cross.py` verifies scoped receipts, audit, stock and events with independent SQL queries. Overlapping writers, changed intent, injected failures, lost responses and retries after restore exercise the commit boundary.
