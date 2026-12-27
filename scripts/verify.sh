@@ -41,6 +41,7 @@ GROOT_ACCEPTANCE=1 go test -count=1 -timeout 40m ./... ./runtimes/go/...
 # The test command above always replays fuzz seeds and saved regressions.
 if [[ -n ${GROOT_FUZZ_TIME:-} ]]; then
   ./scripts/fuzz-ir.sh "$GROOT_FUZZ_TIME"
+  python3 tests/conformance/mutations.py
 fi
 python3 tests/conformance/check.py
 python3 tests/model/contract.py

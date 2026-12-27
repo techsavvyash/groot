@@ -50,7 +50,10 @@ From the framework checkout, run a short campaign across all IR targets, or isol
 ./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility
 GROOT_FUZZ_WORKERS=1 ./scripts/fuzz-ir.sh 2m FuzzValidateFixture
 node --test backends/typescript/test/ir-mutations.test.ts
+python3 tests/conformance/mutations.py --seed 247590
 ```
+
+The [schema mutation test](https://github.com/techsavvyash/groot/blob/main/tests/conformance/mutations.py) edits each location in the public examples. It verifies that the compiler accepts the original fixtures and rejects each edit that Python's independent JSON Schema validator rejects. Change the seed to explore another repeatable set.
 
 The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, model, query, CLI and Go projection packages. Each run stops on failure. Go prints the reproducer command and normally saves a minimized input under the affected package's `testdata/fuzz` directory. Preserve a failing input or turn it into a small regression test before fixing the implementation. Run the reproducer, the full package tests and the affected fuzz target again.
 
@@ -62,7 +65,7 @@ The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh)
 | Workflows and graphs | Check transaction state on every generated path. Compare reverse impact against an independent transitive closure. |
 | Compatibility | Compare old and new request domains, response guarantees, shared recursive types, workspace registrations and release decisions. Verify both Books applications against a simulated older client. |
 
-`go test ./...` replays the Go seeds and saved regression inputs. `npm test` runs the seeded TypeScript mutations. Set `GROOT_FUZZ_TIME=30s` when running `./scripts/verify.sh` to include a fresh Go campaign. A passing campaign covers the generated cases for the selected budget. Keep service-specific compatibility and migration tests in the release process.
+`go test ./...` replays the Go seeds and saved regression inputs. `npm test` runs the seeded TypeScript mutations. Set `GROOT_FUZZ_TIME=30s` when running `./scripts/verify.sh` to include a fresh Go campaign and the schema mutation test. A passing campaign covers the generated cases for the selected budget. Keep service-specific compatibility and migration tests in the release process.
 
 ## Verified scenarios
 

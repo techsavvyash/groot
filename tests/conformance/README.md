@@ -1,4 +1,6 @@
-# IR v1 conformance
+# Public IR conformance
+
+## Provider IR 1.0
 
 From the root, install the workspace dependencies with `npm ci`. Use the repository’s Go and Node versions and Python 3.9+ with `jsonschema>=4.18,<5` installed.
 
@@ -18,3 +20,15 @@ The harness applies each change separately to both real documents. A list index
 equal to its length appends an element. Cases under `schema` must fail JSON Schema.
 Cases under `semantic` must pass JSON Schema and fail graph validation.
 The Go helper checks strict decoding and graph validation for every document.
+
+## Application IR 2.0 and schema mutations
+
+Run `python3 tests/model/contract.py` to check the application fixtures against
+both the public 2.0 schema and the compiler. Run `python3 tests/conformance/mutations.py`
+to edit each location in both versions of the Go and TypeScript examples.
+Use `--seed 1234` to choose a different repeatable sequence.
+
+The mutation test requires acceptance of each unmodified control. Every edited
+document rejected by the independent Python schema validator must also fail in
+the Go compiler. A schema-valid mutation can still violate graph invariants,
+so those cases belong to the semantic tests and Go fuzz targets.
