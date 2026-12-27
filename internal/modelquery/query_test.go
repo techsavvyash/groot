@@ -278,3 +278,17 @@ func TestCompatibilitySeparatesBehaviorFromOperationalChanges(t *testing.T) {
 		t.Fatalf("rebound MCP tool was missed: %+v", diff)
 	}
 }
+
+func TestGuardImpactDoesNotReadReferencesFromLiterals(t *testing.T) {
+	const id = "workflow:shop/dispatch"
+	index := Build(Record{
+		"configuration": []any{Record{"key": "shop.weight"}, Record{"key": "shop.fake"}},
+		"workflows": []any{Record{"id": id, "edges": []any{Record{
+			"on": "condition", "condition": "(input.weight <= config(\"shop.weight\")) && (input.text == \"config(\\\"shop.fake\\\")\")",
+		}}}},
+	})
+	expected := Edge{From: id, To: "config:shop.weight", Kind: "guard"}
+	if len(index.Graph.Edges) != 1 || index.Graph.Edges[0] != expected {
+		t.Fatal(index.Graph.Edges)
+	}
+}

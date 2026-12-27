@@ -34,6 +34,43 @@ workflows:
       - {from: step:quote/start, to: step:quote/end, on: success}
 """
 VALIDATE = Draft202012Validator(json.loads((ROOT / "spec/ir/v2/application.schema.json").read_text()))
+GUARD = (HERE / "shipping.guard.yaml").read_text()
+
+
+def verify_guard(invoke, module, model, go):
+    """The same authored guard reads the type of a key without loading its value."""
+    if go:
+        (module / "config.go").write_text('''package feature
+
+import c "github.com/techsavvyash/groot/runtimes/go/config"
+
+var weightLimit = c.Int64("weight_limit", c.Default(int64(50)), c.Min(1), c.Reloadable())
+var token = c.Secret("token")
+var Config = c.Group("shipping", weightLimit, token)
+''')
+    else:
+        (module / "config.ts").write_text('''import { Config } from "@groot/typescript-runtime"
+export const Settings = Config.group("shipping", {
+  weightLimit: Config.int64("weight_limit", { default: 50, min: 1, lifecycle: "reloadable" }),
+  token: Config.secret("token")
+})
+''')
+    model.write_text(GUARD)
+    result = json.loads(invoke("inspect", "--full", "--json"))
+    VALIDATE.validate(result)
+    workflow = next(w for w in result["workflows"] if w["id"] == "workflow:shipping/dispatch")
+    edge = workflow["edges"][0]
+    assert edge["condition"] == '(input.weight <= config("shipping.weight_limit"))', edge
+    assert "guard" not in edge
+    impacted = json.loads(invoke("impact", "config:shipping.weight_limit", "--json"))
+    assert workflow["id"] in impacted["dependents"], impacted
+    for bad in ("shipping.unknown", "shipping.token"):
+        model.write_text(GUARD.replace("shipping.weight_limit", bad))
+        invoke("inspect", "--full", "--json", fail=True)
+    model.write_text(GUARD.replace("path: weight", "path: missing"))
+    invoke("inspect", "--full", "--json", fail=True)
+    model.write_text(GUARD)
+    assert json.loads(invoke("inspect", "--full", "--json")) == result
 
 
 def exercise(cli, work, language):
@@ -141,6 +178,7 @@ def exercise(cli, work, language):
     consumers = {requirements[b["requirementId"]] for b in doc["bindings"]
                  if b["targetId"] == doc["providers"][0]["id"]}
     assert {route["id"], tool["id"]} <= consumers, consumers
+    verify_guard(invoke, module, model, go)
     return route["id"], tool["id"], op["id"], op["portIds"]
 
 

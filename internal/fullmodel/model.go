@@ -51,6 +51,9 @@ func Build(root, name, language string, native map[string]any, definitions []con
 	if model == nil {
 		model = row{}
 	}
+	if err := rejectNativeGuards(model); err != nil {
+		return nil, err
+	}
 	model["irVersion"], model["name"], model["language"] = "2.0", name, language
 	if definitions == nil {
 		definitions = []config.Definition{}
@@ -94,6 +97,9 @@ func Build(root, name, language string, native map[string]any, definitions []con
 	model["incomplete"] = incomplete
 	model, err = normalize(model)
 	if err != nil {
+		return nil, err
+	}
+	if err := lowerWorkflowGuards(model); err != nil {
 		return nil, err
 	}
 	if err := validate(model); err != nil {

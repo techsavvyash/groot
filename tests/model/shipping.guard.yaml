@@ -1,0 +1,37 @@
+version: 2
+types:
+  - id: type:shipping/Weight
+    moduleId: module:shipping
+    space: domain
+    kind: scalar
+    representation: int64
+  - id: type:shipping/Parcel
+    moduleId: module:shipping
+    space: domain
+    kind: record
+    fields:
+      - {name: weight, typeId: type:shipping/Weight, optional: false, nullable: false}
+operations:
+  - id: operation:shipping/dispatch
+    moduleId: module:shipping
+    kind: command
+    portIds: []
+    inputTypeId: type:shipping/Parcel
+workflows:
+  - id: workflow:shipping/dispatch
+    moduleId: module:shipping
+    operationId: operation:shipping/dispatch
+    complete: false
+    steps:
+      - {id: step:dispatch/check, kind: branch}
+      - {id: step:dispatch/accept, kind: end}
+    edges:
+      - from: step:dispatch/check
+        to: step:dispatch/accept
+        on: condition
+        guard:
+          kind: op
+          op: lte
+          args:
+            - {kind: field, path: weight}
+            - {kind: config, key: shipping.weight_limit}

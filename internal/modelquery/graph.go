@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"text/scanner"
 )
 
 type Record = map[string]any
@@ -70,6 +72,13 @@ func Build(model Record) Index {
 	}
 	for _, node := range index.Graph.Nodes {
 		addReferences(node.ID, index.Items[node.ID], add)
+		if node.Section == "workflows" {
+			for _, edge := range Rows(index.Items[node.ID], "edges") {
+				if Text(edge, "on") == "condition" {
+					addGuardReferences(node.ID, Text(edge, "condition"), add)
+				}
+			}
+		}
 	}
 	for _, event := range Rows(model, "events") {
 		for _, consumer := range stringList(event, "consumers") {
@@ -93,6 +102,24 @@ func Build(model Record) Index {
 		return strings.Compare(a.Kind, b.Kind)
 	})
 	return index
+}
+
+// IR 2.0 stores conditions as text. Recognize the compiler's config("key")
+// notation, skipping quoted literals and never evaluating an expression.
+func addGuardReferences(workflow, condition string, add func(Edge)) {
+	var tokens scanner.Scanner
+	tokens.Init(strings.NewReader(condition))
+	tokens.Mode = scanner.ScanIdents | scanner.ScanStrings | scanner.ScanRawStrings | scanner.ScanChars
+	tokens.Error = func(*scanner.Scanner, string) {} // Older conditions can be arbitrary prose.
+	for token := tokens.Scan(); token != scanner.EOF; token = tokens.Scan() {
+		if token != scanner.Ident || tokens.TokenText() != "config" || tokens.Scan() != '(' || tokens.Scan() != scanner.String {
+			continue
+		}
+		key, err := strconv.Unquote(tokens.TokenText())
+		if err == nil && tokens.Scan() == ')' {
+			add(Edge{From: workflow, To: "config:" + key, Kind: "guard"})
+		}
+	}
 }
 
 var refFields = []string{"moduleId", "portId", "portIds", "imports", "exports", "providerId", "operationId", "operationIds", "hostId", "consumerId", "consumerIds", "producerId", "payloadTypeId", "inputTypeId", "outputTypeId", "baseTypeId", "successTypeId", "errorTypeId", "keyTypeId", "typeId", "elementTypeId", "memberTypeIds", "argumentTypeIds", "inputs", "outputs", "errorIds", "atomicWith", "targetId", "recordTypeId", "fromId"}
