@@ -67,6 +67,8 @@ func compare(base, current Record, incoming []Record) Diff {
 		result.Breaking = result.Breaking || breaking
 		result.Changes = append(result.Changes, Difference{section, id, change, breaking})
 	}
+	compareAddressDefaults(add, before, after)
+	compareArchitecture(add, before, after)
 	for _, node := range before.Graph.Nodes {
 		old, next := before.Items[node.ID], after.Items[node.ID]
 		switch node.Section {
@@ -75,10 +77,23 @@ func compare(base, current Record, incoming []Record) Diff {
 				add("wire", node.ID, "removed public contract", true)
 				continue
 			}
-			for _, key := range []string{"path", "name", "method", "permissions", "status", "contractVersion", "hostId", "errorIds"} {
+			for _, key := range []string{"path", "name", "method", "status", "contractVersion", "hostId", "operationId"} {
 				if !reflect.DeepEqual(old[key], next[key]) {
 					add("wire", node.ID, "changed "+key, true)
 				}
+			}
+			for _, key := range []string{"permissions", "errorIds"} {
+				if !equalStringSet(old, next, key) {
+					add("wire", node.ID, "changed "+key, true)
+				}
+			}
+			for _, key := range []string{"idempotent", "readOnly"} {
+				if (old[key] == true) != (next[key] == true) {
+					add("behavior", node.ID, "changed "+key+" guarantee", old[key] == true)
+				}
+			}
+			if !reflect.DeepEqual(old["middleware"], next["middleware"]) {
+				add("behavior", node.ID, "changed middleware", false)
 			}
 			if !reflect.DeepEqual(retryPolicies(old), retryPolicies(next)) {
 				add("retry", node.ID, "changed retry or deadline policy", false)
@@ -108,10 +123,29 @@ func compare(base, current Record, incoming []Record) Diff {
 				}
 			}
 		case "storage":
-			compareStorage(add, node.ID, old, next)
+			compareStorage(add, node.ID, old, next, before.Items, after.Items)
 		case "hosts":
 			if old["enabled"] == true && (next == nil || next["enabled"] != true || Text(old, "transport") != Text(next, "transport")) {
 				add("wire", node.ID, "withdrew an enabled host", true)
+			} else if old["enabled"] != true && next["enabled"] == true {
+				add("wire", node.ID, "enabled host", false)
+			}
+			if next != nil {
+				for _, key := range []string{"middleware", "profile", "health", "graceMs"} {
+					if !reflect.DeepEqual(old[key], next[key]) {
+						add("operational", node.ID, "changed "+key, false)
+					}
+				}
+			}
+		case "telemetry":
+			if next == nil {
+				add("operational", node.ID, "removed instrument", false)
+				continue
+			}
+			if Text(old, "name") != Text(next, "name") || Text(old, "kind") != Text(next, "kind") ||
+				Text(old, "unit") != Text(next, "unit") || !equalStringSet(old, next, "attributes") ||
+				!equalStringSet(old, next, "operationIds") {
+				add("operational", node.ID, "changed instrument", false)
 			}
 		case "events":
 			if next == nil {
@@ -121,6 +155,20 @@ func compare(base, current Record, incoming []Record) Diff {
 			for _, key := range []string{"name", "version", "channel", "delivery"} {
 				if !reflect.DeepEqual(old[key], next[key]) {
 					add("events", node.ID, "changed "+key, true)
+				}
+			}
+			if !reflect.DeepEqual(old["producerId"], next["producerId"]) {
+				add("events", node.ID, "changed producer", false)
+			}
+			oldConsumers, newConsumers := stringList(old, "consumers"), stringList(next, "consumers")
+			for _, consumer := range oldConsumers {
+				if !slices.Contains(newConsumers, consumer) {
+					add("events", node.ID, "removed consumer "+consumer, true)
+				}
+			}
+			for _, consumer := range newConsumers {
+				if !slices.Contains(oldConsumers, consumer) {
+					add("events", node.ID, "added consumer "+consumer, false)
 				}
 			}
 			context := wireComparison{before: before.Items, after: after.Items,
@@ -166,12 +214,14 @@ func compare(base, current Record, incoming []Record) Diff {
 			add("wire", node.ID, "added public contract", false)
 		case "events", "errors", "links":
 			add(node.Section, node.ID, "added declared contract", false)
+		case "telemetry":
+			add("operational", node.ID, "added instrument", false)
 		case "hosts":
 			if item["enabled"] == true {
 				add("wire", node.ID, "added enabled host", false)
 			}
 		case "storage":
-			compareStorage(add, node.ID, nil, item)
+			compareStorage(add, node.ID, nil, item, before.Items, after.Items)
 		}
 	}
 	slices.SortStableFunc(result.Changes, func(a, b Difference) int {
@@ -184,6 +234,13 @@ func compare(base, current Record, incoming []Record) Diff {
 		return strings.Compare(a.Change, b.Change)
 	})
 	return result
+}
+
+func equalStringSet(old, next Record, key string) bool {
+	a, b := stringList(old, key), stringList(next, key)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
 
 type typePair struct{ old, next string }
@@ -442,14 +499,28 @@ func enumConsumers(service string, links []Record, id string, record Record) [][
 	var accepts [][]any
 	operation := Text(record, "operationId")
 	for _, link := range links {
-		target := Text(link, "toId")
-		if service == "" || Text(link, "toService") != service || target != id && (operation == "" || target != operation) {
+		target, transport := Text(link, "toId"), Text(link, "transport")
+		if service == "" || Text(link, "toService") != service {
 			continue
 		}
-		transport := Text(link, "transport")
-		if strings.HasPrefix(id, "route:") && transport != "" && transport != "http" ||
-			strings.HasPrefix(id, "tool:") && transport != "" && transport != "mcp" {
-			continue
+		if strings.HasPrefix(id, "event:") {
+			if transport != "queue" && transport != "event" {
+				continue
+			}
+			if target != id && !(transport == "queue" && slices.Contains(stringList(record, "consumers"), target)) {
+				continue
+			}
+			queue, channel, version := Text(link, "queue"), Text(record, "channel"), Text(link, "contractVersion")
+			if transport == "queue" && (queue == "" || channel == "") || queue != "" && channel != queue || version != "" && !compatibleContractVersion(version, Text(record, "version")) {
+				continue
+			}
+		} else {
+			if target != id && (operation == "" || target != operation) {
+				continue
+			}
+			if strings.HasPrefix(id, "route:") && transport != "" && transport != "http" || strings.HasPrefix(id, "tool:") && transport != "" && transport != "mcp" {
+				continue
+			}
 		}
 		if values, ok := link["accepts"].([]any); ok {
 			accepts = append(accepts, values)
@@ -458,7 +529,7 @@ func enumConsumers(service string, links []Record, id string, record Record) [][
 	return accepts
 }
 
-func compareStorage(add func(string, string, string, bool), id string, old, next Record) {
+func compareStorage(add func(string, string, string, bool), id string, old, next Record, oldTypes, newTypes map[string]Record) {
 	if next == nil {
 		add("storage", id, "removed storage contract", true)
 		return
@@ -466,12 +537,19 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 	if old == nil {
 		add("storage", id, "added storage contract", false)
 	} else {
-		for _, key := range []string{"key", "scope", "guarantees", "consistency", "recordTypeId", "atomicWith"} {
+		for _, key := range []string{"portId", "key", "scope", "guarantees", "consistency", "recordTypeId", "atomicWith"} {
 			if !reflect.DeepEqual(old[key], next[key]) {
 				add("storage", id, "changed "+key, true)
 			}
 		}
 	}
+	compareShape := func(before, after Record, label string) {
+		if ref := Text(before, "recordTypeId"); ref != "" && ref == Text(after, "recordTypeId") {
+			storageShape(oldTypes, newTypes, ref, map[string]bool{}, func(change string, breaking bool) { add("storage", id, label+" "+change, breaking) })
+		}
+	}
+	compareShape(old, next, "logical record")
+
 	before := keyed(Rows(old, "implementations"), "providerId")
 	after := keyed(Rows(next, "implementations"), "providerId")
 	for provider, item := range before {
@@ -480,6 +558,7 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 			add("storage", id, "removed implementation "+provider, true)
 			continue
 		}
+		compareShape(item, following, provider+" record")
 		for _, key := range []string{"engine", "object", "recordTypeId", "indexes"} {
 			if !reflect.DeepEqual(item[key], following[key]) {
 				add("storage", id, "changed "+provider+" "+key, true)
@@ -492,14 +571,89 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 		for migration, record := range following {
 			if original := previous[migration]; original == nil && record["destructive"] == true {
 				add("storage", id, "added destructive migration "+migration, true)
-			} else if original != nil && !reflect.DeepEqual(original["checksum"], record["checksum"]) {
-				add("storage", id, "changed migration checksum "+migration, true)
+			} else if original != nil {
+				if !reflect.DeepEqual(original["checksum"], record["checksum"]) {
+					add("storage", id, "changed migration checksum "+migration, true)
+				}
+				if original["destructive"] != true && record["destructive"] == true {
+					add("storage", id, "migration became destructive "+migration, true)
+				}
+				dependenciesBefore, dependenciesAfter := stringList(original, "dependsOn"), stringList(record, "dependsOn")
+				slices.Sort(dependenciesBefore)
+				slices.Sort(dependenciesAfter)
+				if !slices.Equal(dependenciesBefore, dependenciesAfter) {
+					add("storage", id, "changed migration dependencies "+migration, true)
+				}
+				if original["reversible"] == true && record["reversible"] != true {
+					add("storage", id, "migration lost reversibility "+migration, true)
+				}
 			}
 		}
 		for migration := range previous {
 			if following[migration] == nil {
 				add("storage", id, "removed migration "+migration, true)
 			}
+		}
+	}
+}
+
+// storageShape compares persistent definitions without the direction-dependent
+// wire rules. Match record fields by name and follow each shared type once.
+func storageShape(before, after map[string]Record, id string, seen map[string]bool, report func(string, bool)) {
+	if id == "" || seen[id] {
+		return
+	}
+	seen[id] = true
+	old, next := before[id], after[id]
+	if old == nil || next == nil {
+		if old != nil || next != nil {
+			report("changed availability of "+id, old != nil)
+		}
+		return
+	}
+	for _, key := range []string{"kind", "space", "representation", "format", "nullable", "constraints", "values", "discriminator",
+		"baseTypeId", "keyTypeId", "elementTypeId", "successTypeId", "errorTypeId", "argumentTypeIds", "memberTypeIds"} {
+		if !reflect.DeepEqual(old[key], next[key]) {
+			report("changed "+id+" "+key, true)
+		}
+	}
+	follow := func(key string) {
+		if ref := Text(old, key); ref == Text(next, key) {
+			storageShape(before, after, ref, seen, report)
+		}
+	}
+	for _, key := range []string{"baseTypeId", "keyTypeId", "elementTypeId", "successTypeId", "errorTypeId"} {
+		follow(key)
+	}
+	for _, key := range []string{"argumentTypeIds", "memberTypeIds"} {
+		previous, _ := old[key].([]any)
+		following, _ := next[key].([]any)
+		for i, value := range previous {
+			if ref, ok := value.(string); ok && i < len(following) && ref == following[i] {
+				storageShape(before, after, ref, seen, report)
+			}
+		}
+	}
+	oldFields, newFields := keyed(Rows(old, "fields"), "name"), keyed(Rows(next, "fields"), "name")
+	for _, name := range slices.Sorted(maps.Keys(oldFields)) {
+		oldField, newField := oldFields[name], newFields[name]
+		if newField == nil {
+			report("removed "+id+"."+name, true)
+			continue
+		}
+		for _, key := range []string{"typeId", "optional", "nullable", "constraints"} {
+			if !reflect.DeepEqual(oldField[key], newField[key]) {
+				report("changed "+id+"."+name+" "+key, true)
+			}
+		}
+		if ref := Text(oldField, "typeId"); ref == Text(newField, "typeId") {
+			storageShape(before, after, ref, seen, report)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(newFields)) {
+		field := newFields[name]
+		if oldFields[name] == nil {
+			report("added "+id+"."+name, field["optional"] != true && field["nullable"] != true)
 		}
 	}
 }

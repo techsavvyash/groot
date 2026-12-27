@@ -71,6 +71,11 @@ func Build(model Record) Index {
 	for _, node := range index.Graph.Nodes {
 		addReferences(node.ID, index.Items[node.ID], add)
 	}
+	for _, event := range Rows(model, "events") {
+		for _, consumer := range stringList(event, "consumers") {
+			add(Edge{From: consumer, To: Text(event, "id"), Kind: "consumes"})
+		}
+	}
 	for _, binding := range Rows(model, "bindings") {
 		requirement := Text(binding, "requirementId")
 		target := Text(binding, "targetId")

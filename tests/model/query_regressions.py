@@ -264,6 +264,14 @@ export const Settings = Config.group("shop", {
         }]
         author(self.app, current)
         self.assertTrue(self.run_cli("storage", "check")["valid"])
+        baseline = self.snapshot()
+        current["storage"][0]["implementations"][0]["migrations"][0]["destructive"] = True
+        author(self.app, current)
+        changes = self.diff(baseline, fail=True)["changes"]
+        self.assertTrue(any(item["section"] == "storage" and item["breaking"] and
+                            "became destructive" in item["change"] for item in changes), changes)
+        current["storage"][0]["implementations"][0]["migrations"][0]["destructive"] = False
+        author(self.app, current)
         original = migration.read_bytes()
         migration.write_text("-- changed")
         self.run_cli("storage", "check", fail=True)

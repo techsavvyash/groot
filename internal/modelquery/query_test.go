@@ -232,3 +232,49 @@ func TestCompatibilityTracksExposedContractAndLinkTiming(t *testing.T) {
 		}
 	}
 }
+
+func TestCompatibilitySeparatesBehaviorFromOperationalChanges(t *testing.T) {
+	model := func() Record {
+		return Record{
+			"operations": []any{Record{"id": "operation:orders/get", "idempotent": true}},
+			"tools": []any{Record{
+				"id": "tool:orders/get", "operationId": "operation:orders/get", "readOnly": true,
+				"permissions": []any{"orders.read", "orders.list"},
+			}},
+			"hosts": []any{Record{"id": "host:mcp", "enabled": true, "graceMs": 1000}},
+			"telemetry": []any{Record{
+				"id": "telemetry:orders", "name": "orders.lookup", "kind": "span",
+				"operationIds": []any{"operation:orders/get"}, "attributes": []any{"outcome", "transport"},
+			}},
+		}
+	}
+	before, after := model(), model()
+	tool, instrument := Rows(after, "tools")[0], Rows(after, "telemetry")[0]
+	slices.Reverse(tool["permissions"].([]any))
+	slices.Reverse(instrument["attributes"].([]any))
+	if diff := Compare(before, after); len(diff.Changes) != 0 {
+		t.Fatalf("non-semantic reordering reported as a change: %+v", diff)
+	}
+	instrument["attributes"] = []any{"outcome"}
+	Rows(after, "hosts")[0]["graceMs"] = 500
+	if diff := Compare(before, after); diff.Breaking || len(diff.Changes) != 2 ||
+		!slices.Contains(diff.Changes, Difference{"operational", "telemetry:orders", "changed instrument", false}) ||
+		!slices.Contains(diff.Changes, Difference{"operational", "host:mcp", "changed graceMs", false}) {
+		t.Fatalf("expected two operational changes: %+v", diff)
+	}
+	tool["readOnly"] = false
+	delete(Rows(after, "operations")[0], "idempotent")
+	diff := Compare(before, after)
+	if !diff.Breaking ||
+		!slices.Contains(diff.Changes, Difference{"behavior", "operation:orders/get", "changed idempotent guarantee", true}) ||
+		!slices.Contains(diff.Changes, Difference{"behavior", "tool:orders/get", "changed readOnly guarantee", true}) {
+		t.Fatalf("operation guarantees silently withdrawn: %+v", diff)
+	}
+	if diff := Compare(after, before); diff.Breaking {
+		t.Fatalf("adding a guarantee should be compatible: %+v", diff)
+	}
+	tool["operationId"] = "operation:orders/cancel"
+	if diff := Compare(before, after); !slices.Contains(diff.Changes, Difference{"wire", "tool:orders/get", "changed operationId", true}) {
+		t.Fatalf("rebound MCP tool was missed: %+v", diff)
+	}
+}
