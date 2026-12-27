@@ -64,11 +64,6 @@ func checkRegistrationAccess(root string, p *packages.Package, call *ast.CallExp
 	}
 	literal := accessLiteral(desc)
 	if literal == nil {
-		// Native registration shortcuts have no metadata argument. They can
-		// use the runtime's own-operation fallback if no inbound port is used.
-		if desc == nil && len(required) == 0 {
-			return nil
-		}
 		return report("cannot resolve the protected registration descriptor")
 	}
 	var metadataExpr ast.Expr
@@ -98,26 +93,23 @@ func checkRegistrationAccess(root string, p *packages.Package, call *ast.CallExp
 			switch constant.StringVal(key) {
 			case canonicalOperation:
 				operation = stringValue(p.TypesInfo, pair.Value)
-				if !validAccessOperation(operation) {
+				if !validAccessOperation(operation) || !accessStringType(p.TypesInfo.TypeOf(pair.Value)) {
 					return report("cannot resolve " + canonicalOperation)
 				}
 			case accessUses:
 				list := accessLiteral(pair.Value)
-				if list == nil || !accessListType(p.TypesInfo.TypeOf(list)) {
+				if list == nil || !accessListType(p.TypesInfo.TypeOf(pair.Value)) {
 					return report("cannot resolve " + accessUses + " as an inline string list")
 				}
 				for _, item := range list.Elts {
 					id := stringValue(p.TypesInfo, item)
-					if !validAccessOperation(id) {
+					if !validAccessOperation(id) || !accessStringType(p.TypesInfo.TypeOf(item)) {
 						return report("cannot resolve a canonical operation in " + accessUses)
 					}
 					uses = append(uses, id)
 				}
 			}
 		}
-	}
-	if len(required) == 0 {
-		return nil
 	}
 	if operation == "" {
 		return report("missing " + canonicalOperation)
@@ -181,4 +173,8 @@ func accessListType(t types.Type) bool {
 
 func validAccessOperation(id string) bool {
 	return len(id) <= 160 && accessOperation.MatchString(id)
+}
+
+func accessStringType(t types.Type) bool {
+	return t != nil && (types.Identical(t, types.Typ[types.String]) || types.Identical(t, types.Typ[types.UntypedString]))
 }

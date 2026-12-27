@@ -38,6 +38,7 @@ type Provider struct {
 	Line, Column                         int
 	Ports                                []Port
 	Dependencies                         []NativeDependency
+	OperationAliases                     map[string]string
 }
 
 type Port struct{ Name, Package string }
@@ -327,6 +328,7 @@ func (r reader) provider(expr ast.Expr) (Provider, error) {
 		}
 	}
 	p.Ports = ports
+	p.OperationAliases = inboundAliases(p, types)
 	return p, nil
 }
 

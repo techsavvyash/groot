@@ -41,6 +41,14 @@ func TestGenerateFamilyAndPortBinding(t *testing.T) {
 	if len(modules) != 1 || len(modules[0].Providers) != 2 || len(modules[0].Providers[0].Ports) != 2 {
 		t.Fatalf("port binding duplicated the service: %+v", modules)
 	}
+	if got := declarations.InboundOperation(modules[0], "Preview"); got != "operation:payments/quote" {
+		t.Fatalf("explicitly embedded Preview resolved to %q", got)
+	}
+	compare, err := os.ReadFile("internal/payments/adapters/inbound/httpapi/compare.go")
+	must(t, err)
+	if !strings.Contains(string(compare), `"groot.dev/uses": []string{"operation:payments/quote"}`) {
+		t.Fatalf("composed aliases did not authorize Quote exactly once: %s", compare)
+	}
 	families := modules[0].Families
 	if len(families) != 1 || len(families[0].Candidates) != 2 || len(families[0].Ports) != 2 {
 		t.Fatalf("incorrect generated family: %+v", families)

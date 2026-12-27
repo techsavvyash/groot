@@ -42,11 +42,35 @@ func (g generation) planBoundPort(feature, name, implementation string) ([]filet
 	if len(providers) == 1 {
 		provider = providers[0]
 	}
-	pkgs, err := gosource.Load(g.dir, provider.Package)
+	portPath := g.featurePath(feature) + "ports/inbound"
+	var primary string
+	patterns := []string{provider.Package}
+	for _, port := range provider.Ports {
+		if port.Package == portPath && port.Name == provider.Concrete {
+			primary = port.Name
+			patterns = append(patterns, portPath)
+			break
+		}
+	}
+	pkgs, err := gosource.Load(g.dir, patterns...)
 	if err != nil {
 		return nil, err
 	}
 	pkg := pkgs[0]
+	var primaryType types.Type
+	for _, loaded := range pkgs {
+		if loaded.PkgPath == provider.Package {
+			pkg = loaded
+		}
+		if primary != "" && loaded.PkgPath == portPath {
+			if err := gosource.Ready(loaded); err != nil {
+				return nil, err
+			}
+			if object := loaded.Types.Scope().Lookup(primary); object != nil {
+				primaryType = object.Type()
+			}
+		}
+	}
 	if len(pkg.Errors) != 0 {
 		return nil, fmt.Errorf("load implementation %s: %s", implementation, pkg.Errors[0])
 	}
@@ -76,11 +100,15 @@ func (g generation) planBoundPort(feature, name, implementation string) ([]filet
 		return nil, err
 	}
 	var definition strings.Builder
-	fmt.Fprintf(&definition, "package %s\n\nimport(\n", portPkg)
-	for _, path := range slices.Sorted(maps.Keys(imports)) {
-		fmt.Fprintf(&definition, "%s %q\n", imports[path], path)
+	if primaryType != nil && equivalentPortMethods(types.NewMethodSet(primaryType), methods) {
+		fmt.Fprintf(&definition, "package %s\n\ntype %s interface { %s }\n", portPkg, portName, primary)
+	} else {
+		fmt.Fprintf(&definition, "package %s\n\nimport(\n", portPkg)
+		for _, path := range slices.Sorted(maps.Keys(imports)) {
+			fmt.Fprintf(&definition, "%s %q\n", imports[path], path)
+		}
+		fmt.Fprintf(&definition, ")\n\ntype %s interface{\n%s}\n", portName, rendered)
 	}
-	fmt.Fprintf(&definition, ")\n\ntype %s interface{\n%s}\n", portName, rendered)
 	changes, err := g.createFiles(portDir, []source{{name + ".go", definition.String()}})
 	if err != nil {
 		return nil, err
@@ -101,6 +129,22 @@ func (g generation) planBoundPort(feature, name, implementation string) ([]filet
 		return nil, err
 	}
 	return append(changes, change), nil
+}
+
+func equivalentPortMethods(contract, methods *types.MethodSet) bool {
+	count := 0
+	for i := range methods.Len() {
+		method := methods.At(i).Obj()
+		if !method.Exported() {
+			continue
+		}
+		count++
+		other := contract.Lookup(method.Pkg(), method.Name())
+		if other == nil || !types.Identical(other.Obj().Type(), method.Type()) {
+			return false
+		}
+	}
+	return contract.Len() == count
 }
 
 func portMethodDeclarations(methods *types.MethodSet, portPath string) (string, map[string]string, error) {

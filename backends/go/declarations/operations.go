@@ -1,29 +1,58 @@
 package declarations
 
-import "strings"
+import (
+	"go/types"
+	"strings"
+)
 
-// InboundOperation identifies the service operation supplied by an inbound
-// port. An alias shares the operation of its provider's primary inbound port.
-// Prefer the port named for the concrete service, or use the first declared
-// inbound port when a native provider uses a different naming convention.
+// InboundOperation keeps independent inbound contracts distinct even when
+// they share one implementation. Only explicitly embedded equivalent ports
+// share the operation of the concrete-named primary.
 func InboundOperation(module Module, portName string) string {
 	for _, provider := range module.Providers {
-		var primary string
-		var suppliesPort bool
 		for _, port := range provider.Ports {
-			if port.Package != module.Path+"/ports/inbound" {
-				continue
+			if port.Name == portName && port.Package == module.Path+"/ports/inbound" {
+				if primary := provider.OperationAliases[port.Name]; primary != "" {
+					return OperationID(module.Name, primary)
+				}
+				return OperationID(module.Name, port.Name)
 			}
-			suppliesPort = suppliesPort || port.Name == portName
-			if primary == "" || port.Name == provider.Concrete {
-				primary = port.Name
-			}
-		}
-		if suppliesPort {
-			return OperationID(module.Name, primary)
 		}
 	}
 	return ""
+}
+
+func inboundAliases(provider Provider, contracts []*types.Named) map[string]string {
+	var primary *types.Named
+	for i, port := range provider.Ports {
+		if port.Name == provider.Concrete && strings.HasSuffix(port.Package, "/ports/inbound") {
+			primary = contracts[i]
+			break
+		}
+	}
+	if primary == nil {
+		return nil
+	}
+	var aliases map[string]string
+	for i, port := range provider.Ports {
+		if port.Name == provider.Concrete || port.Package != primary.Obj().Pkg().Path() {
+			continue
+		}
+		contract := contracts[i].Underlying().(*types.Interface)
+		if !types.Identical(contract, primary.Underlying()) {
+			continue
+		}
+		for embedded := range contract.NumEmbeddeds() {
+			if types.Identical(types.Unalias(contract.EmbeddedType(embedded)), primary) {
+				if aliases == nil {
+					aliases = make(map[string]string)
+				}
+				aliases[port.Name] = provider.Concrete
+				break
+			}
+		}
+	}
+	return aliases
 }
 
 func OperationID(feature, name string) string {
