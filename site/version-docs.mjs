@@ -4,7 +4,8 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 // A single revision keeps the chapter markup, styles, scripts and icons together.
 // Root-relative URLs retain their query when Quartz rebases links during navigation.
 const hash = createHash("sha256")
-for (const input of ["docs-shell.tsx", "public/index.css", "public/prescript.js",
+for (const input of ["docs-shell.tsx", "quartz/components/scripts/mermaid.inline.ts",
+  "public/index.css", "public/prescript.js",
   "public/postscript.js", "public/forest/explorer.svg"]) {
   hash.update(readFileSync(input))
 }

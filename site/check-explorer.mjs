@@ -10,6 +10,8 @@ try {
     viewport: { width: 393, height: 676 },
   })
   page.setDefaultTimeout(10000)
+  const errors = []
+  page.on("pageerror", error => errors.push(error.message))
   const nav = page.locator("#chapters")
   const active = nav.locator('a[aria-current="page"]')
 
@@ -24,7 +26,12 @@ try {
   page.on("request", request => {
     if (request.resourceType() === "document") loads++
   })
-  await page.goto("/architecture")
+  // Hold the diagram import until the first chapter navigation cancels it.
+  const mermaid = "**/static/mermaid.esm.min.mjs"
+  await page.route(mermaid, () => {}, { times: 1 })
+  const downloading = page.waitForRequest(mermaid)
+  await page.goto("/architecture", { waitUntil: "domcontentloaded" })
+  await downloading
   for (const slug of ["hosting", "providers"]) {
     await page.locator("#docs-menu").tap()
     await active.waitFor()
@@ -40,10 +47,11 @@ try {
 
   // A delayed or unavailable stylesheet must never turn an icon into a full row.
   await page.route("**/index.css*", route => route.abort())
-  await page.reload()
+  await page.goto("/architecture")
   const sizes = await nav.locator(".folder-icon, details[open] .file-icon").evaluateAll(icons =>
     icons.map(icon => icon.getBoundingClientRect().width))
   assert(sizes.length > 5 && sizes.every(width => width > 0 && width <= 24))
+  assert.deepEqual(errors, [])
   console.log("Verified phone explorer, version changes, chapter navigation and unstyled icon sizes")
 } finally {
   await browser.close()

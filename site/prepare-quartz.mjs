@@ -20,6 +20,15 @@ replaceOnce(
 replaceOnce("  if (nodes.length === 0) return", `  if (nodes.length === 0) return
   let retired = false
   window.addCleanup(() => { retired = true })`)
+// Without the theme stylesheet, keep the readable diagram source. Mermaid
+// rejects empty color variables. Navigation can also cancel the import itself.
+replaceOnce("  mermaidImport ||= await import(", `  if (!getComputedStyle(document.documentElement).getPropertyValue("--light").trim()) return
+  mermaidImport ||= await import(`)
+replaceOnce('    new URL("/static/mermaid.esm.min.mjs", location.origin).href\n  )',
+  `    new URL("/static/mermaid.esm.min.mjs", location.origin).href
+  ).catch(error => {
+    if (!retired) throw error
+  })`)
 replaceOnce("  const mermaid = mermaidImport.default", `  if (retired) return
   const mermaid = mermaidImport.default`)
 replaceOnce("    await mermaid.run({ nodes })", `    try {

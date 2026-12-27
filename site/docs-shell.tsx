@@ -74,6 +74,9 @@ function FileIcon({ name }: { name: string }) {
 
 export const Chapters: QuartzComponent = props => {
   const pages = chapters(props)
+  // A legacy tab can upgrade on its next ordinary link. Let Quartz retire
+  // in-flight diagram renders before leaving a chapter with Mermaid.
+  const nativeLink = props.fileData.hasMermaidDiagram ? undefined : true
   return (
     <nav id="chapters" aria-label="Documentation">
       <div class="explorer-tools">
@@ -108,7 +111,7 @@ export const Chapters: QuartzComponent = props => {
               </summary>
               <div class="files">
                 {files.map(file => (
-                  <a href={"/" + file.slug} data-router-ignore aria-current={file.current ? "page" : undefined}>
+                  <a href={"/" + file.slug} data-router-ignore={nativeLink} aria-current={file.current ? "page" : undefined}>
                     <FileIcon name={file.slug} />{file.name}
                   </a>
                 ))}
