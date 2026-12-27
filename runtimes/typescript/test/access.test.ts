@@ -3,6 +3,38 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { setTimeout } from "node:timers/promises"
 import { test } from "node:test"
+import { Effect, Schema } from "effect"
+import { exportContracts } from "../src/host.ts"
+import { SessionOwners, sessionOwner } from "../src/mcp-sessions.ts"
+
+test("ambiguous transport registrations fail before an HTTP guard or MCP tool can be replaced", () => {
+  const first = {feature:"billing", name:"pay-invoice", http:true, mcp:false, execute:() => Effect.succeed("ok")}
+  const other = {...first, feature:"billing-pay", name:"invoice"}
+  const schema = {input:Schema.Struct({}), output:Schema.String}
+  assert.throws(() => exportContracts([first, {...other, contract:{...schema, operationId:"custom"}}], true), /duplicate operation/)
+  assert.throws(() => exportContracts([first, {...other, name:"other", contract:{...schema, operationId:"billing_pay_invoice"}}]), /duplicate operation/)
+  assert.throws(() => exportContracts([first, {...other, name:"other", contract:{...schema, path:"/v1/billing/pay-invoice"}}]), /duplicate operation/)
+  assert.throws(() => exportContracts([{...first, http:false, mcp:true}, {...other, http:false, mcp:true}]), /duplicate operation/)
+  assert.doesNotThrow(() => exportContracts([first, {...first, http:false, mcp:true}]))
+})
+
+test("MCP bindings are specific to the actor, workspace and bound session and expire on idle", () => {
+  const actor = { subject: "reader", workspace: "north" }
+  const owner = sessionOwner(actor, "session-a")
+  const sessions = new SessionOwners(2, 100)
+  sessions.remember("a", owner, 0)
+  assert.equal(sessions.accepts("a", sessionOwner({ ...actor, workspace: "south" }, "session-a"), 10), false)
+  assert.equal(sessions.accepts("a", sessionOwner(actor, "session-b"), 20), false)
+  assert.equal(sessions.accepts("a", owner, 100), false, "unsuccessful checks cannot extend a session")
+  sessions.remember("b", owner, 200)
+  sessions.remember("c", owner, 201)
+  assert.ok(sessions.accepts("b", owner, 250))
+  sessions.remember("d", owner, 255)
+  assert.equal(sessions.accepts("c", owner, 260), false)
+  assert.ok(sessions.accepts("b", owner, 305))
+  sessions.forget("b")
+  assert.equal(sessions.accepts("b", owner, 306), false)
+})
 
 test("policy authenticates HTTP and filters MCP discovery without leaking errors", { timeout: 15000 }, async t => {
   const host = new URL("../src/host.ts", import.meta.url).href, access = new URL("../src/access.ts", import.meta.url).href, transports = new URL("../src/transports.ts", import.meta.url).href
@@ -21,7 +53,9 @@ test("policy authenticates HTTP and filters MCP discovery without leaking errors
   assert.equal((await fetch(address + "/readyz")).status, 200)
   assert.notEqual((await request("/healthz")).status, 200)
   assert.notEqual((await request("/readyz")).status, 200)
-  assert.equal((await request("/v1/shipping/quote")).status, 401)
+  const missing = await request("/v1/shipping/quote")
+  assert.equal(missing.status, 401)
+  assert.equal(missing.headers.get("www-authenticate"), "Bearer")
   assert.equal((await request("/v1/shipping/quote", "outage")).status, 503)
   const quote = await request("/v1/shipping/quote", "reader"); assert.equal(quote.status, 200); assert.deepEqual(await quote.json(), {result:"reader:verified"})
   assert.equal((await request("/v1/shipping/compare", "reader")).status, 403)
@@ -34,6 +68,11 @@ test("policy authenticates HTTP and filters MCP discovery without leaking errors
   const session = init.headers.get("mcp-session-id"); assert.ok(session)
   headers["mcp-session-id"] = session; headers["mcp-protocol-version"] = "2025-11-25"
   await request("/mcp", "reader", {jsonrpc:"2.0",method:"notifications/initialized"}, headers)
+  for (const [method, params] of [["tools/list", {}], ["tools/call", {name:"shipping_quote",arguments:{value:"x"}}]]) {
+    const wrongOwner = await request("/mcp", "editor", { jsonrpc: "2.0", id: 12, method, params }, headers)
+    assert.equal(wrongOwner.status, 404)
+    assert.doesNotMatch(await wrongOwner.text(), /reader|editor|shipping_quote/)
+  }
   const list = await (await request("/mcp", "reader", {jsonrpc:"2.0",id:2,method:"tools/list",params:{}}, headers)).json() as {result:{tools:{name:string}[]}}
   assert.deepEqual(list.result.tools.map(tool => tool.name), ["shipping_quote"])
   const permitted = await (await request("/mcp", "reader", {jsonrpc:"2.0",id:4,method:"tools/call",params:{name:"shipping_quote",arguments:{value:"x"}}}, headers)).json() as {result:{structuredContent:{result:string}}}

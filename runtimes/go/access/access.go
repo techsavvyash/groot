@@ -28,9 +28,30 @@ type Credentials struct {
 type Policy struct {
 	Authenticate func(context.Context, Credentials) (Principal, error)
 	Authorize    func(context.Context, Principal, string) (bool, error)
+
+	authenticateRequest RequestAuthenticator
 }
 
-var ErrUnauthenticated = errors.New("unauthenticated")
+// RequestCheck authorizes an operation using the identity evidence retained by
+// this request's authenticator. Returning nil permits the operation.
+type RequestCheck func(context.Context, string) error
+
+// RequestAuthenticator returns the public principal and its private check.
+type RequestAuthenticator func(context.Context, Credentials) (Principal, RequestCheck, error)
+
+// NewRequestPolicy binds private authorization evidence to one request at a
+// time without putting it in the public Principal.
+func NewRequestPolicy(authenticate RequestAuthenticator) (*Policy, error) {
+	if authenticate == nil {
+		return nil, errors.New("access policy requires a request authenticator")
+	}
+	return &Policy{authenticateRequest: authenticate}, nil
+}
+
+var (
+	ErrUnauthenticated = errors.New("unauthenticated")
+	ErrForbidden       = errors.New("forbidden")
+)
 
 type Decision uint8
 
@@ -55,6 +76,12 @@ func (d Decision) Public() (status int, code, message string) {
 }
 
 func (p Policy) Validate() error {
+	if p.authenticateRequest != nil {
+		if p.Authenticate != nil || p.Authorize != nil {
+			return errors.New("access policy cannot combine request authentication with separate callbacks")
+		}
+		return nil
+	}
 	if p.Authenticate == nil || p.Authorize == nil {
 		return errors.New("access policy requires an authenticator and authorizer")
 	}
@@ -64,7 +91,7 @@ func (p Policy) Validate() error {
 type requestKey struct{}
 type request struct {
 	actor  Principal
-	policy Policy
+	check  RequestCheck
 	checks sync.Map
 }
 
@@ -76,14 +103,44 @@ func (p Policy) Verify(ctx context.Context, credentials Credentials) (verified c
 			verified, decision = ctx, Unavailable
 		}
 	}()
-	actor, err := p.Authenticate(ctx, credentials)
-	if errors.Is(err, ErrUnauthenticated) || (err == nil && actor.Subject == "") {
-		return ctx, Unauthenticated
+	var actor Principal
+	var check RequestCheck
+	var err error
+	if p.authenticateRequest != nil {
+		actor, check, err = p.authenticateRequest(ctx, credentials)
+	} else {
+		actor, err = p.Authenticate(ctx, credentials)
+		check = func(ctx context.Context, operation string) error {
+			allowed, err := p.Authorize(ctx, actor, operation)
+			if err == nil && !allowed {
+				return ErrForbidden
+			}
+			return err
+		}
 	}
 	if err != nil {
+		return ctx, decisionForError(err)
+	}
+	if actor.Subject == "" {
+		return ctx, Unauthenticated
+	}
+	if check == nil {
 		return ctx, Unavailable
 	}
-	return context.WithValue(ctx, requestKey{}, &request{actor: actor, policy: p}), Allow
+	return context.WithValue(ctx, requestKey{}, &request{actor: actor, check: check}), Allow
+}
+
+func decisionForError(err error) Decision {
+	switch {
+	case err == nil:
+		return Allow
+	case errors.Is(err, ErrUnauthenticated):
+		return Unauthenticated
+	case errors.Is(err, ErrForbidden):
+		return Forbidden
+	default:
+		return Unavailable
+	}
 }
 
 func PrincipalFrom(ctx context.Context) (Principal, bool) {
@@ -107,14 +164,7 @@ func Check(ctx context.Context, operation string) Decision {
 				decision = Unavailable
 			}
 		}()
-		allowed, err := state.policy.Authorize(ctx, state.actor, operation)
-		if err != nil {
-			return Unavailable
-		}
-		if !allowed {
-			return Forbidden
-		}
-		return Allow
+		return decisionForError(state.check(ctx, operation))
 	}))
 	return value.(func() Decision)()
 }

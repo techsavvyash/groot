@@ -69,6 +69,9 @@ func (rt *Runtime) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 func writePublic(w http.ResponseWriter, status int, code, message string) {
+	if status == http.StatusUnauthorized && code == "groot.unauthenticated" {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(struct {
@@ -162,6 +165,15 @@ func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request) (*http.Requ
 		transport := "http"
 		if r.URL.Path == "/mcp" {
 			transport = "mcp"
+		}
+		workspace := r.Header.Values("X-Groot-Workspace")
+		if len(workspace) > 1 || (len(workspace) == 1 && (workspace[0] == "" || strings.ContainsRune(workspace[0], ','))) {
+			status, code, message := access.Forbidden.Public()
+			return fail(status, code, message)
+		}
+		if len(r.Header.Values("Authorization")) > 1 {
+			status, code, message := access.Unauthenticated.Public()
+			return fail(status, code, message)
 		}
 		verified, decision := rt.access.Verify(ctx, access.Credentials{
 			Bearer: bearer(r), RequestedWorkspace: r.Header.Get("X-Groot-Workspace"), Transport: transport, Peer: peer, Proxied: proxied,

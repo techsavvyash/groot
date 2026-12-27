@@ -1,9 +1,10 @@
-import { createServer } from "node:http"
+import { createServer, IncomingMessage } from "node:http"
 import { NodeHttpServer, NodeRuntime, NodeStdio } from "@effect/platform-node"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema, SchemaGetter, Stdio } from "effect"
 import * as Fault from "./fault.ts"
 import { integerInput, mcpIntegerGuard } from "./json-integers.ts"
 import { guardMcpFrames } from "./mcp-frames.ts"
+import { maxHttpSessions, sessionOwner, SessionOwners } from "./mcp-sessions.ts"
 import { documentAccess, operationAccess, publicErrors, toolContractMeta } from "./contract-public.ts"
 import * as Access from "./access.ts"
 import * as Config from "./config.ts"
@@ -12,7 +13,7 @@ import { observe, classifyCause, type Transport } from "./telemetry.ts"
 import type { Scope } from "effect"
 import type { CustomTransport } from "./transports.ts"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
-import { FindMyWay, Headers, HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { FindMyWay, Headers, HttpEffect, HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import * as ByteSize from "effect/ByteSize"
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 
@@ -45,6 +46,25 @@ class RequestObservation extends HttpApiMiddleware.Service<RequestObservation, {
 
 function operationName({ feature, name }: Operation): string {
   return `${feature}_${name}`.replaceAll("-", "_")
+}
+
+// The HTTP SDK keys groups by their normalized names, independently of the
+// public OpenAPI operation ID. A collision must never select another guard.
+function validateRegistrations(operations: readonly Operation[], http = true, mcp = true) {
+  const groups = new Set<string>(), identifiers = new Set<string>(), routes = new Set<string>(), tools = new Set<string>()
+  const register = (set: Set<string>, key: string) => {
+    if (set.has(key)) throw new Error("duplicate operation registration")
+    set.add(key)
+  }
+  for (const operation of operations) {
+    const id = operationName(operation)
+    if (http && operation.http) {
+      register(groups, id)
+      register(identifiers, operation.contract?.operationId ?? id)
+      register(routes, (operation.contract?.method ?? "POST") + " " + (operation.contract?.path ?? `/v1/${operation.feature}/${operation.name}`))
+    }
+    if (mcp && operation.mcp) register(tools, operation.contract?.toolName ?? id)
+  }
 }
 
 function execute<E>(operation: Operation, value: unknown, transport: Transport, failure: (fault: Fault.PublicFault) => E) {
@@ -126,8 +146,10 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy, na
   const exposedApi = api.add(httpGroup(first, Boolean(policy)), ...rest.map(operation => httpGroup(operation, Boolean(policy))))
   const integerChecks = new Map(exposed.flatMap(entry => entry.contract?.validationStatus === 422
     ? [[entry, integerInput(entry.contract.input)] as const] : []))
+  const byGroup = new Map(exposed.map(operation => [operationName(operation), operation]))
   const observation = Layer.succeed(RequestObservation, (effect, { group }) => {
-    const operation = exposed.find(entry => operationName(entry) === group.identifier)
+    const operation = byGroup.get(group.identifier)
+    if (!operation) throw new Error("unregistered HTTP group")
     return Effect.suspend(() => {
       const marker: RequestMarker["Service"] = { ran: false }
       const reject = (status: 400 | 413 | 415 | 422) => {
@@ -136,17 +158,17 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy, na
         return Effect.succeed(HttpServerResponse.jsonUnsafe({ code: fault.code, message: fault.message }, { status }))
       }
       const guarded = Effect.gen(function* () {
-        if (operation && policy) {
+        if (policy) {
           const principal = yield* Effect.serviceOption(Access.Current)
           if (Option.isNone(principal)) {
             marker.fault = { code: "groot.unauthenticated", message: "Authentication required", status: 401, outcome: "rejected" }
-            return HttpServerResponse.jsonUnsafe({ code: marker.fault.code, message: marker.fault.message }, { status: 401 })
+            return accessFailure({ allowed: false, status: 401, code: marker.fault.code, message: marker.fault.message })
           }
           const decision = yield* Access.authorize(policy, principal.value, [`operation:${operation.feature}/${operation.name}`, ...(operation.dependencies ?? [])])
           if (!decision.allowed) {
             const fault = { code: decision.code, message: decision.message, status: decision.status, outcome: decision.status === 503 ? "failed" as const : "rejected" as const }
             marker.fault = fault
-            return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
+            return accessFailure(decision)
           }
         }
         if (operation?.contract?.validationStatus === 422 && !["GET", "DELETE"].includes(operation.contract.method ?? "POST")) {
@@ -183,7 +205,6 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy, na
         return reject(malformed ? 400 : 422)
       }) : guarded
       const provided = Effect.provideService(validated, RequestMarker, marker)
-      if (!operation) return provided
       return observe(`operation:${operation.feature}/${operation.name}`, "http", provided,
         () => marker.fault ?? (marker.ran
           ? { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const }
@@ -272,7 +293,15 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
       })
     })
   }))
-  const visibility = McpServer.visibility(({ headers, method }) => method === "tools/call" ? Effect.succeed(true) : Effect.flatMap(decide(headers), decision => transport === "mcp-stdio" && !decision.allowed && decision.status !== 403 ? Effect.fail(new McpSchema.InvalidRequest({ message: "Authentication required" })) : Effect.succeed(decision.allowed)))
+  const visibility = McpServer.visibility(({ headers, method }) => {
+    if (method === "tools/call") return Effect.succeed(true)
+    return Effect.flatMap(decide(headers), (decision): Effect.Effect<boolean, McpSchema.InvalidRequest | McpSchema.InternalError> => {
+      if (decision.allowed || decision.status === 403) return Effect.succeed(decision.allowed)
+      return Effect.fail(decision.status === 503
+        ? new McpSchema.InternalError({ message: decision.message })
+        : new McpSchema.InvalidRequest({ message: decision.message }))
+    })
+  })
   return McpServer.toolkit(toolkit).pipe(
     registration,
     Layer.provide(visibility.layer),
@@ -284,6 +313,11 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
   )
 }
 
+function accessFailure(decision: Extract<Access.Decision, { allowed: false }>) {
+  return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, {
+    status: decision.status, headers: decision.status === 401 ? { "www-authenticate": "Bearer" } : {},
+  })
+}
 function credentialsFromHeaders(headers: Readonly<Record<string, string | undefined>>, transport: "http" | "mcp" | "mcp-stdio", peer: string, proxied: boolean): Access.Credentials {
   const match = /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? "")
   return { bearer: match?.[1] ?? "", requestedWorkspace: headers["x-groot-workspace"] ?? "", transport, peer, proxied }
@@ -300,6 +334,7 @@ type RuntimeState = { inflight: number; draining: boolean; bodyBytes: number; co
 const mcpRoute = FindMyWay.make<boolean>()
 mcpRoute.on(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], "/mcp", true)
 function admission(policy: Access.Policy | undefined, state: RuntimeState, guard?: (text: string) => string) {
+  const owners = new SessionOwners()
   return HttpRouter.middleware<{ provides: Access.Current }>()(effect => Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     // These reserved routes never consume Access.Current; no synthetic principal is installed.
@@ -321,10 +356,27 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, guard
     // Use the same URL normalization as Effect's router for both checks.
     const isMcp = mcpRoute.find(request.method, request.url) !== undefined
     let principal: Access.Principal = { subject: "local", workspace: "" }
+    let owner: string | undefined
+    const session = headers["mcp-session-id"]
     if (policy) {
-      const decision = yield* Access.check(policy, credentialsFromHeaders(headers, isMcp ? "mcp" : "http", peer, proxied), [])
-      if (!decision.allowed) return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
+      const fields = request.source instanceof IncomingMessage ? request.source.headersDistinct : undefined
+      const workspace = headers["x-groot-workspace"]
+      if ((fields?.["x-groot-workspace"]?.length ?? 0) > 1 || workspace === "" || workspace?.includes(","))
+        return accessFailure({ allowed: false, status: 403, code: "groot.forbidden", message: "Access denied" })
+      if ((fields?.authorization?.length ?? 0) > 1)
+        return accessFailure({ allowed: false, status: 401, code: "groot.unauthenticated", message: "Authentication required" })
+      const credentials = credentialsFromHeaders(headers, isMcp ? "mcp" : "http", peer, proxied)
+      const decision = yield* Access.check(policy, credentials, [])
+      if (!decision.allowed) return accessFailure(decision)
       principal = decision.principal
+      if (isMcp) {
+        owner = sessionOwner(principal, Access.bindsSessionCredential(policy) ? credentials.bearer : undefined)
+        if (session !== undefined && !owners.accepts(session, owner)) {
+          return HttpServerResponse.jsonUnsafe({
+            jsonrpc: "2.0", id: null, error: { code: -32600, message: "Unknown or expired MCP session" },
+          }, { status: 404 })
+        }
+      }
     }
     const handler = guard && request.method === "POST" && isMcp
       ? Effect.provideService(effect, HttpServerRequest.HttpServerRequest, new Proxy(request, {
@@ -333,10 +385,23 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, guard
         }
       }))
       : effect
-    return yield* handler.pipe(
+    const response = yield* handler.pipe(
       Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(state.bodyBytes)),
       Effect.provideService(Access.Current, principal)
     )
+    if (owner !== undefined) {
+      const verified = owner
+      // The SDK adds the initialization header in its pre-response callback.
+      // Append ours after dispatch so we bind only a server-issued ID.
+      yield* HttpEffect.appendPreResponseHandler((_, final) => Effect.sync(() => {
+        const issued = final.headers["mcp-session-id"]
+        if (issued && final.status >= 200 && final.status < 300) owners.remember(issued, verified)
+        if (session && (final.status === 404 || request.method === "DELETE" && final.status >= 200 && final.status < 300))
+          owners.forget(session)
+        return final
+      }))
+    }
+    return response
     })
     const draining = Effect.as(Deferred.await(state.shutdown), HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 }))
     const timed = Effect.timeoutOrElse(Effect.raceFirst(Effect.interruptible(admitted), draining), { duration: state.requestTimeoutMs, orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })) })
@@ -370,12 +435,9 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     const started = Effect.isEffect(operations) ? yield* operations : operations
     const profile: Startup = Array.isArray(started) ? { operations: started, http: true, mcp: true } : started as Startup
     const entries = profile.operations.filter(operation => (profile.http && operation.http) || (profile.mcp && operation.mcp))
-    const operationIds = new Set<string>()
+    validateRegistrations(entries, profile.http, profile.mcp)
     for (const operation of entries) {
       if (!/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*$/.test(operation.feature) || operation.feature.length > 64 || !/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*$/.test(operation.name) || operation.name.length > 64) throw new Error("invalid operation identifier")
-      const id = `${operation.feature}/${operation.name}/${operation.http ? "http" : ""}/${operation.mcp ? "mcp" : ""}`
-      if (operationIds.has(id)) throw new Error("duplicate operation registration")
-      operationIds.add(id)
       if (operation.http && operation.contract?.path && reserved(operation.contract.path)) throw new Error("reserved management path")
       Fault.declare(operation.faults ?? [], operation.declaredErrors ?? [])
     }
@@ -406,6 +468,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     const mcp = McpServer.layerHttp({
       name: "Groot",
       version: "1.0.0",
+      maxSessions: maxHttpSessions,
       path: "/mcp",
       protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
       registrations: Layer.mergeAll(Layer.empty, ...tools)
@@ -415,9 +478,9 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       return (entry.routes ?? []).map(route => HttpRouter.add(route.method, route.path, Effect.gen(function* () {
         if (options.access) {
           const current = yield* Effect.serviceOption(Access.Current)
-          if (Option.isNone(current)) return HttpServerResponse.jsonUnsafe({ code: "groot.unauthenticated", message: "Authentication required" }, { status: 401 })
+          if (Option.isNone(current)) return accessFailure({ allowed: false, status: 401, code: "groot.unauthenticated", message: "Authentication required" })
           const decision = yield* Access.authorize(options.access, current.value, [route.operation, ...(route.dependencies ?? [])])
-          if (!decision.allowed) return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
+          if (!decision.allowed) return accessFailure(decision)
         }
         return yield* Effect.catchCause(route.handler, () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.internal", message: "Internal error" }, { status: 500 })))
       })))
@@ -459,6 +522,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
 
 /** Export contracts from the same native Effect schemas used by the live host. */
 export function exportContracts(operations: readonly Operation[], protectedAccess = false, name = "Groot") {
+  validateRegistrations(operations)
   const schema = (value: Schema.Constraint, strict = false) => {
     const document = Schema.toJsonSchemaDocument(value, { onExcessProperty: strict ? "error" : "ignore" })
     return Object.keys(document.definitions).length ? { ...document.schema, $defs: document.definitions } : document.schema

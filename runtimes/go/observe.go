@@ -114,6 +114,9 @@ func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *
 			status, kind, message := decision.Public()
 			fault.ObserveCode(context, kind)
 			wrapped.SetHeader("Content-Type", "application/json")
+			if decision == access.Unauthenticated {
+				wrapped.SetHeader("WWW-Authenticate", "Bearer")
+			}
 			wrapped.SetStatus(status)
 			_ = json.NewEncoder(wrapped.BodyWriter()).Encode(httpx.PublicError{Status: status, Code: kind, Message: message})
 			return
@@ -126,6 +129,20 @@ type toolObservation struct {
 	id    string
 	uses  []string
 	input *jsonschema.Resolved
+}
+
+// Only a permission denial hides a tool. Authentication and provider
+// failures invalidate the discovery response instead of returning a partial list.
+func discoveryFailure(decision access.Decision) (*mcp.ListToolsResult, error) {
+	if decision == access.Forbidden {
+		return &mcp.ListToolsResult{Tools: []*mcp.Tool{}}, nil
+	}
+	_, _, message := decision.Public()
+	code := int64(jsonrpc.CodeInvalidRequest)
+	if decision == access.Unavailable {
+		code = jsonrpc.CodeInternalError
+	}
+	return nil, &jsonrpc.Error{Code: code, Message: message}
 }
 
 func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recorder *telemetry.Recorder, policy *access.Policy, stdio bool) mcp.Middleware {
@@ -146,7 +163,11 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 					}
 					verified, decision := policy.Verify(ctx, access.Credentials{Transport: "mcp-stdio"})
 					if decision != access.Allow {
-						return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "Authentication required"}
+						_, code, message := decision.Public()
+						if method == "tools/call" {
+							return mcpx.AccessFailure(code, message), nil
+						}
+						return discoveryFailure(decision)
 					}
 					ctx = verified
 				}
@@ -164,8 +185,13 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				projected.Tools = make([]*mcp.Tool, 0, len(list.Tools))
 				for _, tool := range list.Tools {
 					id := operationID(tool.Meta, name, tool.Name)
-					if authorizeOperations(ctx, id, requiredOperations(tool.Meta)) == access.Allow {
+					switch decision := authorizeOperations(ctx, id, requiredOperations(tool.Meta)); decision {
+					case access.Allow:
 						projected.Tools = append(projected.Tools, tool)
+					case access.Forbidden:
+						continue
+					default:
+						return discoveryFailure(decision)
 					}
 				}
 				return &projected, nil

@@ -15,5 +15,8 @@
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm test --workspaces",
     "pretest": "npm run build --workspace @groot/typescript-runtime"
+  },
+  "devDependencies": {
+    "@techsavvyash/heimdall-sdk": "https://github.com/techsavvyash/heimdall/releases/download/sdk/go/v0.6.0/techsavvyash-heimdall-sdk-0.6.0.tgz"
   }
 }
