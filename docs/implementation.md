@@ -61,6 +61,7 @@ The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh)
 | --- | --- |
 | JSON, YAML and exact numbers | Reject ambiguous keys and malformed Unicode. Compare decimal bounds with an independent rational calculation. An accepted number must survive serialization without changing value. |
 | Provider and application snapshots | Mutate published Go and Effect examples. Require deterministic validation, stable repeated builds and unchanged inputs. Compare the public schema with compiler acceptance for both versions. |
+| Native compiler responses | Reject conflicting project headers, configuration and null inventories. Compare the TypeScript startup check against full validation so malformed diagnostics cannot hide errors. |
 | Native type extraction | Project recursive Go types and mutate 64 seeded TypeScript HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |
 | Workflows and graphs | Check transaction state on every generated path. Compare reverse impact against an independent transitive closure. |
 | Compatibility | Compare old and new request domains, response guarantees, shared recursive types, workspace registrations and release decisions. Verify both Books applications against a simulated older client. |

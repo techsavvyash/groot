@@ -102,7 +102,7 @@ func runDoctor(args []string) error {
 		if err := verifyTypeScriptRuntime(root, version); err != nil {
 			return err
 		}
-		if err := checkTypeScript(false, modelEvidence{}); err != nil {
+		if err := checkTypeScript(false, manifest, modelEvidence{}); err != nil {
 			return err
 		}
 	}

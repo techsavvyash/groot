@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,19 @@ var resolveSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 	return schema.Resolve(nil)
 })
 
+// ValidateNativeIdentity checks optional headers even when a command only
+// consumes native diagnostics. Omitted headers come from the project.
+func ValidateNativeIdentity(model map[string]any, name, language string) error {
+	for _, header := range []struct{ key, value string }{
+		{"irVersion", "2.0"}, {"name", name}, {"language", language},
+	} {
+		if given, present := model[header.key]; present && given != header.value {
+			return fmt.Errorf("native IR 2.0 response has conflicting %s", header.key)
+		}
+	}
+	return nil
+}
+
 // Build projects portable sections and checks both JSON shape and semantic references.
 func Build(root, name, language string, native map[string]any, definitions []config.Definition) (map[string]any, error) {
 	if err := config.ValidateDefinitions(definitions); err != nil {
@@ -56,9 +70,20 @@ func Build(root, name, language string, native map[string]any, definitions []con
 	if err := rejectNativeGuards(model); err != nil {
 		return nil, err
 	}
+	if err := ValidateNativeIdentity(model, name, language); err != nil {
+		return nil, err
+	}
 	model["irVersion"], model["name"], model["language"] = "2.0", name, language
 	if definitions == nil {
 		definitions = []config.Definition{}
+	}
+	// The configuration reader owns this section. A backend replaying a full
+	// snapshot may repeat it, but conflicting declarations must not disappear.
+	if supplied, present := model["configuration"]; present {
+		expected, err := normalize(row{"configuration": definitions})
+		if err != nil || !reflect.DeepEqual(supplied, expected["configuration"]) {
+			return nil, errors.New("native IR 2.0 response has conflicting configuration")
+		}
 	}
 	model["configuration"] = definitions
 	explicitIncomplete := map[string]bool{}
@@ -77,9 +102,11 @@ func Build(root, name, language string, native map[string]any, definitions []con
 	}
 	missing := map[string]bool{}
 	for _, section := range sections {
-		if model[section] == nil {
+		if value, present := model[section]; !present {
 			model[section] = []any{}
 			missing[section] = true
+		} else if value == nil {
+			return nil, fmt.Errorf("invalid null native IR 2.0 section %s", section)
 		}
 	}
 	nativeWorkflowInventoryComplete := !slices.ContainsFunc([]string{"hosts", "routes", "tools", "operations"}, func(section string) bool {

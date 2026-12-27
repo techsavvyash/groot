@@ -1,29 +1,19 @@
 package cli
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/techsavvyash/groot/internal/fullmodel"
 )
 
 func typeScriptGraphDiagnostics(model map[string]any) []typeScriptDiagnostic {
-	data, err := json.Marshal(model["diagnostics"])
+	rows, err := fullmodel.DecodeDiagnostics(model["diagnostics"])
 	if err != nil {
-		return []typeScriptDiagnostic{{Rule: "GRT100", Remediation: "Update the TypeScript backend and recheck the source."}}
-	}
-	var rows []struct {
-		Rule, Severity, Message, EntityID, Remediation string
-		Chain                                          []string
-		Source                                         struct {
-			File         string
-			Line, Column int
-		}
-	}
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return []typeScriptDiagnostic{{Rule: "GRT100", Remediation: "Update the TypeScript backend and recheck the source."}}
+		return []typeScriptDiagnostic{{Rule: "GRT100", Message: "Invalid IR 2.0 diagnostics", Remediation: "Update the TypeScript backend and recheck the source."}}
 	}
 	var result []typeScriptDiagnostic
 	for _, row := range rows {
@@ -56,7 +46,15 @@ func typeScriptGraphDiagnostics(model map[string]any) []typeScriptDiagnostic {
 		}
 		d := typeScriptDiagnostic{Rule: rule, Chain: chain, Message: row.Message, Remediation: remediation}
 		if filepath.IsLocal(row.Source.File) {
-			d.File, d.Line, d.Column = filepath.ToSlash(row.Source.File), row.Source.Line, row.Source.Column
+			d.File = filepath.ToSlash(row.Source.File)
+			// A schema-valid position can exceed a machine int. Keep the
+			// diagnostic and omit coordinates the CLI cannot display.
+			if line, err := strconv.Atoi(row.Source.Line.String()); err == nil {
+				d.Line = line
+				if column, err := strconv.Atoi(row.Source.Column.String()); err == nil {
+					d.Column = column
+				}
+			}
 		}
 		result = append(result, d)
 	}

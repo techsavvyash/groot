@@ -3,10 +3,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"reflect"
 	"testing"
 
+	"github.com/techsavvyash/groot/internal/fullmodel"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/modelquery"
 )
 
@@ -24,6 +27,73 @@ func snapshotSeeds(t testing.TB) [][]byte {
 		seeds = append(seeds, raw)
 	}
 	return seeds
+}
+
+// A fast graph check may skip application assembly. Its diagnostic filter
+// must never give malformed evidence or a graph error a clean bill of health.
+func FuzzNativeDiagnostics(f *testing.F) {
+	var snapshot map[string]any
+	if err := irjson.Decode(snapshotSeeds(f)[1], &snapshot); err != nil {
+		f.Fatal(err)
+	}
+	for _, seed := range []struct {
+		mode  byte
+		value string
+	}{
+		{0, `"error"`}, {0, `"warning"`}, {0, `"info"`}, {0, `"invalid"`}, {0, `null`},
+		{1, `"error"`}, {2, `""`}, {3, `null`}, {4, `{"file":"../x","line":1}`},
+		{4, `{"file":"src/x.ts","line":1e22}`}, {4, `{"file":"src/x.ts","line":2.0}`},
+		{5, `["provider:checkout/Charge"]`}, {6, `null`}, {6, `[null]`}, {6, `[]`},
+		{6, `[{"rule":"x","severity":"error","message":"cycle"}]`},
+		{7, `null`}, {8, `"warning"`},
+	} {
+		f.Add(seed.mode, seed.value)
+	}
+	f.Fuzz(func(t *testing.T, mode byte, data string) {
+		if len(data) > 2048 {
+			return
+		}
+		var value any
+		if irjson.Decode([]byte(data), &value) != nil {
+			return
+		}
+		item := map[string]any{"rule": "groot.graph.cycle", "severity": "warning", "message": "graph warning"}
+		var raw any = []any{item}
+		switch mode % 9 {
+		case 6:
+			raw = value
+		case 7:
+			delete(item, "severity")
+		case 8:
+			item["severity"], item["Severity"] = "error", value
+		default:
+			item[[]string{"severity", "Severity", "rule", "message", "source", "chain"}[mode%9]] = value
+		}
+		model := maps.Clone(snapshot)
+		model["diagnostics"] = raw
+		before, _ := json.Marshal(raw)
+		got := typeScriptGraphDiagnostics(model)
+		after, _ := json.Marshal(raw)
+		if !bytes.Equal(before, after) || !reflect.DeepEqual(got, typeScriptGraphDiagnostics(model)) {
+			t.Fatal("native check changed its input or gave unstable diagnostics")
+		}
+		valid := fullmodel.Validate(model) == nil
+		if !valid && len(got) == 0 {
+			t.Fatal("native check accepted diagnostics rejected by the public application schema")
+		}
+		if !valid {
+			return
+		}
+		count := 0
+		for _, row := range raw.([]any) {
+			if row.(map[string]any)["severity"] == "error" {
+				count++
+			}
+		}
+		if len(got) != count {
+			t.Fatalf("lost or fabricated graph errors: got %d, want %d", len(got), count)
+		}
+	})
 }
 
 func TestBaselineContainers(t *testing.T) {

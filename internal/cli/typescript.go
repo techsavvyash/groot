@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/techsavvyash/groot/internal/backendprotocol"
+	"github.com/techsavvyash/groot/internal/fullmodel"
 	"github.com/techsavvyash/groot/internal/ir"
 	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/project"
@@ -123,7 +124,7 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch
 			return err
 		}
 	}
-	if err := checkTypeScript(asJSON, evidence); err != nil {
+	if err := checkTypeScript(asJSON, manifest, evidence); err != nil {
 		return err
 	}
 	if action == "check" {
@@ -206,7 +207,7 @@ func reviewTrackedTypeScript(manifest project.Manifest) (modelEvidence, error) {
 	return evidence, compareContracts(projectRoot, contracts)
 }
 
-func checkTypeScript(asJSON bool, evidence modelEvidence) error {
+func checkTypeScript(asJSON bool, manifest project.Manifest, evidence modelEvidence) error {
 	diagnostics := []typeScriptDiagnostic{}
 	var inputErr error
 	if evidence.review != nil {
@@ -220,8 +221,8 @@ func checkTypeScript(asJSON bool, evidence modelEvidence) error {
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(data, &diagnostics); err != nil {
-			return fmt.Errorf("decode TypeScript diagnostics: %w", err)
+		if irjson.Decode(data, &diagnostics) != nil || diagnostics == nil {
+			return errors.New("invalid TypeScript architecture diagnostics")
 		}
 	}
 	if len(diagnostics) == 0 {
@@ -229,6 +230,9 @@ func checkTypeScript(asJSON bool, evidence modelEvidence) error {
 		native := evidence.native
 		if native == nil {
 			native, err = inspectTypeScriptModel(".")
+		}
+		if err == nil {
+			err = fullmodel.ValidateNativeIdentity(native, manifest.Name, manifest.Language)
 		}
 		if err != nil {
 			diagnostics = append(diagnostics, typeScriptContractDiagnostic(err))

@@ -104,6 +104,8 @@ Each section is an array. Inspect `incomplete` before using an empty array to in
 
 Groot accepts one UTF-8 JSON document per snapshot. Duplicate object members, invalid Unicode, unknown fields and mis-cased envelope keys fail validation. The reader limits nested JSON containers and authored YAML collections to 256 levels. Type references are IDs, so recursive types do not require nested copies of their definitions.
 
+Native backends may omit the application name, language, IR version and configuration. If supplied, these must match the project, IR 2.0 and the configuration reader's declarations. A backend may omit an unknown inventory, while an explicit `null` section fails inspection. The TypeScript startup check validates graph diagnostics against the same schema as full inspection, including when it uses the combined contract review.
+
 Every requirement in a complete binding inventory needs one binding or a diagnostic explaining its failure. An unrelated diagnostic cannot account for a missing binding. A port may have distinct overloads. Repeating the same signature is an error. An `atomicWith` reference must name another store, an operation or an event in the same application.
 
 ### Declare which sections are complete

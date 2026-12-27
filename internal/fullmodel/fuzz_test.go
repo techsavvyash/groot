@@ -107,6 +107,11 @@ func FuzzBuildFixture(f *testing.F) {
 	root := f.TempDir()
 	f.Add(byte(0), []byte{})
 	f.Add(byte(1), []byte{2, 0, 1, 9, 0, 4})
+	f.Add(byte(2), []byte("1.0"))
+	f.Add(byte(4), []byte("other-app"))
+	f.Add(byte(7), []byte("go"))
+	f.Add(byte(0), []byte{6, 0, 1})
+	f.Add(byte(8), []byte{12})
 	f.Fuzz(func(t *testing.T, selector byte, mutations []byte) {
 		native := mutateFixture(t, selector, mutations)
 		base := mutateFixture(t, selector, nil)
@@ -114,9 +119,22 @@ func FuzzBuildFixture(f *testing.F) {
 		if err := json.Unmarshal(canonical(t, base["configuration"]), &definitions); err != nil {
 			t.Fatal(err)
 		}
+		conflict := !bytes.Equal(canonical(t, native["configuration"]), canonical(t, base["configuration"]))
+		if selector&8 != 0 && len(mutations) != 0 {
+			native[sections[int(mutations[0])%len(sections)]] = nil
+			conflict = true
+		}
+		if key := []string{"", "irVersion", "name", "language"}[(selector>>1)&3]; key != "" && len(mutations) != 0 {
+			given := string(mutations[:min(len(mutations), 128)])
+			conflict = conflict || given != base[key]
+			native[key] = given
+		}
 		before := canonical(t, native)
 		first, err1 := Build(root, "checkout", text(base, "language"), native, definitions)
 		second, err2 := Build(root, "checkout", text(base, "language"), native, definitions)
+		if conflict && err1 == nil {
+			t.Fatal("compiler silently replaced conflicting native evidence")
+		}
 		if len(mutations) == 0 && err1 != nil {
 			t.Fatalf("published fixture cannot build: %v", err1)
 		}

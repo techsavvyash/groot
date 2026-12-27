@@ -153,6 +153,51 @@ func TestTypeScriptReviewRejectsIncompleteEvidence(t *testing.T) {
 	}
 }
 
+func TestTypeScriptModelRejectsConflictingIdentity(t *testing.T) {
+	for _, header := range []string{`"irVersion":"1.0"`, `"name":"other"`, `"language":"go"`} {
+		malformed := "{" + header + "," + evidenceModel("[]")[1:]
+		t.Run("standalone/"+header, func(t *testing.T) {
+			f := startTypeScriptEvidenceFixture(t, "")
+			f.response(t, "model", malformed)
+			out, err := runEvidenceCommand(t, "check", "--json")
+			if err == nil || !strings.Contains(string(out), "conflicting") {
+				t.Fatalf("check accepted foreign evidence: %s, %v", out, err)
+			}
+			f.expectCalls(t, "check", "model")
+			out, err = runEvidenceCommand(t, "inspect", "--full", "--json")
+			if err == nil || !strings.Contains(err.Error(), "conflicting") || len(out) != 0 {
+				t.Fatalf("inspect relabeled foreign evidence: %s, %v", out, err)
+			}
+		})
+		t.Run("tracked/"+header, func(t *testing.T) {
+			f := reviewedFixture(t, "")
+			f.response(t, "review-contracts", strings.Replace(reviewPayload("[]", "[]"), evidenceModel("[]"), malformed, 1))
+			out, err := runEvidenceCommand(t, "check", "--json")
+			if err == nil || !strings.Contains(string(out), "conflicting") {
+				t.Fatalf("review accepted foreign evidence: %s, %v", out, err)
+			}
+			f.expectCalls(t, "review-contracts")
+		})
+	}
+}
+
+func TestTypeScriptCheckRejectsMalformedDiagnostics(t *testing.T) {
+	for _, bad := range []string{
+		`null`, `[null]`, `[{"rule":"groot.graph.cycle","message":"cycle","severity":"error","Severity":"info"}]`,
+		`[{"rule":"groot.graph.cycle","message":"cycle","severity":"unknown"}]`,
+	} {
+		t.Run(bad, func(t *testing.T) {
+			f := startTypeScriptEvidenceFixture(t, "")
+			f.response(t, "model", evidenceModel(bad))
+			out, err := runEvidenceCommand(t, "check", "--json")
+			if err == nil {
+				t.Fatalf("check accepted invalid graph diagnostics: %s", out)
+			}
+			f.expectCalls(t, "check", "model")
+		})
+	}
+}
+
 func TestTypeScriptScriptCannotInvalidateReview(t *testing.T) {
 	for _, tc := range []struct {
 		command, script, input, rule string

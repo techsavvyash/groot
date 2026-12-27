@@ -322,3 +322,27 @@ func TestPortMethodOverloadsAndDuplicates(t *testing.T) {
 		t.Fatalf("duplicate signature accepted: %v", err)
 	}
 }
+
+func TestBuildRejectsMismatchedSnapshotIdentity(t *testing.T) {
+	root := t.TempDir()
+	for _, doc := range []row{
+		{"irVersion": "1.0", "language": "typescript", "modules": []any{}},
+		{"irVersion": "3.0"}, {"language": "go"}, {"name": "other"},
+		{"language": nil}, {"irVersion": []any{"2.0"}}, {"configuration": nil},
+		{"configuration": []any{row{"key": "app.conflict", "type": "bool", "default": true, "lifecycle": "startup"}}},
+	} {
+		if _, err := Build(root, "orders", "typescript", doc, nil); err == nil || !strings.Contains(err.Error(), "conflicting") {
+			t.Fatalf("conflicting header %v was relabeled: %v", doc, err)
+		}
+	}
+	for _, doc := range []row{{}, {"name": "orders", "irVersion": "2.0", "language": "typescript", "configuration": []any{}}} {
+		if _, err := Build(root, "orders", "typescript", doc, nil); err != nil {
+			t.Fatalf("matching or omitted header: %v", err)
+		}
+	}
+	for _, section := range sections {
+		if _, err := Build(root, "orders", "typescript", row{section: nil}, nil); err == nil {
+			t.Fatalf("treated explicit null as missing %s", section)
+		}
+	}
+}

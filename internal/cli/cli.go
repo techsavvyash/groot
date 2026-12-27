@@ -166,7 +166,7 @@ func Run(args []string) error {
 		if manifest.Language == "go" {
 			err = verify(false, false)
 		} else {
-			err = checkTypeScript(false, evidence)
+			err = checkTypeScript(false, manifest, evidence)
 		}
 		if err != nil {
 			return err
@@ -241,7 +241,7 @@ func Run(args []string) error {
 		}
 		if manifest.Language == "typescript" {
 			if args[0] == "build" {
-				if err := checkTypeScript(false, evidence); err != nil {
+				if err := checkTypeScript(false, manifest, evidence); err != nil {
 					return err
 				}
 				return packageProject(manifest)
