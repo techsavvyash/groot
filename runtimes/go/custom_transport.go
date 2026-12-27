@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"sync/atomic"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/techsavvyash/groot/runtimes/go/access"
@@ -27,15 +26,19 @@ func (api businessAPI) Adapter() huma.Adapter { return api.adapter }
 
 type businessAdapter struct {
 	huma.Adapter
-	rejected *atomic.Bool
+	runtime *Runtime
 }
 
 func (adapter businessAdapter) Handle(op *huma.Operation, handler func(huma.Context)) {
 	if transport.ReservedPath(op.Path) {
-		adapter.rejected.Store(true)
+		adapter.runtime.rejectedRoute.Store(true)
 		return
 	}
 	adapter.Adapter.Handle(op, handler)
+	// Key by the pattern registered with humago, never by a caller's URL.
+	if adapter.runtime.access.Public(explicitOperations(op.Metadata)...) {
+		adapter.runtime.publicRoutes.Store(strings.ToUpper(op.Method)+" "+op.Path, true)
+	}
 }
 
 type extensionHost struct {
@@ -74,7 +77,7 @@ func (host extensionHost) Handle(pattern, operation string, handler http.Handler
 				outcome = telemetry.Failed
 			}
 			finish(outcome, code)
-			writeAccessFailure(w, decision)
+			writeAccessFailure(w, decision, nil)
 			return
 		}
 		capture := &extensionResponse{ResponseWriter: w}
@@ -97,6 +100,9 @@ func (host extensionHost) Handle(pattern, operation string, handler http.Handler
 		}()
 		handler.ServeHTTP(capture, r.WithContext(ctx))
 	}))
+	if host.runtime.access.Public(operation) {
+		host.runtime.publicRoutes.Store(pattern, true)
+	}
 	return nil
 }
 

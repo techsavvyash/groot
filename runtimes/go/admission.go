@@ -68,9 +68,16 @@ func (rt *Runtime) ready(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"status":"ready"}`))
 }
 
-func writeAccessFailure(w http.ResponseWriter, decision access.Decision) {
-	if decision == access.Unauthenticated {
-		w.Header().Set("WWW-Authenticate", "Bearer")
+func writeAccessFailure(w http.ResponseWriter, decision access.Decision, resource *access.MCPResource) {
+	if decision == access.Unauthenticated || decision == access.InsufficientScope && resource != nil {
+		challenge := "Bearer"
+		if decision == access.InsufficientScope {
+			challenge += " error=\"insufficient_scope\","
+		}
+		if resource != nil {
+			challenge += " resource_metadata=\"" + resource.MetadataURL() + "\""
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
 	}
 	status, code, message := decision.Public()
 	writePublic(w, status, code, message)
@@ -140,7 +147,7 @@ func bearer(r *http.Request) string {
 	return parts[1]
 }
 
-func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request) (*http.Request, func(), bool) {
+func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request, pattern string) (*http.Request, func(), bool) {
 	if rt.draining.Load() {
 		writePublic(w, 503, "groot.shutting_down", "Service is draining")
 		return nil, nil, false
@@ -167,14 +174,34 @@ func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request) (*http.Requ
 			return fail(401, "groot.unauthenticated", "Authentication required")
 		}
 	} else {
+		var resource *access.MCPResource
+		if pattern == "/mcp" {
+			resource = rt.access.MCPResource()
+		}
 		reject := func(decision access.Decision) (*http.Request, func(), bool) {
 			release()
-			writeAccessFailure(w, decision)
+			writeAccessFailure(w, decision, resource)
 			return nil, nil, false
 		}
 		transport := "http"
-		if r.URL.Path == "/mcp" {
+		handle := bearer(r)
+		_, public := rt.publicRoutes.Load(pattern)
+		if pattern == "/mcp" {
 			transport = "mcp"
+			origins := r.Header.Values("Origin")
+			if resource != nil && (len(origins) > 1 || len(origins) == 1 && origins[0] != resource.Origin()) {
+				return reject(access.Forbidden)
+			}
+			public = len(r.Header.Values("Authorization")) == 0 && rt.tools.hasPublic(rt.access)
+		} else {
+			browser, decision := rt.access.BrowserRequest(ctx, r)
+			if decision != access.Allow {
+				return reject(decision)
+			}
+			ctx = browser
+			if cookie, ok := access.SessionCookieHandle(ctx); ok {
+				handle = cookie
+			}
 		}
 		workspace := r.Header.Values("X-Groot-Workspace")
 		if len(workspace) > 1 || (len(workspace) == 1 && (workspace[0] == "" || strings.ContainsRune(workspace[0], ','))) {
@@ -183,13 +210,17 @@ func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request) (*http.Requ
 		if len(r.Header.Values("Authorization")) > 1 {
 			return reject(access.Unauthenticated)
 		}
-		verified, decision := rt.access.Verify(ctx, access.Credentials{
-			Bearer: bearer(r), RequestedWorkspace: r.Header.Get("X-Groot-Workspace"), Transport: transport, Peer: peer, Proxied: proxied,
-		})
-		if decision != access.Allow {
-			return reject(decision)
+		if public {
+			ctx = rt.access.Anonymous(ctx)
+		} else {
+			verified, decision := rt.access.Verify(ctx, access.Credentials{
+				Bearer: handle, RequestedWorkspace: r.Header.Get("X-Groot-Workspace"), Transport: transport, Peer: peer, Proxied: proxied,
+			})
+			if decision != access.Allow {
+				return reject(decision)
+			}
+			ctx = verified
 		}
-		ctx = verified
 	}
 	if r.Body != nil && r.Body != http.NoBody {
 		deadline, _ := ctx.Deadline()
@@ -205,9 +236,42 @@ func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request) (*http.Requ
 		if err != nil {
 			return fail(400, "groot.invalid_request", "Invalid request body")
 		}
+		// OAuth clients need a transport challenge before JSON-RPC decodes
+		// the tool's arguments. The SDK middleware checks the actual call
+		// again, reusing only this request's cached operation decisions.
+		if pattern == "/mcp" && rt.metadata != nil {
+			if decision := rt.authorizeOAuthCall(ctx, content); decision != access.Allow {
+				release()
+				writeAccessFailure(w, decision, rt.access.MCPResource())
+				return nil, nil, false
+			}
+		}
 		r = r.Clone(ctx)
 		r.Body = io.NopCloser(bytes.NewReader(content))
 		return r, release, true
 	}
 	return r.WithContext(ctx), release, true
+}
+
+func (rt *Runtime) authorizeOAuthCall(ctx context.Context, content []byte) access.Decision {
+	var call struct {
+		Method string
+		Params struct{ Name string }
+	}
+	if json.Unmarshal(content, &call) != nil || call.Method != "tools/call" {
+		return access.Allow
+	}
+	tool, known := rt.tools()[call.Params.Name]
+	if rt.access.Public(tool.explicit...) {
+		return access.Allow
+	}
+	if access.IsAnonymous(ctx) {
+		return access.Unauthenticated
+	}
+	if !known || len(tool.explicit) == 0 && rt.access.HasPublicOperations() {
+		// Unknown and malformed tool registrations keep their native RPC
+		// rejection. Never infer a permission exemption from a tool name.
+		return access.Allow
+	}
+	return authorizeOperations(ctx, tool.id, tool.uses)
 }

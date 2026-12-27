@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/techsavvyash/groot/runtimes/go"
+	"github.com/techsavvyash/groot/runtimes/go/fault"
 	"github.com/techsavvyash/groot/runtimes/go/httpx"
 	"github.com/techsavvyash/groot/runtimes/go/mcpx"
 )
@@ -57,9 +58,13 @@ func TestHTTPExactNestedIntegers(t *testing.T) {
 		rt.ServeHTTP(w, r)
 		return w
 	}
-	for _, body := range invalidNestedInvoices() {
+	paths := []string{"primary.quantity", "batches[0][0].quantity", "batches[0][1].quantity"}
+	for index, body := range invalidNestedInvoices() {
 		w := invoke(body)
-		if w.Code != 422 || !strings.Contains(w.Body.String(), "groot.invalid_request") {
+		var response httpx.PublicError
+		err := json.Unmarshal(w.Body.Bytes(), &response)
+		if w.Code != 422 || err != nil || response.Code != "groot.invalid_request" ||
+			len(response.Fields) != 1 || response.Fields[0] != (fault.FieldIssue{Path: paths[index], Message: "Invalid value"}) {
 			t.Errorf("non-integral request returned %d %s", w.Code, w.Body.String())
 		}
 	}
@@ -81,10 +86,18 @@ func assertMCPExactNestedIntegers(t *testing.T, session *mcp.ClientSession) {
 	invoke := func(body string) (*mcp.CallToolResult, error) {
 		return session.CallTool(t.Context(), &mcp.CallToolParams{Name: "nested_preview", Arguments: json.RawMessage(body)})
 	}
-	for _, body := range invalidNestedInvoices() {
+	paths := []string{"primary.quantity", "batches[0][0].quantity", "batches[0][1].quantity"}
+	for index, body := range invalidNestedInvoices() {
 		result, err := invoke(body)
 		if err != nil || result == nil || !result.IsError || result.Meta[mcpx.CodeKey] != "groot.invalid_request" {
 			t.Errorf("malformed nested integer: %+v %v", result, err)
+			continue
+		}
+		raw, _ := json.Marshal(result.Meta[mcpx.FieldsKey])
+		var fields []fault.FieldIssue
+		if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 1 ||
+			fields[0] != (fault.FieldIssue{Path: paths[index], Message: "Invalid value"}) {
+			t.Errorf("unexpected invalid integer fields: %s %v", raw, err)
 		}
 	}
 	result, err := invoke(validNestedInvoice)

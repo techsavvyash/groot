@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -67,7 +66,7 @@ func (ctx *observedHTTPContext) WithContext(context context.Context) huma.Contex
 
 func (ctx *observedHTTPContext) Unwrap() huma.Context { return ctx.nativeHTTPContext }
 
-func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *telemetry.Recorder) {
+func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *telemetry.Recorder, policy *access.Policy) {
 	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
 		operation := ctx.Operation()
 		if operation == nil {
@@ -95,7 +94,7 @@ func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *
 				if observed := code(); observed == "groot.forbidden" || observed == "groot.unauthenticated" {
 					kind = observed
 				}
-				if candidate, ok := registry.Lookup(code()); ok && candidate.Kind == fault.Invalid {
+				if candidate, ok := registry.Lookup(code()); ok && candidate.Kind.Status() == status {
 					kind = candidate.Code
 				}
 				finish(telemetry.Rejected, kind)
@@ -104,13 +103,17 @@ func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *
 				if code() == "groot.access_unavailable" {
 					kind = "groot.access_unavailable"
 				}
-				if candidate, ok := registry.Lookup(code()); ok && candidate.Kind == fault.Unavailable {
+				if candidate, ok := registry.Lookup(code()); ok && candidate.Kind.Status() == status {
 					kind = candidate.Code
 				}
 				finish(telemetry.Failed, kind)
 			}
 		}()
-		if decision := authorizeOperations(context, id, requiredOperations(operation.Metadata)); decision != access.Allow {
+		decision := access.Forbidden
+		if !policy.HasPublicOperations() || len(explicitOperations(operation.Metadata)) > 0 {
+			decision = authorizeOperations(context, id, requiredOperations(operation.Metadata))
+		}
+		if decision != access.Allow {
 			status, kind, message := decision.Public()
 			fault.ObserveCode(context, kind)
 			wrapped.SetHeader("Content-Type", "application/json")
@@ -125,16 +128,31 @@ func observeHTTP(api huma.API, name string, registry *fault.Registry, recorder *
 	})
 }
 
+type toolCatalog func() map[string]toolObservation
+
+func (tools toolCatalog) hasPublic(policy *access.Policy) bool {
+	if !policy.HasPublicOperations() {
+		return false
+	}
+	for _, tool := range tools() {
+		if policy.Public(tool.explicit...) {
+			return true
+		}
+	}
+	return false
+}
+
 type toolObservation struct {
-	id    string
-	uses  []string
-	input *jsonschema.Resolved
+	explicit []string
+	id       string
+	uses     []string
+	input    *toolInputValidator
 }
 
 // Only a permission denial hides a tool. Authentication and provider
 // failures invalidate the discovery response instead of returning a partial list.
 func discoveryFailure(decision access.Decision) (*mcp.ListToolsResult, error) {
-	if decision == access.Forbidden {
+	if decision == access.Forbidden || decision == access.InsufficientScope {
 		return &mcp.ListToolsResult{Tools: []*mcp.Tool{}}, nil
 	}
 	_, _, message := decision.Public()
@@ -145,11 +163,17 @@ func discoveryFailure(decision access.Decision) (*mcp.ListToolsResult, error) {
 	return nil, &jsonrpc.Error{Code: code, Message: message}
 }
 
-func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recorder *telemetry.Recorder, policy *access.Policy, stdio bool) mcp.Middleware {
-	descriptors := sync.OnceValue(func() map[string]toolObservation { return toolObservations(server, name) })
+func observeMCP(descriptors toolCatalog, name string, registry *fault.Registry, recorder *telemetry.Recorder, policy *access.Policy, stdio bool) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		guarded := mcpx.Guard(registry)(next)
 		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			if access.IsAnonymous(ctx) {
+				switch method {
+				case "initialize", "notifications/initialized", "ping", "tools/list", "tools/call", "notifications/cancelled":
+				default:
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "Authentication required"}
+				}
+			}
 			if method != "tools/call" && method != "tools/list" {
 				return guarded(ctx, method, request)
 			}
@@ -157,11 +181,19 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				return guarded(ctx, method, request)
 			}
 			if policy != nil {
-				if _, verified := access.PrincipalFrom(ctx); !verified {
+				if stdio && method == "tools/call" && policy.HasPublicOperations() {
+					if call, ok := request.(*mcp.CallToolRequest); ok && call != nil && call.Params != nil && policy.Public(descriptors()[call.Params.Name].explicit...) {
+						ctx = policy.Anonymous(ctx)
+					}
+				}
+				if _, verified := access.PrincipalFrom(ctx); !verified && !access.IsAnonymous(ctx) {
 					if !stdio {
 						return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "Authentication required"}
 					}
 					verified, decision := policy.Verify(ctx, access.Credentials{Transport: "mcp-stdio"})
+					if decision == access.Unauthenticated && descriptors.hasPublic(policy) {
+						verified, decision = policy.Anonymous(ctx), access.Allow
+					}
 					if decision != access.Allow {
 						_, code, message := decision.Public()
 						if method == "tools/call" {
@@ -184,11 +216,17 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				projected := *list
 				projected.Tools = make([]*mcp.Tool, 0, len(list.Tools))
 				for _, tool := range list.Tools {
+					if policy.HasPublicOperations() {
+						targets := explicitOperations(tool.Meta)
+						if len(targets) == 0 || (access.IsAnonymous(ctx) && !policy.Public(targets...)) {
+							continue
+						}
+					}
 					id := operationID(tool.Meta, name, tool.Name)
 					switch decision := authorizeOperations(ctx, id, requiredOperations(tool.Meta)); decision {
 					case access.Allow:
 						projected.Tools = append(projected.Tools, tool)
-					case access.Forbidden:
+					case access.Forbidden, access.InsufficientScope:
 						continue
 					default:
 						return discoveryFailure(decision)
@@ -214,6 +252,20 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				finish(telemetry.Rejected, "groot.invalid_request")
 				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "Tool call failed"}
 			}
+			if access.IsAnonymous(ctx) && !policy.Public(details.explicit...) {
+				_, code, message := access.Unauthenticated.Public()
+				finish(telemetry.Rejected, code)
+				return mcpx.AccessFailure(code, message), nil
+			}
+			// No authenticated fallback name may inherit an @public exemption.
+			if policy.HasPublicOperations() && len(details.explicit) == 0 {
+				_, code, message := access.Forbidden.Public()
+				finish(telemetry.Rejected, code)
+				return mcpx.AccessFailure(code, message), nil
+			}
+			if policy.Public(details.explicit...) && !access.IsAnonymous(ctx) {
+				ctx = policy.Anonymous(ctx)
+			}
 			if decision := authorizeOperations(ctx, details.id, details.uses); decision != access.Allow {
 				_, code, message := decision.Public()
 				outcome := telemetry.Rejected
@@ -223,9 +275,11 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				finish(outcome, code)
 				return mcpx.AccessFailure(code, message), nil
 			}
-			if details.input != nil && invalidToolArguments(details.input, arguments) {
-				finish(telemetry.Rejected, "groot.invalid_request")
-				return mcpx.InvalidInput(), nil
+			if details.input != nil {
+				if valid, fields := details.input.validate(arguments); !valid {
+					finish(telemetry.Rejected, "groot.invalid_request")
+					return mcpx.InvalidInput(fields...), nil
+				}
 			}
 			result, err := guarded(ctx, method, request)
 			if err != nil {
@@ -241,7 +295,7 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				code, _ := response.Meta[mcpx.CodeKey].(string)
 				if entry, known := registry.Lookup(code); known {
 					outcome := telemetry.Failed
-					if entry.Kind == fault.Invalid {
+					if entry.Kind.Status() < 500 {
 						outcome = telemetry.Rejected
 					}
 					finish(outcome, entry.Code)
@@ -283,11 +337,13 @@ func toolObservations(server *mcp.Server, name string) map[string]toolObservatio
 		if err != nil {
 			break
 		}
-		descriptor := toolObservation{id: operationID(tool.Meta, name, tool.Name), uses: requiredOperations(tool.Meta)}
+		descriptor := toolObservation{explicit: explicitOperations(tool.Meta), id: operationID(tool.Meta, name, tool.Name), uses: requiredOperations(tool.Meta)}
 		if raw, err := json.Marshal(tool.InputSchema); err == nil {
 			var schema jsonschema.Schema
 			if err := json.Unmarshal(raw, &schema); err == nil {
-				descriptor.input, _ = schema.Resolve(nil)
+				if resolved, err := schema.Resolve(nil); err == nil {
+					descriptor.input = &toolInputValidator{root: resolved}
+				}
 			}
 		}
 		result[tool.Name] = descriptor
@@ -295,19 +351,29 @@ func toolObservations(server *mcp.Server, name string) map[string]toolObservatio
 	return result
 }
 
-func invalidToolArguments(schema *jsonschema.Resolved, value json.RawMessage) bool {
-	args := make(map[string]any)
-	if len(value) > 0 {
-		if err := json.Unmarshal(value, &args); err != nil {
-			return true
+// Fallback names are useful for diagnostics but can never grant public access.
+// Refuse malformed dependency lists instead of silently dropping a check.
+func explicitOperations(metadata map[string]any) []string {
+	id, ok := metadata[operationMetadata].(string)
+	if !ok || !operationIDPattern.MatchString(id) || len(id) > 160 {
+		return nil
+	}
+	uses := requiredOperations(metadata)
+	if value, present := metadata[usesMetadata]; present {
+		switch values := value.(type) {
+		case []string:
+			if len(values) != len(uses) {
+				return nil
+			}
+		case []any:
+			if len(values) != len(uses) {
+				return nil
+			}
+		default:
+			return nil
 		}
 	}
-	if args == nil {
-		args = make(map[string]any)
-	}
-	var input any = args
-	return schema.ApplyDefaults(&input) != nil || schema.Validate(input) != nil ||
-		invalidExactToolIntegers(schema.Schema(), value)
+	return append([]string{id}, uses...)
 }
 
 func requiredOperations(metadata map[string]any) []string {

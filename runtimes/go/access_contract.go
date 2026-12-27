@@ -10,6 +10,19 @@ import (
 )
 
 const contractBearer = "GrootBearer"
+const contractSession = "GrootSession"
+
+// AccessContract is the non-secret projection used by the isolated exporter.
+// The application and its identity provider are never started during export.
+type AccessContract struct {
+	PublicOperations []string
+	CookieName       string
+	ResourceMetadata string
+}
+
+func anonymousContract() map[string]string {
+	return map[string]string{"scheme": "none", "authorization": "public", "discovery": "public"}
+}
 
 func publicAccessContract() map[string]string {
 	return map[string]string{"scheme": "bearer", "authorization": "operation", "discovery": "authorized"}
@@ -18,6 +31,30 @@ func publicAccessContract() map[string]string {
 // AnnotateAccess documents application policy for exported native contracts.
 // It installs no authenticator and evaluates no authorization decisions.
 func AnnotateAccess(rt *Runtime) {
+	contract := AccessContract{CookieName: rt.access.CookieName()}
+	if resource := rt.access.MCPResource(); resource != nil {
+		contract.ResourceMetadata = resource.MetadataURL()
+	}
+	annotateAccess(rt, contract, rt.access.Public)
+}
+
+// AnnotateAccessContract describes the reviewed bootstrap configuration.
+func AnnotateAccessContract(rt *Runtime, contract AccessContract) {
+	public := make(map[string]bool)
+	for _, id := range contract.PublicOperations {
+		public[id] = true
+	}
+	annotateAccess(rt, contract, func(operations ...string) bool {
+		for _, id := range operations {
+			if !public[id] {
+				return false
+			}
+		}
+		return len(operations) > 0
+	})
+}
+
+func annotateAccess(rt *Runtime, contract AccessContract, public func(...string) bool) {
 	spec := rt.HTTP.OpenAPI()
 	if spec.Components == nil {
 		spec.Components = &huma.Components{}
@@ -29,17 +66,21 @@ func AnnotateAccess(rt *Runtime) {
 		Type: "http", Scheme: "bearer", Description: "Credentials evaluated by the application access policy",
 	}
 	spec.Security = []map[string][]string{{contractBearer: {}}}
+	if contract.CookieName != "" {
+		spec.Components.SecuritySchemes[contractSession] = &huma.SecurityScheme{Type: "apiKey", In: "cookie", Name: contract.CookieName}
+		spec.Security = append(spec.Security, map[string][]string{contractSession: {}})
+	}
 	if spec.Extensions == nil {
 		spec.Extensions = make(map[string]any)
 	}
 	spec.Extensions["x-groot-access"] = publicAccessContract()
 	spec.OnAddOperation = append(spec.OnAddOperation, func(_ *huma.OpenAPI, op *huma.Operation) {
-		annotateOperationAccess(op)
+		annotateOperationAccess(op, public(explicitOperations(op.Metadata)...), contract.CookieName != "")
 	})
 	for _, item := range spec.Paths {
 		for _, op := range operations(item) {
 			if op != nil {
-				annotateOperationAccess(op)
+				annotateOperationAccess(op, public(explicitOperations(op.Metadata)...), contract.CookieName != "")
 			}
 		}
 	}
@@ -58,7 +99,13 @@ func AnnotateAccess(rt *Runtime) {
 				if copy.Meta == nil {
 					copy.Meta = make(mcp.Meta)
 				}
-				copy.Meta["groot.dev/access"] = publicAccessContract()
+				description := publicAccessContract()
+				if public(explicitOperations(tool.Meta)...) {
+					description = anonymousContract()
+				} else if contract.ResourceMetadata != "" {
+					description["resourceMetadata"] = contract.ResourceMetadata
+				}
+				copy.Meta["groot.dev/access"] = description
 				projected.Tools[index] = &copy
 			}
 			return &projected, nil
@@ -66,22 +113,40 @@ func AnnotateAccess(rt *Runtime) {
 	})
 }
 
-func annotateOperationAccess(operation *huma.Operation) {
-	// The runtime admits every operation through the application policy even
-	// when a Huma handler supplies its own downstream security metadata.
-	security := make([]map[string][]string, len(operation.Security))
-	for index, requirement := range operation.Security {
+func annotateOperationAccess(operation *huma.Operation, public, cookie bool) {
+	if public {
+		// An empty slice overrides the document's default security. Preserve
+		// additional native checks such as an application-defined webhook signature.
+		if operation.Security == nil {
+			operation.Security = []map[string][]string{}
+		}
+		if operation.Extensions == nil {
+			operation.Extensions = map[string]any{}
+		}
+		operation.Extensions["x-groot-access"] = anonymousContract()
+		return
+	}
+	original := operation.Security
+	if len(original) == 0 {
+		original = []map[string][]string{{}}
+	}
+	operation.Security = nil
+	for _, requirement := range original {
+		// Application credentials must accompany every native requirement.
 		combined := maps.Clone(requirement)
 		if combined == nil {
-			combined = make(map[string][]string)
+			combined = map[string][]string{}
 		}
-		combined[contractBearer] = []string{}
-		security[index] = combined
+		if cookie {
+			alternate := maps.Clone(combined)
+			alternate[contractSession] = []string{}
+			combined[contractBearer] = []string{}
+			operation.Security = append(operation.Security, combined, alternate)
+		} else {
+			combined[contractBearer] = []string{}
+			operation.Security = append(operation.Security, combined)
+		}
 	}
-	if len(security) == 0 {
-		security = []map[string][]string{{contractBearer: {}}}
-	}
-	operation.Security = security
 	if operation.Responses == nil {
 		operation.Responses = make(map[string]*huma.Response)
 	}

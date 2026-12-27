@@ -10,13 +10,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/techsavvyash/groot/runtimes/go/access"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
@@ -56,6 +59,9 @@ type Runtime struct {
 	settings      *config.Store
 	telemetry     *telemetry.Recorder
 	access        *access.Policy
+	publicRoutes  sync.Map
+	tools         toolCatalog
+	metadata      http.Handler
 	limits        Limits
 	readiness     []ReadyCheck
 	inflight      chan struct{}
@@ -98,12 +104,12 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpx.Install()
 	mux := http.NewServeMux()
 	cfg := huma.DefaultConfig(config.Name, "1.0.0")
 	// Keep the wire representation identical to the Go DTO. Huma's default
 	// hook otherwise inserts a $schema property in JSON responses.
 	cfg.CreateHooks = nil
+	httpx.Configure(&cfg)
 	cfg.SchemasPath = ""
 	cfg.OpenAPI.OpenAPI = "3.1.1"
 	if config.DisableDocs || config.DisableHTTP || policy != nil {
@@ -115,7 +121,7 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 		httpMux = http.NewServeMux()
 	}
 	api := humago.New(httpMux, cfg)
-	observeHTTP(api, config.Name, registry, recorder)
+	observeHTTP(api, config.Name, registry, recorder, policy)
 	server := mcp.NewServer(&mcp.Implementation{Name: config.Name, Version: cfg.Info.Version}, nil)
 	if config.settings != nil {
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -124,7 +130,8 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 			}
 		})
 	}
-	server.AddReceivingMiddleware(observeMCP(server, config.Name, registry, recorder, policy, config.MCPStdio))
+	tools := sync.OnceValue(func() map[string]toolObservation { return toolObservations(server, config.Name) })
+	server.AddReceivingMiddleware(observeMCP(tools, config.Name, registry, recorder, policy, config.MCPStdio))
 	if !config.DisableMCP {
 		mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return server },
@@ -137,11 +144,17 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 	})
 	rt := &Runtime{
 		HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings, telemetry: recorder,
-		access: policy, limits: limits, readiness: append([]ReadyCheck(nil), config.Readiness...), inflight: make(chan struct{}, limits.Concurrent),
+		tools: tools, access: policy, limits: limits, readiness: append([]ReadyCheck(nil), config.Readiness...), inflight: make(chan struct{}, limits.Concurrent),
 	}
-	rt.HTTP = businessAPI{API: api, adapter: businessAdapter{Adapter: api.Adapter(), rejected: &rt.rejectedRoute}}
+	rt.HTTP = businessAPI{API: api, adapter: businessAdapter{Adapter: api.Adapter(), runtime: rt}}
 	mux.HandleFunc("GET /readyz", rt.ready)
 	if policy != nil {
+		if resource := policy.MCPResource(); resource != nil && !config.DisableMCP {
+			rt.metadata = auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+				Resource: resource.Resource, AuthorizationServers: resource.AuthorizationServers,
+				ScopesSupported: resource.ScopesSupported, BearerMethodsSupported: []string{"header"},
+			})
+		}
 		AnnotateAccess(rt)
 	}
 	return rt, nil
@@ -152,15 +165,18 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writePublic(w, http.StatusServiceUnavailable, "groot.internal", "Service unavailable")
 		return
 	}
-	if r.Method == "GET" && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+	if rt.metadata != nil && r.URL.Path == access.ResourceMetadataPath {
+		rt.metadata.ServeHTTP(w, r)
+		return
+	}
+	// A host-qualified custom route can win over a hostless management
+	// route. Skip admission only when ServeMux selected the management route.
+	_, pattern := rt.mux.Handler(r)
+	if pattern == "" || r.Method == "GET" && (pattern == "GET /healthz" || pattern == "GET /readyz") {
 		rt.mux.ServeHTTP(w, r)
 		return
 	}
-	if _, pattern := rt.mux.Handler(r); pattern == "" {
-		rt.mux.ServeHTTP(w, r)
-		return
-	}
-	r, release, allowed := rt.admission(w, r)
+	r, release, allowed := rt.admission(w, r, pattern)
 	if !allowed {
 		return
 	}

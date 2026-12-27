@@ -29,7 +29,10 @@ type Policy struct {
 	Authenticate func(context.Context, Credentials) (Principal, error)
 	Authorize    func(context.Context, Principal, string) (bool, error)
 
-	authenticateRequest RequestAuthenticator
+	authenticateRequest ScopedAuthenticator
+	public              map[string]bool
+	cookie              *SessionCookie
+	resource            *MCPResource
 }
 
 // RequestCheck authorizes an operation using the identity evidence retained by
@@ -39,19 +42,27 @@ type RequestCheck func(context.Context, string) error
 // RequestAuthenticator returns the public principal and its private check.
 type RequestAuthenticator func(context.Context, Credentials) (Principal, RequestCheck, error)
 
+// ScopedAuthenticator may attach SDK evidence to the incoming context. The
+// host publishes it only after successful authentication of this request.
+type ScopedAuthenticator func(context.Context, Credentials) (context.Context, Principal, RequestCheck, error)
+
 // NewRequestPolicy binds private authorization evidence to one request at a
 // time without putting it in the public Principal.
 func NewRequestPolicy(authenticate RequestAuthenticator) (*Policy, error) {
 	if authenticate == nil {
 		return nil, errors.New("access policy requires a request authenticator")
 	}
-	return &Policy{authenticateRequest: authenticate}, nil
+	return NewScopedPolicy(func(ctx context.Context, credentials Credentials) (context.Context, Principal, RequestCheck, error) {
+		actor, check, err := authenticate(ctx, credentials)
+		return ctx, actor, check, err
+	}, Options{})
 }
 
 var (
-	ErrUnauthenticated = errors.New("unauthenticated")
-	ErrForbidden       = errors.New("forbidden")
-	errAuthorizer      = errors.New("access authorizer unavailable")
+	ErrUnauthenticated   = errors.New("unauthenticated")
+	ErrForbidden         = errors.New("forbidden")
+	ErrInsufficientScope = errors.New("insufficient OAuth scope")
+	errAuthorizer        = errors.New("access authorizer unavailable")
 )
 
 type Decision uint8
@@ -61,6 +72,7 @@ const (
 	Unauthenticated
 	Forbidden
 	Unavailable
+	InsufficientScope
 )
 
 func (d Decision) Public() (status int, code, message string) {
@@ -69,7 +81,7 @@ func (d Decision) Public() (status int, code, message string) {
 		return 200, "", ""
 	case Unauthenticated:
 		return 401, "groot.unauthenticated", "Authentication required"
-	case Forbidden:
+	case Forbidden, InsufficientScope:
 		return 403, "groot.forbidden", "Access denied"
 	default:
 		return 503, "groot.access_unavailable", "Access verification unavailable"
@@ -107,8 +119,9 @@ func (p Policy) Verify(ctx context.Context, credentials Credentials) (verified c
 	var actor Principal
 	var check RequestCheck
 	var err error
+	bound := ctx
 	if p.authenticateRequest != nil {
-		actor, check, err = p.authenticateRequest(ctx, credentials)
+		bound, actor, check, err = p.authenticateRequest(ctx, credentials)
 	} else {
 		actor, err = p.Authenticate(ctx, credentials)
 		check = func(ctx context.Context, operation string) error {
@@ -130,10 +143,10 @@ func (p Policy) Verify(ctx context.Context, credentials Credentials) (verified c
 	if actor.Subject == "" {
 		return ctx, Unauthenticated
 	}
-	if check == nil {
+	if check == nil || bound == nil {
 		return ctx, Unavailable
 	}
-	return context.WithValue(ctx, requestKey{}, &request{actor: actor, check: check}), Allow
+	return context.WithValue(bound, requestKey{}, &request{actor: actor, check: check}), Allow
 }
 
 func decisionForError(err error) Decision {
@@ -142,6 +155,8 @@ func decisionForError(err error) Decision {
 		return Allow
 	case errors.Is(err, ErrUnauthenticated):
 		return Unauthenticated
+	case errors.Is(err, ErrInsufficientScope):
+		return InsufficientScope
 	case errors.Is(err, ErrForbidden):
 		return Forbidden
 	default:
@@ -151,7 +166,7 @@ func decisionForError(err error) Decision {
 
 func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	state, ok := ctx.Value(requestKey{}).(*request)
-	if !ok {
+	if !ok || state.actor.Subject == "" {
 		return Principal{}, false
 	}
 	return state.actor, true

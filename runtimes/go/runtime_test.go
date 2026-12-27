@@ -88,6 +88,8 @@ func TestMCPExactIntegerArguments(t *testing.T) {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "preview", Arguments: json.RawMessage(`{"quantity":` + literal + `}`)})
 		if err != nil || result == nil || !result.IsError || result.Meta[mcpx.CodeKey] != "groot.invalid_request" {
 			t.Errorf("invalid integer %s: %+v %v", literal, result, err)
+		} else if fields, _ := json.Marshal(result.Meta[mcpx.FieldsKey]); !strings.Contains(string(fields), `"path":"quantity"`) {
+			t.Errorf("missing path for invalid integer %s: %s", literal, fields)
 		}
 	}
 	if calls.Load() != 0 {
