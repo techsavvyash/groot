@@ -27,9 +27,10 @@ test("MCP stdio serves newline JSON-RPC and keeps logs off stdout", { timeout: 1
 test("stdio applies access policy and redacts authentication failures", { timeout: 15000 }, async () => {
   const host = new URL("../src/host.ts", import.meta.url).href
   for (const allow of [true, false]) {
-    const script = `import { Effect } from "effect"; import { run } from ${JSON.stringify(host)};
-      const access = { authenticate: c => c.transport === "mcp-stdio" && !c.bearer && !c.requestedWorkspace && ${allow} ? Effect.succeed({subject:"agent",workspace:""}) : Effect.fail(new Error("PRIVATE_AUTH_SECRET")), authorize: (_, id) => Effect.succeed(id === "operation:shipping/quote") };
-      run([{feature:"shipping",name:"quote",http:false,mcp:true,execute:Effect.succeed}], {access})`
+    const accessModule = new URL("../src/access.ts", import.meta.url).href
+    const script = `import { Effect, Option } from "effect"; import { run } from ${JSON.stringify(host)}; import { Current } from ${JSON.stringify(accessModule)};
+      const access = { authenticate: c => c.transport === "mcp-stdio" && !c.bearer && !c.requestedWorkspace && ${allow} ? Effect.succeed({subject:"agent",workspace:"verified"}) : Effect.fail(new Error("PRIVATE_AUTH_SECRET")), authorize: (_, id) => Effect.succeed(id === "operation:shipping/quote") };
+      run([{feature:"shipping",name:"quote",http:false,mcp:true,execute:value => Effect.map(Effect.serviceOption(Current), p => Option.isSome(p) ? value + ":" + p.value.subject + ":" + p.value.workspace : "missing")}], {access})`
     const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { env: { ...process.env, GROOT_MCP_STDIO: "true", NO_COLOR: "1" }, stdio: ["pipe", "pipe", "pipe"] })
     let stdout = "", stderr = ""
     child.stdout.on("data", chunk => { stdout += chunk }); child.stderr.on("data", chunk => { stderr += chunk })
@@ -45,7 +46,7 @@ test("stdio applies access policy and redacts authentication failures", { timeou
     const messages = stdout.trim().split("\n").map(line => JSON.parse(line))
     if (allow) {
       assert.ok(messages.find(message => message.id === 2)?.result.tools.some((tool: {name:string}) => tool.name === "shipping_quote"))
-      assert.equal(messages.find(message => message.id === 3)?.result.structuredContent.result, "parcel")
+      assert.equal(messages.find(message => message.id === 3)?.result.structuredContent.result, "parcel:agent:verified")
     } else {
       assert.ok(messages.find(message => message.id === 2)?.error)
       assert.notEqual(messages.find(message => message.id === 3)?.result?.structuredContent?.result, "parcel")

@@ -5,6 +5,8 @@ import test from "node:test"
 import { setTimeout } from "node:timers/promises"
 import { exportContracts } from "../src/host.ts"
 import * as Effect from "effect/Effect"
+import * as Deferred from "effect/Deferred"
+import * as Fiber from "effect/Fiber"
 
 test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15000 }, async (t) => {
   const hostModule = new URL("../src/host.ts", import.meta.url).href
@@ -214,4 +216,20 @@ test("shutdown bounds draining of an operation that never completes", { timeout:
   const request=fetch(address+"/v1/shipping/slow",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({value:"x"})}).catch(()=>undefined)
   for(let i=0;i<80&&!logs.includes("started");i++)await setTimeout(25); assert.match(logs,/started/)
   const start=Date.now(); child.kill("SIGTERM"); assert.deepEqual(await exit,[0,null],logs); assert.ok(Date.now()-start<2000,logs); await request
+})
+
+
+test("interrupted shutdown waiters unregister after each completed request", async () => {
+  const shutdown = Deferred.makeUnsafe<void>()
+  await Effect.runPromise(Effect.gen(function* () {
+    for (let i = 0; i < 1000; i++) {
+      const waiter = yield* Effect.forkChild(Deferred.await(shutdown))
+      yield* Effect.yieldNow
+      assert.equal(shutdown.resumes?.length, 1)
+      yield* Fiber.interrupt(waiter)
+      assert.equal(shutdown.resumes?.length ?? 0, 0)
+    }
+  }))
+  assert.equal(Deferred.doneUnsafe(shutdown, Effect.void), true)
+  await Effect.runPromise(Deferred.await(shutdown))
 })

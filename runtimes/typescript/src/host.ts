@@ -1,6 +1,6 @@
 import { createServer } from "node:http"
 import { NodeHttpServer, NodeRuntime, NodeStdio } from "@effect/platform-node"
-import { Cause, Context, Effect, Exit, Layer, Logger, Option, Runtime, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema } from "effect"
 import * as Fault from "./fault.ts"
 import { documentAccess, operationAccess, publicErrors, toolContractMeta } from "./contract-public.ts"
 import * as Access from "./access.ts"
@@ -171,7 +171,9 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
             return yield* Effect.fail({ code: denied.code, message: denied.message })
           })
         }
-        return execute(operation, operation.contract ? payload : (payload as { value: string }).value, "mcp", fault => fault.status === 500 ? "Internal error" as const : { code: fault.code, message: fault.message })
+        if (Option.isNone(decision) && policy) return Effect.fail({ code: "groot.unauthenticated", message: "Authentication required" })
+        const execution = execute(operation, operation.contract ? payload : (payload as { value: string }).value, "mcp", fault => fault.status === 500 ? "Internal error" as const : { code: fault.code, message: fault.message })
+        return Option.isSome(decision) && decision.value.allowed ? Effect.provideService(execution, Access.Current, decision.value.principal) : execution
       })
     }))
   )
@@ -189,7 +191,7 @@ function localHost(host: string): boolean {
   return clean === "localhost" || clean === "::1" || /^127(?:\.\d{1,3}){3}$/.test(clean)
 }
 
-type RuntimeState = { inflight: number; draining: boolean; bodyBytes: number; concurrent: number; requestTimeoutMs: number; drainTimeoutMs: number; shutdown: Promise<void>; cancel: () => void }
+type RuntimeState = { inflight: number; draining: boolean; bodyBytes: number; concurrent: number; requestTimeoutMs: number; drainTimeoutMs: number; shutdown: Deferred.Deferred<void> }
 function admission(policy: Access.Policy | undefined, state: RuntimeState) {
   return HttpRouter.middleware<{ provides: Access.Current }>()(effect => Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
@@ -217,7 +219,7 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState) {
     }
     return yield* Effect.provideService(Effect.provideService(effect, HttpIncomingMessage.MaxBodySize, ByteSize.bytes(state.bodyBytes)), Access.Current, principal)
     })
-    const draining = Effect.as(Effect.promise(() => state.shutdown), HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 }))
+    const draining = Effect.as(Deferred.await(state.shutdown), HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 }))
     const timed = Effect.timeoutOrElse(Effect.raceFirst(Effect.interruptible(admitted), draining), { duration: state.requestTimeoutMs, orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })) })
     return yield* Effect.ensuring(timed, Effect.sync(() => { state.inflight-- }))
   }), { global: true })
@@ -238,9 +240,8 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     const stdio = stdioEnabled()
     const address = listenAddress(stdio ? "127.0.0.1:0" : process.env.GROOT_ADDR || "127.0.0.1:8080")
     const limit = (value: number | undefined, fallback: number) => { const result = value ?? fallback; if (!Number.isSafeInteger(result) || result <= 0) throw new Error("invalid runtime limit"); return result }
-    let cancel = () => {}
-    const shutdown = new Promise<void>(resolve => { cancel = resolve })
-    const state: RuntimeState = { shutdown, cancel, inflight: 0, draining: false, bodyBytes: limit(options.limits?.bodyBytes, 1048576), concurrent: limit(options.limits?.concurrent, 128), requestTimeoutMs: limit(options.limits?.requestTimeoutMs, 30000), drainTimeoutMs: limit(options.limits?.drainTimeoutMs, 10000) }
+    const shutdown = Deferred.makeUnsafe<void>()
+    const state: RuntimeState = { shutdown, inflight: 0, draining: false, bodyBytes: limit(options.limits?.bodyBytes, 1048576), concurrent: limit(options.limits?.concurrent, 128), requestTimeoutMs: limit(options.limits?.requestTimeoutMs, 30000), drainTimeoutMs: limit(options.limits?.drainTimeoutMs, 10000) }
     const readyTimeoutMs = limit(options.limits?.readyTimeoutMs, 1000)
     if (!stdio && !options.access && (!address.host || !localHost(address.host))) return yield* Effect.fail(new Error("non-loopback listener requires an access policy"))
     const reserved = (route: string) => ["/healthz", "/readyz", "/openapi.json", "/docs", "/mcp"].some(path => route === path || route.startsWith(path + "/"))
@@ -295,7 +296,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     const beginDrain = () => {
       state.draining = true
-      drainTimer ??= setTimeout(() => { state.cancel(); nativeServer.closeAllConnections() }, state.drainTimeoutMs)
+      drainTimer ??= setTimeout(() => { Deferred.doneUnsafe(state.shutdown, Effect.void); nativeServer.closeAllConnections() }, state.drainTimeoutMs)
       drainTimer.unref()
     }
     process.once("SIGTERM", beginDrain)
