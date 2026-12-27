@@ -6,8 +6,17 @@ import { unwrapLiteral } from "./fault-catalog.ts"
 // Contract export records policy presence from owned application source. It
 // never loads the policy module or invokes a verification callback.
 export function readProtectedAccess(root: string): boolean {
+  return readAccessKind(root) !== "none"
+}
+
+/** True only for statically verified Groot Heimdall factory declarations. */
+export function readHeimdallAccess(root: string): boolean {
+  return readAccessKind(root) === "heimdall"
+}
+
+function readAccessKind(root: string): "none" | "other" | "heimdall" {
   const file = path.join(root, "src/bootstrap/application.ts")
-  if (!fs.existsSync(file)) return false
+  if (!fs.existsSync(file)) return "none"
   const program = ts.createProgram([file], { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext, noEmit: true })
   const source = program.getSourceFile(file)
   if (!source) throw new Error("application source cannot be read")
@@ -40,7 +49,7 @@ export function readProtectedAccess(root: string): boolean {
     throw new Error("unsupported static application access declaration")
   const properties = definition.properties.filter(property => "name" in property && property.name &&
     (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === "access")
-  if (!properties.length) return false
+  if (!properties.length) return "none"
   const property = properties[0]!
   const declared = ts.isPropertyAssignment(property) ? property.initializer :
     ts.isShorthandPropertyAssignment(property) ? property.name : undefined
@@ -61,12 +70,12 @@ export function readProtectedAccess(root: string): boolean {
     return resolve(declaration.initializer, seen)
   }
   const policy = resolve(declared)
-  if (ts.isObjectLiteralExpression(policy)) return true
+  if (ts.isObjectLiteralExpression(policy)) return "other"
   if (ts.isCallExpression(policy) && ts.isPropertyAccessExpression(policy.expression) &&
       !policy.questionDotToken && !policy.expression.questionDotToken &&
       ts.isIdentifier(policy.expression.expression) && runtimeImport(policy.expression.expression, "Access") &&
       ["heimdall", "heimdallWithBackend"].includes(policy.expression.name.text) &&
-      policy.arguments.length === 2 && policy.arguments.every(argument => !ts.isSpreadElement(argument))) return true
-  if (ts.isIdentifier(policy) && policy.text === "undefined" && !checker.getSymbolAtLocation(policy)?.valueDeclaration) return false
+      policy.arguments.length === 2 && policy.arguments.every(argument => !ts.isSpreadElement(argument))) return "heimdall"
+  if (ts.isIdentifier(policy) && policy.text === "undefined" && !checker.getSymbolAtLocation(policy)?.valueDeclaration) return "none"
   throw new Error("application access requires an explicit policy object or constant")
 }

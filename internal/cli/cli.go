@@ -58,7 +58,7 @@ const usage = `Usage:
   groot wire
   groot check [--json]
   groot access heimdall [--json]
-  groot access heimdall --check FILE [--json]
+  groot access heimdall --check FILE [--manifest FILE] [--json]
   groot test [--provider FAMILY=CANDIDATE | --all-providers]
   groot config list|schema|sync|validate|explain KEY|diff ENV ENV [--json] [--env ENV]
   groot dev [--transport http|mcp|http,mcp] [--mcp-mode http|stdio]
@@ -160,7 +160,7 @@ func Run(args []string) error {
 		if err := verifyPinnedRuntime(manifest); err != nil {
 			return err
 		}
-		if err := checkWiringPresence(manifest.Language, false); err != nil {
+		if err := checkStartupInputs(manifest.Language, false); err != nil {
 			return err
 		}
 		evidence, err := modelEvidence{}.checkAuthoredModel(".", manifest.Language)
@@ -205,7 +205,7 @@ func Run(args []string) error {
 		}
 		var evidence modelEvidence
 		if args[0] != "wire" {
-			if err := checkWiringPresence(manifest.Language, asJSON); err != nil {
+			if err := checkStartupInputs(manifest.Language, asJSON); err != nil {
 				return err
 			}
 			// Report authored errors first even when the backend cannot

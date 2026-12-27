@@ -131,6 +131,15 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 // AccessOperations projects canonical HTTP and MCP permissions without
 // invoking registration functions or executing any application code.
 func AccessOperations(root string) ([]string, error) {
+	return accessOperations(root, false)
+}
+
+// HeimdallOperations requires a statically declared Heimdall access policy.
+func HeimdallOperations(root string) ([]string, error) {
+	return accessOperations(root, true)
+}
+
+func accessOperations(root string, requireHeimdall bool) ([]string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -139,9 +148,19 @@ func AccessOperations(root string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	src := declarations.SourceReader{Loader: new(source.Loader)}
+	if requireHeimdall {
+		app, err := src.ReadApplication(root)
+		if err != nil {
+			return nil, err
+		}
+		if !app.HeimdallAccess {
+			return nil, errors.New("application does not declare a Heimdall access policy")
+		}
+	}
 	manifest.Transports.HTTP.Enabled = true
 	manifest.Transports.MCP.Enabled = true
-	plan, err := inspect(root, manifest, "", declarations.SourceReader{Loader: new(source.Loader)}, true)
+	plan, err := inspect(root, manifest, "", src, true)
 	if err != nil {
 		return nil, err
 	}

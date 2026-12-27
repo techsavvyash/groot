@@ -1,22 +1,25 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 
 	gocontracts "github.com/techsavvyash/groot/backends/go/contracts"
 	"github.com/techsavvyash/groot/internal/backendprotocol"
+	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
 const accessUsage = `Usage:
   groot access heimdall [--json]
-  groot access heimdall --check FILE [--json]`
+  groot access heimdall --check FILE [--manifest FILE] [--json]`
 
 var (
 	accessOperationID  = regexp.MustCompile(`^operation:[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)+$`)
@@ -24,8 +27,9 @@ var (
 )
 
 type accessOptions struct {
-	file string
-	json bool
+	file     string
+	manifest string
+	json     bool
 }
 
 func parseAccess(args []string) (accessOptions, error) {
@@ -40,15 +44,22 @@ func parseAccess(args []string) (accessOptions, error) {
 				return options, errors.New(accessUsage)
 			}
 			options.json = true
-		case "--check":
+		case "--check", "--manifest":
+			target := &options.file
+			if args[i] == "--manifest" {
+				target = &options.manifest
+			}
 			i++
-			if options.file != "" || i >= len(args) || args[i] == "" || args[i] == "--json" || args[i] == "--check" {
+			if *target != "" || i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "--") {
 				return options, errors.New(accessUsage)
 			}
-			options.file = args[i]
+			*target = args[i]
 		default:
 			return options, errors.New(accessUsage)
 		}
+	}
+	if options.manifest != "" && options.file == "" {
+		return options, errors.New(accessUsage)
 	}
 	return options, nil
 }
@@ -63,7 +74,7 @@ func runAccess(args []string) error {
 	if err != nil {
 		return err
 	}
-	operations, err := accessOperations(".")
+	operations, err := accessOperations(".", false)
 	if err != nil {
 		return err
 	}
@@ -79,6 +90,18 @@ func runAccess(args []string) error {
 		return err
 	}
 	report := compareHeimdallPermissions(operations, permissions)
+	if options.manifest != "" {
+		catalog, err := readPermissionCatalog(options.manifest)
+		if err != nil {
+			return err
+		}
+		for _, id := range operations {
+			if permission, ok := permissions[id]; ok && validPermission(permission) && !catalog[permission] {
+				report.Undeclared = append(report.Undeclared, id)
+				report.Valid = false
+			}
+		}
+	}
 	if options.json {
 		if err := writeConfigJSON(report); err != nil {
 			return err
@@ -92,6 +115,9 @@ func runAccess(args []string) error {
 		for _, operation := range report.Invalid {
 			fmt.Printf("Invalid Heimdall permission for %s\n", operation)
 		}
+		for _, operation := range report.Undeclared {
+			fmt.Printf("Permission absent from product manifest for %s\n", operation)
+		}
 		if report.StaleCount > 0 {
 			fmt.Printf("Stale permission entries: %d\n", report.StaleCount)
 		}
@@ -102,13 +128,17 @@ func runAccess(args []string) error {
 	return nil
 }
 
-func accessOperations(root string) ([]string, error) {
+func accessOperations(root string, requirePolicy bool) ([]string, error) {
 	manifest, err := project.Load(root)
 	if err != nil {
 		return nil, err
 	}
 	if manifest.Language == "go" {
-		ids, err := gocontracts.AccessOperations(root)
+		inventory := gocontracts.AccessOperations
+		if requirePolicy {
+			inventory = gocontracts.HeimdallOperations
+		}
+		ids, err := inventory(root)
 		if err != nil {
 			return nil, errors.New("could not recover Go access operations; use explicit native registrations with canonical operation IDs and run groot wire")
 		}
@@ -118,7 +148,11 @@ func accessOperations(root string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := backendprotocol.Call(framework, "access-operations", root)
+	capability := "access-operations"
+	if requirePolicy {
+		capability = "heimdall-operations"
+	}
+	data, err := backendprotocol.Call(framework, capability, root)
 	if err != nil {
 		return nil, errors.New("could not recover TypeScript access operations; use a current toolkit and run groot wire")
 	}
@@ -146,17 +180,34 @@ func validateAccessOperations(ids []string) ([]string, error) {
 	return ids, nil
 }
 
-func readHeimdallPermissions(path string) (map[string]string, error) {
+const permissionFileLimit = 1 << 20
+
+func readPermissionDocument(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > permissionFileLimit {
+		return nil, errors.New("expected a regular Heimdall JSON file of at most 1 MiB")
+	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, errors.New("could not open Heimdall permission map")
+		return nil, errors.New("could not open Heimdall JSON file")
 	}
 	defer file.Close()
-	const limit = 1024 * 1024
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || len(data) > limit {
-		return nil, errors.New("could not read Heimdall permission map; maximum size is 1 MiB")
+	data, err := io.ReadAll(io.LimitReader(file, permissionFileLimit+1))
+	if err != nil || len(data) > permissionFileLimit {
+		return nil, errors.New("could not read Heimdall JSON file within the 1 MiB limit")
 	}
+	return data, nil
+}
+
+func readHeimdallPermissions(path string) (map[string]string, error) {
+	data, err := readPermissionDocument(path)
+	if err != nil {
+		return nil, err
+	}
+	return parseHeimdallPermissions(data)
+}
+
+func parseHeimdallPermissions(data []byte) (map[string]string, error) {
 	var properties map[string]any
 	if err := irjson.Decode(data, &properties); err != nil || properties == nil {
 		return nil, errors.New("expected one JSON permission map with unique keys and string values")
@@ -177,6 +228,7 @@ type heimdallPermissionReport struct {
 	Missing    []string `json:"missing"`
 	Invalid    []string `json:"invalid"`
 	StaleCount int      `json:"staleCount"`
+	Undeclared []string `json:"undeclared,omitempty"`
 }
 
 func compareHeimdallPermissions(operations []string, permissions map[string]string) heimdallPermissionReport {
@@ -186,7 +238,7 @@ func compareHeimdallPermissions(operations []string, permissions map[string]stri
 		switch {
 		case !present:
 			report.Missing = append(report.Missing, id)
-		case len(permission) > 128 || !heimdallPermission.MatchString(permission):
+		case !validPermission(permission):
 			report.Invalid = append(report.Invalid, id)
 		}
 		if present {
@@ -197,4 +249,92 @@ func compareHeimdallPermissions(operations []string, permissions map[string]stri
 	slices.Sort(report.Invalid)
 	report.Valid = len(report.Missing) == 0 && len(report.Invalid) == 0 && report.StaleCount == 0
 	return report
+}
+
+func validPermission(permission string) bool {
+	return len(permission) <= 128 && heimdallPermission.MatchString(permission)
+}
+
+// Check the vocabulary only. Full product validation and deployment binding
+// belong to Heimdall. Permission names and unknown input never enter diagnostics.
+func readPermissionCatalog(path string) (map[string]bool, error) {
+	data, err := readPermissionDocument(path)
+	if err != nil {
+		return nil, err
+	}
+	invalid := errors.New("expected a Heimdall v1 product manifest with unique permissions")
+	var document map[string]any
+	if err := irjson.Decode(data, &document); err != nil || document["schemaVersion"] != json.Number("1") {
+		return nil, invalid
+	}
+	values, ok := document["permissions"].([]any)
+	if !ok || len(values) == 0 {
+		return nil, invalid
+	}
+	catalog := make(map[string]bool, len(values))
+	for _, value := range values {
+		permission, ok := value.(string)
+		if !ok || !validPermission(permission) || catalog[permission] {
+			return nil, invalid
+		}
+		catalog[permission] = true
+	}
+	return catalog, nil
+}
+
+func heimdallMapPath(language string) string {
+	if language == "go" {
+		return "internal/bootstrap/heimdall.permissions.json"
+	}
+	return "src/bootstrap/heimdall.permissions.json"
+}
+
+// A checked-in bootstrap map opts into full coverage. Keep wire independent
+// so a developer can regenerate registrations before updating permissions.
+func checkStartupInputs(language string, asJSON bool) error {
+	if err := checkWiringPresence(language, asJSON); err != nil {
+		return err
+	}
+	path := heimdallMapPath(language)
+	if err := checkHeimdallMap(path); err != nil {
+		if asJSON {
+			if outputErr := writeConfigJSON([]map[string]string{{"rule": "GRT307", "file": path, "remediation": err.Error()}}); outputErr != nil {
+				return outputErr
+			}
+		}
+		return fmt.Errorf("GRT307 %s: %w", path, err)
+	}
+	return nil
+}
+
+func checkHeimdallMap(path string) error {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > permissionFileLimit {
+		return errors.New("use a regular project permission map of at most 1 MiB")
+	}
+	file, err := filetree.Read(root, path)
+	if err != nil || !file.Exists() || len(file.Data) > permissionFileLimit {
+		return errors.New("cannot read the project permission map")
+	}
+	permissions, err := parseHeimdallPermissions(file.Data)
+	if err != nil {
+		return err
+	}
+	operations, err := accessOperations(".", true)
+	if err != nil {
+		return errors.New("declare the Heimdall policy and run groot wire to verify native HTTP and MCP operations")
+	}
+	report := compareHeimdallPermissions(operations, permissions)
+	if !report.Valid {
+		return fmt.Errorf("run groot access heimdall --check %s to resolve %d missing, %d invalid and %d stale entries", path, len(report.Missing), len(report.Invalid), report.StaleCount)
+	}
+	return nil
 }

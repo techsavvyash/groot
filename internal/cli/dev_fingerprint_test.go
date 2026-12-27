@@ -39,6 +39,14 @@ func TestDevFingerprintIgnoresLogsAndDeploymentValues(t *testing.T) {
 	if err != nil || got == original {
 		t.Fatalf("source edit failed to change fingerprint: %v", err)
 	}
+	for _, language := range []string{"go", "typescript"} {
+		before := got
+		write(heimdallMapPath(language), "{}")
+		got, err = devFingerprint(dir, "config")
+		if err != nil || got == before {
+			t.Fatalf("%s permission map failed to change fingerprint: %v", language, err)
+		}
+	}
 }
 
 func TestDevProxyRejectsSpoofedForwarding(t *testing.T) {

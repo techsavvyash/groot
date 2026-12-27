@@ -263,7 +263,7 @@ func checkDevInPlace(manifest project.Manifest, launch launchOptions) error {
 	if err := verifyPinnedRuntime(manifest); err != nil {
 		return err
 	}
-	if err := checkWiringPresence(manifest.Language, false); err != nil {
+	if err := checkStartupInputs(manifest.Language, false); err != nil {
 		return err
 	}
 	var model modelquery.Record
@@ -684,7 +684,7 @@ func devBuildInput(path string) bool {
 	case ".go", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs":
 		return true
 	case ".json":
-		return strings.HasPrefix(path, "src/") || strings.HasPrefix(path, ".groot/runtime/")
+		return path == heimdallMapPath("go") || strings.HasPrefix(path, "src/") || strings.HasPrefix(path, ".groot/runtime/")
 	case ".mod", ".sum":
 		return strings.HasPrefix(path, ".groot/runtime/")
 	case ".yaml":

@@ -3,7 +3,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
-import { readProtectedAccess } from "../src/access-contract.ts"
+import { readHeimdallAccess, readProtectedAccess } from "../src/access-contract.ts"
 
 function fixture(run: (root: string, put: (file: string, content: string) => void) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-access-contract-"))
@@ -18,17 +18,21 @@ test("recognizes trusted Heimdall policy factories and existing explicit policie
     export const Application = G.application({access:A.heimdall(client, options)});
     throw Error("never execute source")`)
   assert.equal(readProtectedAccess(root),true)
+  assert.equal(readHeimdallAccess(root),true)
   put("src/bootstrap/access.ts",`import { Access as Auth } from "@groot/typescript-runtime";
     export const policy = Auth.heimdallWithBackend(backend, options);
     throw Error("never execute policy")`)
   app(`import { Groot } from "@groot/typescript-runtime"; import { policy as configured } from "./access.js";
     export const Application = Groot.application({access:configured})`)
   assert.equal(readProtectedAccess(root),true)
+  assert.equal(readHeimdallAccess(root),true)
   app(`import { Groot } from "@groot/typescript-runtime"; const policy = {authenticate(){},authorize(){}};
     export const Application = Groot.application({access:policy})`)
   assert.equal(readProtectedAccess(root),true)
+  assert.equal(readHeimdallAccess(root),false)
   app(`import { Groot } from "@groot/typescript-runtime"; export const Application = Groot.application({access:undefined})`)
   assert.equal(readProtectedAccess(root),false)
+  assert.equal(readHeimdallAccess(root),false)
 }))
 
 test("rejects impostor or dynamically selected policies", () => fixture((root,put) => {
@@ -43,7 +47,7 @@ test("rejects impostor or dynamically selected policies", () => fixture((root,pu
     `import { Groot } from "@groot/typescript-runtime"; export const Application = Groot.application({access:choosePolicy()})`,
     `import { Groot } from "@groot/typescript-runtime"; export const Application = Groot.application({access:{}, ...dynamic})`,
     `import { Groot } from "@groot/typescript-runtime"; export const Application = Groot.application({[dynamic]:{}})`,
-  ]) { app(source); assert.throws(() => readProtectedAccess(root), /application access/,source) }
+  ]) { app(source); assert.throws(() => readProtectedAccess(root), /application access/,source); assert.throws(() => readHeimdallAccess(root),/application access/,source) }
   put("src/bootstrap/impostor.ts",`export const Access = {heimdall(){return {}}}`)
   app(`import { Groot } from "@groot/typescript-runtime"; import { Access } from "./impostor.js"; export const Application = Groot.application({access:Access.heimdall(client, options)})`)
   assert.throws(() => readProtectedAccess(root),/application access/)

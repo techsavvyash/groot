@@ -21,6 +21,7 @@ import (
 type Application struct {
 	Explicit        bool
 	ProtectedAccess bool
+	HeimdallAccess  bool
 	Name            string
 	ModulePaths     []string
 	Hosts           []string
@@ -142,13 +143,10 @@ func (r configReader) applicationRoot() (Application, error) {
 				result.ProtectedAccess = true
 				break
 			}
-			if call, ok := expression.(*ast.CallExpr); ok {
-				fn := typeutil.StaticCallee(r.TypesInfo, call)
-				if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == runtimePath+"/access/heimdall" &&
-					fn == fn.Pkg().Scope().Lookup("Must") {
-					result.ProtectedAccess = true
-					break
-				}
+			if call, ok := expression.(*ast.CallExpr); ok && r.heimdallFunction(call.Fun) == "Must" {
+				result.ProtectedAccess = true
+				result.HeimdallAccess = r.heimdallPolicy(call)
+				break
 			}
 			return result, r.fail(field.Value, "declare the access policy with an explicit addressable value or heimdallaccess.Must")
 		}
@@ -245,4 +243,55 @@ func (r configReader) applicationRoot() (Application, error) {
 		return result, err
 	}
 	return result, nil
+}
+
+// heimdallFunction recognizes package functions by their type-checker object.
+// Resolving a package-local alias also tracks it for assignment checking.
+func (r configReader) heimdallFunction(expression ast.Expr) string {
+	var symbol types.Object
+	switch value := r.resolve(expression).(type) {
+	case *ast.Ident:
+		symbol = r.TypesInfo.Uses[value]
+	case *ast.SelectorExpr:
+		symbol = r.TypesInfo.Uses[value.Sel]
+	}
+	fn, ok := symbol.(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != runtimePath+"/access/heimdall" || fn != fn.Pkg().Scope().Lookup(fn.Name()) {
+		return ""
+	}
+	return fn.Name()
+}
+
+func (r configReader) heimdallFactory(expression ast.Expr) bool {
+	call, ok := r.resolve(expression).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	name := r.heimdallFunction(call.Fun)
+	return name == "New" || name == "NewWithBackend"
+}
+
+func (r configReader) heimdallPolicy(must *ast.CallExpr) bool {
+	if len(must.Args) == 1 {
+		return r.heimdallFactory(must.Args[0])
+	}
+	if len(must.Args) != 2 {
+		return false
+	}
+	policy, policyOK := r.resolve(must.Args[0]).(*ast.Ident)
+	failure, failureOK := r.resolve(must.Args[1]).(*ast.Ident)
+	if !policyOK || !failureOK {
+		return false
+	}
+	// A multi-result package variable initializer stays a single initializer
+	// in the type checker. Both variables must come from the same call.
+	for _, init := range r.TypesInfo.InitOrder {
+		if len(init.Lhs) == 2 && init.Lhs[0] == r.TypesInfo.Uses[policy] &&
+			init.Lhs[1] == r.TypesInfo.Uses[failure] && r.heimdallFactory(init.Rhs) {
+			r.tracked[init.Lhs[0]] = true
+			r.tracked[init.Lhs[1]] = true
+			return true
+		}
+	}
+	return false
 }

@@ -15,6 +15,7 @@ const scripts = {
   "contracts-for-environment": "contracts-cli",
   "review-contracts": "review-contracts-cli",
   "access-operations": "access-operations-cli",
+  "heimdall-operations": "access-operations-cli",
 } as const
 const protocolVersion = 1
 const runtimeABI = (): number => JSON.parse(
@@ -40,6 +41,7 @@ function main() {
     throw new Error("invalid TypeScript backend protocol request")
   const script = scripts[operation as keyof typeof scripts]
   const args = [path.join(source, script + ".ts"), path.resolve(project)]
+  if (operation === "heimdall-operations") args.push("--require-heimdall")
   if (environment !== undefined) args.push(environment)
   const result = spawnSync(process.execPath, args, {
     encoding: "utf8",

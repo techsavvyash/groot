@@ -51,6 +51,9 @@ func TestNativeExportWithGroupedPorts(t *testing.T) {
 	if err := os.WriteFile(app, data, 0644); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := contracts.HeimdallOperations(root); err == nil || !strings.Contains(err.Error(), "does not declare a Heimdall access policy") {
+		t.Fatalf("permission preflight accepted an application without a Heimdall declaration: %v", err)
+	}
 	operations, err := contracts.AccessOperations(root)
 	if err != nil || !slices.Equal(operations, []string{"operation:payments/compare", "operation:payments/quote", "operation:payments/tax"}) {
 		t.Fatalf("unexpected native access operations: %v, %v", operations, err)

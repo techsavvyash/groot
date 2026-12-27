@@ -83,3 +83,71 @@ func TestHeimdallPermissionFileIsStrictAndReportsWithoutLeaking(t *testing.T) {
 		t.Fatalf("accepted map was reported invalid: %+v", got)
 	}
 }
+
+func TestHeimdallManifestPermissionCatalog(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "product.json")
+	read := func(text string) (map[string]bool, error) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return readPermissionCatalog(file)
+	}
+	for _, invalid := range []string{
+		`{"permissions":["invoice.read"]}`,
+		`{"schemaVersion":2,"permissions":["invoice.read"]}`,
+		`{"schemaVersion":1,"permissions":[]}`,
+		`{"schemaVersion":1,"permissions":["invoice.read","invoice.read"]}`,
+		`{"schemaVersion":1,"permissions":["invoice.read"],"permissions":["other"]}`,
+		`{"schemaVersion":1,"permissions":["private-value"]}`,
+		`{"schemaVersion":1,"permissions":[null]}`,
+	} {
+		if _, err := read(invalid); err == nil || strings.Contains(err.Error(), "private-value") {
+			t.Fatalf("invalid manifest was accepted or disclosed: %v", err)
+		}
+	}
+	if catalog, err := read(`{"schemaVersion":1,"productId":"books","permissions":["invoice.read","invoice.send"]}`); err != nil || len(catalog) != 2 || !catalog["invoice.read"] || !catalog["invoice.send"] {
+		t.Fatalf("manifest permission inventory = %v, %v", catalog, err)
+	}
+	args, err := parseAccess([]string{"heimdall", "--manifest", "manifest.json", "--check", "permissions.json", "--json"})
+	if err != nil || args.manifest != "manifest.json" || args.file != "permissions.json" || !args.json {
+		t.Fatalf("manifest options = %+v, %v", args, err)
+	}
+	for _, args := range [][]string{
+		{"heimdall", "--manifest", "manifest.json"},
+		{"heimdall", "--check", "a", "--manifest", "a", "--manifest", "b"},
+		{"heimdall", "--check", "--manifest", "a"},
+	} {
+		if _, err := parseAccess(args); err == nil {
+			t.Fatalf("accepted invalid flags %q", args)
+		}
+	}
+}
+
+func TestCanonicalHeimdallMapIsOptInAndConfined(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, lang := range []string{"go", "typescript"} {
+		path := heimdallMapPath(lang)
+		if err := checkHeimdallMap(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"private-value":null}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkHeimdallMap(path); err == nil || strings.Contains(err.Error(), "private-value") {
+			t.Fatalf("error on invalid map: %v", err)
+		}
+		if err := os.Rename(path, path+".elsewhere"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Base(path)+".elsewhere", path); err != nil {
+			t.Skip(err)
+		}
+		if err := checkHeimdallMap(path); err == nil || !strings.Contains(err.Error(), "regular") {
+			t.Fatalf("expected non-regular map rejection, got %v", err)
+		}
+	}
+}

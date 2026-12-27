@@ -60,10 +60,16 @@ var Application = groot.Application{
 	}
 	for _, tc := range []struct {
 		name, variables, access, diagnostic string
-		protected                           bool
+		protected, heimdall                 bool
 	}{
-		{name: "direct aliased import", access: trusted, protected: true},
-		{name: "local alias", variables: "var policy = " + trusted + "\nvar alias = policy", access: "alias", protected: true},
+		{name: "direct aliased import", access: trusted, protected: true, heimdall: true},
+		{name: "backend constructor", access: "auth.Must(auth.NewWithBackend(auth.Backend{}, auth.Options{}))", protected: true, heimdall: true},
+		{name: "aliases to package functions", variables: "var must = auth.Must\nvar factory = auth.New", access: "must(factory(sdkClient(), auth.Options{}))", protected: true, heimdall: true},
+		{name: "paired local results", variables: "var policy, policyErr = auth.New(sdkClient(), auth.Options{})\nvar chosen = policy", access: "auth.Must(chosen, policyErr)", protected: true, heimdall: true},
+		{name: "unrelated error", variables: "var policy, _ = auth.New(sdkClient(), auth.Options{})", access: "auth.Must(policy, nil)", protected: true},
+		{name: "generic policy", variables: "var policy access.Policy", access: "auth.Must(&policy, nil)", protected: true},
+		{name: "impersonator factory", variables: "func New() (*access.Policy, error) { return nil, nil }", access: "auth.Must(New())", protected: true},
+		{name: "local alias", variables: "var policy = " + trusted + "\nvar alias = policy", access: "alias", protected: true, heimdall: true},
 		{name: "existing address", variables: "var policy access.Policy", access: "&policy", protected: true},
 		{name: "explicit optional nil", access: "nil"},
 		{name: "impersonator", access: "Must(nil, nil)", diagnostic: "explicit addressable value or heimdallaccess.Must"},
@@ -79,7 +85,7 @@ var Application = groot.Application{
 				}
 				return
 			}
-			if err != nil || !app.Explicit || app.ProtectedAccess != tc.protected {
+			if err != nil || !app.Explicit || app.ProtectedAccess != tc.protected || app.HeimdallAccess != tc.heimdall {
 				t.Fatalf("unexpected application %+v, %v", app, err)
 			}
 		})

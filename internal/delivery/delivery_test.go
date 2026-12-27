@@ -18,7 +18,7 @@ func TestDigestIncludesDatabaseInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	for _, path := range []string{"node_modules/@groot/typescript-runtime/dist", "node_modules/@groot/typescript-storage/dist", "migrations", "storage"} {
+	for _, path := range []string{"node_modules/@groot/typescript-runtime/dist", "node_modules/@groot/typescript-storage/dist", "migrations", "storage", "src/bootstrap"} {
 		if err := root.MkdirAll(path, 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -26,7 +26,7 @@ func TestDigestIncludesDatabaseInputs(t *testing.T) {
 	if err := root.WriteFile("package.json", []byte(`{"dependencies":{"@groot/typescript-storage":"file:../storage"}}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"migrations/001_create.sql", "node_modules/@groot/typescript-storage/dist/index.js", "storage/postgres.sql"} {
+	for _, path := range []string{"migrations/001_create.sql", "node_modules/@groot/typescript-storage/dist/index.js", "storage/postgres.sql", "src/bootstrap/heimdall.permissions.json"} {
 		digest := func() string {
 			t.Helper()
 			var id string

@@ -14,8 +14,8 @@ test("access inventory matches actual composed roots and dependencies and fails 
     const root = path.join(scratch,"books")
     fs.cpSync(example,root,{recursive:true,filter:source=>!["node_modules","dist",".groot"].includes(path.basename(source))})
     fs.symlinkSync(path.join(example,"node_modules"),path.join(root,"node_modules"),"dir")
-    const request = () => {
-      const result = spawnSync(process.execPath,[protocol,"request","access-operations",root],{encoding:"utf8",maxBuffer:4*1024*1024})
+    const request = (operation = "access-operations") => {
+      const result = spawnSync(process.execPath,[protocol,"request",operation,root],{encoding:"utf8",maxBuffer:4*1024*1024})
       assert.equal(result.status,0,result.stderr)
       return JSON.parse(result.stdout) as {error?:string;payload?:string}
     }
@@ -25,6 +25,7 @@ test("access inventory matches actual composed roots and dependencies and fails 
       "operation:invoices/list-plans", "operation:invoices/plan-lister", "operation:invoices/plan-splitter",
       "operation:invoices/preview", "operation:invoices/preview-plan",
     ])
+    assert.match(request("heimdall-operations").error ?? "",/Heimdall/)
 
     const app = path.join(root,"src/bootstrap/application.ts")
     const originalApp = fs.readFileSync(app,"utf8")
@@ -33,10 +34,20 @@ test("access inventory matches actual composed roots and dependencies and fails 
     const protectedApp = request()
     assert.equal(protectedApp.error,undefined)
     assert.equal(protectedApp.payload,original.payload)
+    assert.match(request("heimdall-operations").error ?? "",/Heimdall/)
+
+    // The test example can have an older installed runtime pin. Static
+    // discovery must still never evaluate the trusted factory declaration.
+    fs.writeFileSync(path.join(root,"src/bootstrap/access.ts"),`import { Access as Auth } from "@groot/typescript-runtime"\n// @ts-ignore fixture may use an older runtime pin\nexport const policy = Auth.heimdallWithBackend(null, {})\nthrow new Error("PRIVATE_POLICY_CANARY")`)
+    const heimdall = request("heimdall-operations")
+    assert.equal(heimdall.error,undefined)
+    assert.equal(heimdall.payload,original.payload)
     fs.writeFileSync(app,originalApp)
 
     const transports = path.join(root,"src/bootstrap/transports.ts")
     const originalTransports = fs.readFileSync(transports,"utf8")
+    fs.writeFileSync(transports,originalTransports.replace("Groot, Http, Mcp", "Groot, Http, Mcp, Custom").replace("Mcp.transport([...Registrations_invoices_mcp])", 'Mcp.transport([...Registrations_invoices_mcp]), Custom.transport("external", customLayer)'))
+    assert.match(request().error ?? "",/cannot safely determine native access operations/)
     fs.writeFileSync(transports,originalTransports.replace("Http.transport([...Registrations_invoices_http])", "Http.transport(dynamicRegistrations)") + '\nconst PRIVATE_SOURCE_CANARY = "do-not-report"\n')
     const dynamic = request()
     assert.ok(dynamic.error)

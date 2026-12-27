@@ -44,7 +44,7 @@ func SourceDigest(root *os.Root, language string) (string, error) {
 			}
 			name := entry.Name()
 			extension := filepath.Ext(name)
-			if name != "groot.model.yaml" && extension != ".sql" && extension != ".go" && extension != ".ts" && extension != ".mts" &&
+			if name != "groot.model.yaml" && name != "heimdall.permissions.json" && extension != ".sql" && extension != ".go" && extension != ".ts" && extension != ".mts" &&
 				extension != ".cts" && extension != ".tsx" && extension != ".js" && extension != ".mjs" && extension != ".cjs" {
 				return nil
 			}
