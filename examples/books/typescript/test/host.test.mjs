@@ -66,7 +66,7 @@ test(
     assert.equal(result.status, 200)
     assert.deepEqual(await result.json(), { counts: [1, 3] })
     const spec = await (await fetch(base + "/openapi.json")).json()
-    assert.equal(spec.info.title, "books")
+    assert.equal(spec.info.title, JSON.parse(readFileSync("package.json", "utf8")).name)
     assert.equal(
       spec.paths["/v1/invoices/preview"].post.operationId,
       "previewInvoice",

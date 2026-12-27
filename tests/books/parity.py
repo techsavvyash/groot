@@ -282,6 +282,12 @@ def verify_postgres(cli, commands, projects):
         assert db.sql("SELECT payments FROM invoices_payment_plans ORDER BY payments") == "1\n3"
         db.sql("CREATE ROLE books_reader LOGIN; GRANT SELECT ON invoices_payment_plans TO books_reader")
         reader = admin.replace("groot_test@", "books_reader@")
+        # Exercise the tests shipped inside each application against the same
+        # read-only role as the detached services. Never pass the migration DSN.
+        test_env = {k: v for k, v in cli_env.items() if k != "GROOT_MIGRATION_DSN"}
+        test_env["GROOT_TEST_POSTGRES"] = reader
+        for project in projects:
+            subprocess.run([cli, "test"], cwd=project, env=test_env, check=True, timeout=300)
         assert reader != admin
         env = {"GROOT_INVOICES__CATALOG__PROVIDER": "postgres",
                "GROOT_INVOICES__POSTGRES__DSN": reader}

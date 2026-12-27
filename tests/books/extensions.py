@@ -69,7 +69,8 @@ def verify_live(command, contracts):
 def exercise(cli, parent, language):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "PG"))}
     env["GOWORK"] = "off"
-    project = parent / "books"
+    # Run the project's own tests under a non-default identity too.
+    project = parent / ("books-go" if language == "go" else "books-ts")
     run([cli, "new", project.name, "--template", "books", "--lang", language], parent, env)
 
     def groot(*args):
