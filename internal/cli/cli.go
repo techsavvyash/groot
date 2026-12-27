@@ -34,8 +34,8 @@ const usage = `Usage:
   groot generate error FEATURE/name --kind invalid|unavailable
   groot generate ... --dry-run [--json]
   groot refactor module FEATURE --layout compact|split
-  groot plan [application.yaml] [--json]
-  groot apply [application.yaml] [--expect ID] [--json]
+  groot plan [application.yaml] [--lang go|typescript] [--project NAME] [--module PATH] [--json]
+  groot apply [application.yaml] [--lang go|typescript] [--project NAME] [--module PATH] [--expect ID] [--json]
   groot inspect [--ir-version 1.0|2.0 | --full] [--env ENV] [--json]
   groot inspect module|service|provider|providers|workflow|errors|config [ID] [--json]
   groot inspect service ID --live [--json]

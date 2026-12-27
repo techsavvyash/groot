@@ -21,6 +21,7 @@ type planOptions struct {
 	DryRun bool
 	Expect string
 	Args   []string
+	Target planning.Application
 }
 
 func parsePlanOptions(args []string) (planOptions, error) {
@@ -32,6 +33,28 @@ func parsePlanOptions(args []string) (planOptions, error) {
 			options.JSON = true
 		case arg == "--dry-run":
 			options.DryRun = true
+		case arg == "--lang" || strings.HasPrefix(arg, "--lang="),
+			arg == "--project" || strings.HasPrefix(arg, "--project="),
+			arg == "--module" || strings.HasPrefix(arg, "--module="):
+			key, value, inline := strings.Cut(arg, "=")
+			if !inline {
+				i++
+				if i < len(args) {
+					value = args[i]
+				}
+			}
+			if value == "" || strings.HasPrefix(value, "-") {
+				return options, fmt.Errorf("%s requires a value", key)
+			}
+			field := map[string]*string{
+				"--lang":    &options.Target.Language,
+				"--project": &options.Target.Name,
+				"--module":  &options.Target.Module,
+			}[key]
+			if *field != "" {
+				return options, fmt.Errorf("duplicate %s", key)
+			}
+			*field = value
 		case arg == "--expect":
 			i++
 			if i == len(args) || args[i] == "" || strings.HasPrefix(args[i], "-") {
@@ -55,7 +78,7 @@ func runGeneration(args []string) error {
 	if err != nil {
 		return err
 	}
-	if options.Expect != "" {
+	if options.Expect != "" || options.Target != (planning.Application{}) {
 		return errors.New(usage)
 	}
 	step, err := parseGenerationStep(options.Args)
@@ -107,6 +130,9 @@ func runPlanCommand(command string, args []string) error {
 
 func runPlan(options planOptions, apply bool) error {
 	if len(options.Args) >= 2 {
+		if options.Target != (planning.Application{}) {
+			return errors.New("project overrides require an application YAML file")
+		}
 		step, err := parseGenerationStep(options.Args)
 		if err != nil {
 			return err
@@ -136,6 +162,9 @@ func runPlan(options planOptions, apply bool) error {
 	if err != nil {
 		return err
 	}
+	if err := options.selectTarget(&spec); err != nil {
+		return err
+	}
 	if spec.Application == nil {
 		return executePlan(options, spec.Steps, apply)
 	}
@@ -144,6 +173,35 @@ func runPlan(options planOptions, apply bool) error {
 		return err
 	}
 	return renderPlan(options, plan, apply)
+}
+
+func (options planOptions) selectTarget(spec *planning.Spec) error {
+	target := options.Target
+	if target == (planning.Application{}) {
+		return nil
+	}
+	if spec.Application == nil {
+		return errors.New("project overrides require an application declaration")
+	}
+	app := *spec.Application
+	if target.Name != "" {
+		app.Name = target.Name
+	}
+	if target.Language != "" {
+		app.Language = target.Language
+		// An input file can declare a Go module and still target Effect.
+		if app.Language == "typescript" {
+			app.Module = ""
+		}
+	}
+	if target.Module != "" {
+		app.Module = target.Module
+	}
+	if err := app.Validate(); err != nil {
+		return err
+	}
+	spec.Application = &app
+	return nil
 }
 
 func executePlan(options planOptions, steps []planning.Step, apply bool) error {
@@ -176,8 +234,32 @@ func renderPlan(options planOptions, plan planning.Plan, apply bool) error {
 	}
 	if len(plan.Files) == 0 {
 		fmt.Println("No changes")
+	} else if plan.CreatesProject {
+		if apply {
+			fmt.Printf("\nCreated %s (%s). Run cd %s && groot dev\n", plan.Project, plan.Language, plan.Project)
+		} else {
+			fmt.Printf("\nReviewed target %s (%s)\n%s\n", plan.Project, plan.Language, options.applyCommand(plan.ID))
+		}
 	}
 	return nil
+}
+
+func (options planOptions) applyCommand(id string) string {
+	args := []string{"groot", "apply"}
+	if len(options.Args) == 1 {
+		// Quote even a filename containing spaces or shell metacharacters.
+		args = append(args, "'"+strings.ReplaceAll(options.Args[0], "'", "'\\''")+"'")
+	}
+	if options.Target.Language != "" {
+		args = append(args, "--lang", options.Target.Language)
+	}
+	if options.Target.Name != "" {
+		args = append(args, "--project", options.Target.Name)
+	}
+	if options.Target.Module != "" {
+		args = append(args, "--module", options.Target.Module)
+	}
+	return strings.Join(append(args, "--expect", id), " ")
 }
 
 type planRunner struct {

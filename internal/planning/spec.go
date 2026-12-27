@@ -32,6 +32,20 @@ type Application struct {
 	Module   string `yaml:"module,omitempty"`
 }
 
+// Validate also applies to an effective target selected at the command line.
+func (app Application) Validate() error {
+	if !validSlug(app.Name) {
+		return errors.New("application name must be a lowercase slug of at most 64 characters")
+	}
+	if app.Language != "go" && app.Language != "typescript" {
+		return errors.New("application language must be go or typescript")
+	}
+	if app.Module != "" && (app.Language != "go" || module.CheckPath(app.Module) != nil) {
+		return errors.New("application module must be a valid module path for a Go project")
+	}
+	return nil
+}
+
 // Spec contains the same ordered native steps for new and existing projects.
 type Spec struct {
 	Application *Application
@@ -256,10 +270,10 @@ func ParseApplication(data []byte) (Spec, error) {
 	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
 		return Spec{}, errors.New("application.yaml must contain a single document")
 	}
-	if app := spec.Application; app != nil && (!validSlug(app.Name) ||
-		(app.Language != "go" && app.Language != "typescript") || app.Module != "" &&
-		(app.Language != "go" || module.CheckImportPath(app.Module) != nil || strings.HasPrefix(app.Module, "-"))) {
-		return Spec{}, errors.New("application requires a valid project name and language, with an optional Go module path")
+	if spec.Application != nil {
+		if err := spec.Application.Validate(); err != nil {
+			return Spec{}, err
+		}
 	}
 	steps, err := spec.steps()
 	return Spec{Application: spec.Application, Steps: steps}, err
