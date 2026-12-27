@@ -2,6 +2,7 @@
 package source
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -21,7 +22,59 @@ const moduleHint = "check go.mod and run go mod tidy"
 // Load guards against package discovery returning an empty or partial result
 // without an error. Callers inspect Package.Errors in their own context.
 func Load(root string, patterns ...string) ([]*packages.Package, error) {
-	return load(&packages.Config{Dir: root, Mode: packages.LoadSyntax}, patterns)
+	return new(Loader).Load(root, patterns...)
+}
+
+// Loader reuses successful package reads within one read-only pass. The zero
+// value is ready to use. Discard it before mutating sources or changing the
+// build environment. It is sequential and the packages must be treated as
+// read-only. Each caller owns its result slice.
+type Loader struct {
+	ctx    context.Context
+	loaded map[loadKey][]*packages.Package
+}
+
+type loadKey struct {
+	root     string
+	patterns string
+}
+
+func NewLoader(ctx context.Context) *Loader {
+	return &Loader{ctx: ctx}
+}
+
+func (l *Loader) Context() context.Context {
+	if l.ctx != nil {
+		return l.ctx
+	}
+	return context.Background()
+}
+
+func (l *Loader) Load(root string, patterns ...string) ([]*packages.Package, error) {
+	if err := l.Context().Err(); err != nil {
+		return nil, err
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	key := loadKey{root: root, patterns: fmt.Sprintf("%q", patterns)}
+	if cached, ok := l.loaded[key]; ok {
+		return slices.Clone(cached), nil
+	}
+	pkgs, err := load(&packages.Config{Dir: root, Mode: packages.LoadSyntax, Context: l.Context()}, patterns)
+	if cancelled := l.Context().Err(); cancelled != nil {
+		return nil, cancelled
+	}
+	if err == nil && len(pkgs) > 0 && !slices.ContainsFunc(pkgs, func(pkg *packages.Package) bool {
+		return len(pkg.Errors) > 0 || pkg.IllTyped || Ready(pkg) != nil
+	}) {
+		if l.loaded == nil {
+			l.loaded = make(map[loadKey][]*packages.Package)
+		}
+		l.loaded[key] = slices.Clone(pkgs)
+	}
+	return pkgs, err
 }
 
 // LoadCaptured returns project source bytes corresponding to the typed syntax.

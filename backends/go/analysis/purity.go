@@ -10,7 +10,7 @@ import (
 	"github.com/techsavvyash/groot/backends/go/source"
 )
 
-func domainPurity(root string, graph map[string]pkg) ([]Diagnostic, error) {
+func domainPurity(root string, graph map[string]pkg, loader *source.Loader) ([]Diagnostic, error) {
 	var patterns []string
 	for _, pkg := range graph {
 		if pkg.layer().name == "domain" {
@@ -21,7 +21,7 @@ func domainPurity(root string, graph map[string]pkg) ([]Diagnostic, error) {
 		return nil, nil
 	}
 	slices.Sort(patterns)
-	packages, err := source.Load(root, patterns...)
+	packages, err := loader.Load(root, patterns...)
 	if err != nil {
 		return nil, err
 	}

@@ -49,14 +49,24 @@ type NativeDependency struct {
 	Pointer       bool
 }
 
+// SourceReader shares Go package evidence across declaration queries in a
+// single read-only pass.
+type SourceReader struct {
+	*source.Loader
+}
+
 // Read checks explicit module.go entry points in feature order. Legacy features
 // with only Wire declarations must remain usable during migration.
 func Read(dir string) ([]Module, error) {
+	return (SourceReader{new(source.Loader)}).Read(dir)
+}
+
+func (src SourceReader) Read(dir string) ([]Module, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	app, err := ReadApplication(root)
+	app, err := src.ReadApplication(root)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +108,7 @@ func Read(dir string) ([]Module, error) {
 		}
 		return nil, nil
 	}
-	pkgs, err := source.Load(root, patterns...)
+	pkgs, err := src.Load(root, patterns...)
 	if err != nil {
 		return nil, err
 	}

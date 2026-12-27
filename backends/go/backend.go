@@ -16,6 +16,7 @@ import (
 	check "github.com/techsavvyash/groot/backends/go/analysis"
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	scaffold "github.com/techsavvyash/groot/backends/go/generators"
+	"github.com/techsavvyash/groot/backends/go/source"
 )
 
 func New(name, path, local string) error { return scaffold.New(name, path, local) }
@@ -46,14 +47,15 @@ func VerifyAt(root string, update bool) []check.Diagnostic {
 }
 
 func VerifyAtContext(ctx context.Context, root string, update bool) []check.Diagnostic {
-	diagnostics, err := check.Scan(root)
+	loader := source.NewLoader(ctx)
+	diagnostics, err := check.ScanWithLoader(root, loader)
 	if err != nil {
 		if graph := declarationDiagnostics(root, err); len(graph) > 0 {
 			return graph
 		}
 		return []check.Diagnostic{{Rule: "GRT100", Remediation: err.Error()}}
 	} else if len(diagnostics) == 0 {
-		if err = wire(ctx, root, update); err != nil {
+		if err = wire(ctx, root, update, loader); err != nil {
 			var native *wireFailure
 			graph := declarationDiagnostics(root, err)
 			if len(graph) == 0 && errors.As(err, &native) {
@@ -97,11 +99,11 @@ func serviceRoot(root string) error {
 	return nil
 }
 
-func wire(ctx context.Context, root string, update bool) error {
+func wire(ctx context.Context, root string, update bool, loader *source.Loader) error {
 	if err := serviceRoot(root); err != nil {
 		return err
 	}
-	if err := scaffold.Injector(root, update); err != nil {
+	if err := scaffold.InjectorWithLoader(root, update, loader); err != nil {
 		return err
 	}
 	action := "diff"

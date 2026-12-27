@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
+	"github.com/techsavvyash/groot/backends/go/source"
 )
 
 type Diagnostic struct {
@@ -151,11 +152,17 @@ func (l layer) chain(path string, graph map[string]pkg) []string {
 // Scan checks the production sources selected by the Go toolchain. Never
 // return a clean result when the underlying package graph cannot be loaded.
 func Scan(dir string) ([]Diagnostic, error) {
+	return ScanWithLoader(dir, new(source.Loader))
+}
+
+// ScanWithLoader shares successful type-checked packages with the caller's pre-write pass.
+func ScanWithLoader(dir string, loader *source.Loader) ([]Diagnostic, error) {
+	src := declarations.SourceReader{Loader: loader}
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("go", "list", "-deps", "-json=Dir,ImportPath,Name,Imports,GoFiles,CgoFiles,Module", "./...")
+	cmd := exec.CommandContext(loader.Context(), "go", "list", "-deps", "-json=Dir,ImportPath,Name,Imports,GoFiles,CgoFiles,Module", "./...")
 	cmd.Dir = root
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -177,7 +184,7 @@ func Scan(dir string) ([]Diagnostic, error) {
 	}
 	result := []Diagnostic{}
 	readModules := sync.OnceValues(func() (map[string]declarations.Module, error) {
-		modules, err := declarations.Read(root)
+		modules, err := src.Read(root)
 		if err != nil {
 			return nil, err
 		}
@@ -236,14 +243,14 @@ func Scan(dir string) ([]Diagnostic, error) {
 	if len(result) != 0 {
 		return result, nil
 	}
-	purity, err := domainPurity(root, graph)
+	purity, err := domainPurity(root, graph, loader)
 	if err != nil || len(purity) > 0 {
 		return purity, err
 	}
-	duplicates, err := registrations(root, graph)
+	duplicates, err := registrations(root, graph, src)
 	if err != nil {
 		return nil, err
 	}
-	faults, err := validateFaults(root, graph)
+	faults, err := validateFaults(root, graph, loader)
 	return append(append(result, duplicates...), faults...), err
 }

@@ -23,7 +23,11 @@ const configPackage = runtimePath + "/config"
 
 // ConfigFeatures identifies features with a reserved Config declaration.
 func ConfigFeatures(dir string) ([]string, error) {
-	patterns, err := applicationConfigPatterns(dir)
+	return (SourceReader{new(source.Loader)}).ConfigFeatures(dir)
+}
+
+func (src SourceReader) ConfigFeatures(dir string) ([]string, error) {
+	patterns, err := src.applicationConfigPatterns(dir)
 	for index, pattern := range patterns {
 		patterns[index] = strings.TrimPrefix(pattern, "./internal/")
 	}
@@ -34,7 +38,11 @@ func ConfigFeatures(dir string) ([]string, error) {
 // Type checking resolves imported aliases and constants, without executing any
 // package initializers.
 func ReadConfig(dir string) ([]config.Definition, error) {
-	return readConfig(dir, nil)
+	return (SourceReader{new(source.Loader)}).ReadConfig(dir)
+}
+
+func (src SourceReader) ReadConfig(dir string) ([]config.Definition, error) {
+	return src.readConfig(dir, nil)
 }
 
 // ConfigBinding identifies an immutable package-level key handle used by a
@@ -44,21 +52,25 @@ type ConfigBinding struct{ Package, Name string }
 // ReadConfigBindings returns exact source bindings for named configuration keys.
 // A handle bound under multiple names has no unique key.
 func ReadConfigBindings(dir string) ([]config.Definition, map[ConfigBinding]string, error) {
+	return (SourceReader{new(source.Loader)}).ReadConfigBindings(dir)
+}
+
+func (src SourceReader) ReadConfigBindings(dir string) ([]config.Definition, map[ConfigBinding]string, error) {
 	bindings := make(map[ConfigBinding]string)
-	definitions, err := readConfig(dir, bindings)
+	definitions, err := src.readConfig(dir, bindings)
 	return definitions, bindings, err
 }
 
-func readConfig(dir string, bindings map[ConfigBinding]string) ([]config.Definition, error) {
+func (src SourceReader) readConfig(dir string, bindings map[ConfigBinding]string) ([]config.Definition, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	patterns, err := applicationConfigPatterns(root)
+	patterns, err := src.applicationConfigPatterns(root)
 	if err != nil || len(patterns) == 0 {
 		return []config.Definition{}, err
 	}
-	pkgs, err := source.Load(root, patterns...)
+	pkgs, err := src.Load(root, patterns...)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +89,7 @@ func readConfig(dir string, bindings map[ConfigBinding]string) ([]config.Definit
 		if obj == nil || filepath.Base(pkg.Fset.PositionFor(obj.Pos(), false).Filename) != "config.go" {
 			continue
 		}
-		r := packageConfigReader(pkg, root)
+		r := src.packageConfigReader(pkg, root)
 		r.bindings = bindings
 		feature := filepath.Base(filepath.Dir(pkg.Fset.PositionFor(obj.Pos(), false).Filename))
 		fields, err := r.readGroup(obj, feature)
@@ -111,7 +123,7 @@ func readConfig(dir string, bindings map[ConfigBinding]string) ([]config.Definit
 		}
 	}
 
-	results, err = resolveFamilyConfig(root, results, groups, families)
+	results, err = src.resolveFamilyConfig(root, results, groups, families)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +135,7 @@ func readConfig(dir string, bindings map[ConfigBinding]string) ([]config.Definit
 	return results, nil
 }
 
-func packageConfigReader(pkg *packages.Package, root string) configReader {
+func (src SourceReader) packageConfigReader(pkg *packages.Package, root string) configReader {
 	base := reader{Package: pkg, root: root, values: make(map[types.Object]ast.Expr), seen: make(map[string]string)}
 	for _, initializer := range pkg.TypesInfo.InitOrder {
 		if len(initializer.Lhs) == 1 {
@@ -132,6 +144,7 @@ func packageConfigReader(pkg *packages.Package, root string) configReader {
 	}
 	return configReader{
 		reader:     base,
+		source:     src,
 		tracked:    make(map[types.Object]bool),
 		keys:       make(map[*ast.CallExpr]string),
 		conditions: make(map[int]*ast.CallExpr),
@@ -165,7 +178,7 @@ func (r *configReader) readGroup(obj types.Object, feature string) ([]config.Def
 
 type configGroupRef struct{ pkg, name string }
 
-func resolveFamilyConfig(root string, definitions []config.Definition, groups map[configGroupRef][]config.Definition, families []Family) ([]config.Definition, error) {
+func (src SourceReader) resolveFamilyConfig(root string, definitions []config.Definition, groups map[configGroupRef][]config.Definition, families []Family) ([]config.Definition, error) {
 	indices := make(map[string]int, len(definitions))
 	for index, def := range definitions {
 		indices[def.Key] = index
@@ -184,7 +197,7 @@ func resolveFamilyConfig(root string, definitions []config.Definition, groups ma
 			fields, found := groups[ref]
 			if !found {
 				var err error
-				fields, err = loadCandidateConfig(root, ref)
+				fields, err = src.loadCandidateConfig(root, ref)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", family.Source, err)
 				}
@@ -213,8 +226,8 @@ func resolveFamilyConfig(root string, definitions []config.Definition, groups ma
 	return definitions, nil
 }
 
-func loadCandidateConfig(root string, ref configGroupRef) ([]config.Definition, error) {
-	pkgs, err := source.Load(root, ref.pkg)
+func (src SourceReader) loadCandidateConfig(root string, ref configGroupRef) ([]config.Definition, error) {
+	pkgs, err := src.Load(root, ref.pkg)
 	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) != 0 {
 		return nil, fmt.Errorf("candidate configuration package could not be loaded; check go.mod and run go mod tidy")
 	}
@@ -226,16 +239,16 @@ func loadCandidateConfig(root string, ref configGroupRef) ([]config.Definition, 
 	if obj == nil {
 		return nil, fmt.Errorf("candidate configuration group could not be found")
 	}
-	r := packageConfigReader(pkg, root)
+	r := src.packageConfigReader(pkg, root)
 	return r.readGroup(obj, "")
 }
 
-func applicationConfigPatterns(root string) ([]string, error) {
+func (src SourceReader) applicationConfigPatterns(root string) ([]string, error) {
 	patterns, err := configPatterns(root)
 	if err != nil || len(patterns) == 0 {
 		return patterns, err
 	}
-	app, err := ReadApplication(root)
+	app, err := src.ReadApplication(root)
 	if err != nil || !app.Explicit {
 		return patterns, err
 	}
@@ -292,6 +305,7 @@ func configPatterns(root string) ([]string, error) {
 
 type configReader struct {
 	reader
+	source     SourceReader
 	tracked    map[types.Object]bool
 	keys       map[*ast.CallExpr]string
 	conditions map[int]*ast.CallExpr
@@ -399,7 +413,7 @@ func (r configReader) externalKey(expr ast.Expr) (types.Object, bool) {
 }
 
 func (r configReader) readExternalKey(ref types.Object, prefix string) ([]config.Definition, error) {
-	pkgs, err := source.Load(r.root, ref.Pkg().Path())
+	pkgs, err := r.source.Load(r.root, ref.Pkg().Path())
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +424,7 @@ func (r configReader) readExternalKey(ref types.Object, prefix string) ([]config
 	if err := source.Ready(pkg); err != nil {
 		return nil, err
 	}
-	foreign := packageConfigReader(pkg, r.root)
+	foreign := r.source.packageConfigReader(pkg, r.root)
 	symbol := pkg.Types.Scope().Lookup(ref.Name())
 	expr := foreign.values[symbol]
 	if expr == nil {

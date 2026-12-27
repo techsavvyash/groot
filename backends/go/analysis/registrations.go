@@ -78,8 +78,8 @@ func descriptor(info *types.Info, expr ast.Expr) map[string]string {
 	return fields
 }
 
-func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
-	app, err := declarations.ReadApplication(root)
+func registrations(root string, graph map[string]pkg, src declarations.SourceReader) ([]Diagnostic, error) {
+	app, err := src.ReadApplication(root)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	if len(services) == 0 {
 		return nil, nil
 	}
-	pkgs, err := source.Load(root, slices.Sorted(maps.Keys(services))...)
+	pkgs, err := src.Load(root, slices.Sorted(maps.Keys(services))...)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	var reachable map[*ast.CallExpr]bool
 	var protected map[*ast.CallExpr][]string
 	if app.Explicit {
-		modules, err := declarations.Read(root)
+		modules, err := src.Read(root)
 		if err != nil {
 			return nil, err
 		}

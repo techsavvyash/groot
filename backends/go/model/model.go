@@ -51,7 +51,7 @@ type reader struct {
 // Inspect extracts validated native declarations and annotates unsupported
 // evidence. Configuration and application metadata are supplied by the caller.
 func Inspect(root string) (map[string]any, error) {
-	reader, err := inspect(root, nil, "./...")
+	reader, err := inspect(root, nil, "./...", new(source.Loader))
 	if err != nil {
 		return nil, err
 	}
@@ -60,42 +60,44 @@ func Inspect(root string) (map[string]any, error) {
 
 // ErrorContracts returns public declarations for native HTTP and MCP responses.
 func ErrorContracts(root string) ([]fault.OperationContract, error) {
-	// The fault projection feeds Wire generation, which must be able to repair
-	// an injector compiled against older port or provider declarations.
-	reader, err := inspect(root, nil, "./internal/...")
-	if err != nil {
-		return nil, err
-	}
-	return reader.errorContracts, nil
+	return ErrorContractsWithLoader(root, nil, new(source.Loader))
 }
 
 // ErrorContractsForTransports projects public failures for enabled native hosts.
 func ErrorContractsForTransports(root string, profile project.Transports) ([]fault.OperationContract, error) {
-	reader, err := inspect(root, &profile, "./internal/...")
+	return ErrorContractsWithLoader(root, &profile, new(source.Loader))
+}
+
+// ErrorContractsWithLoader shares the caller's read-only package evidence.
+func ErrorContractsWithLoader(root string, profile *project.Transports, loader *source.Loader) ([]fault.OperationContract, error) {
+	// The fault projection feeds Wire generation, which must be able to repair
+	// an injector compiled against older port or provider declarations.
+	reader, err := inspect(root, profile, "./internal/...", loader)
 	if err != nil {
 		return nil, err
 	}
 	return reader.errorContracts, nil
 }
 
-func inspect(root string, profile *project.Transports, pattern string) (*reader, error) {
+func inspect(root string, profile *project.Transports, pattern string, loader *source.Loader) (*reader, error) {
+	src := declarations.SourceReader{Loader: loader}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	app, err := declarations.ReadApplication(root)
+	app, err := src.ReadApplication(root)
 	if err != nil {
 		return nil, err
 	}
-	modules, err := declarations.Read(root)
+	modules, err := src.Read(root)
 	if err != nil {
 		return nil, err
 	}
-	definitions, configBindings, err := declarations.ReadConfigBindings(root)
+	definitions, configBindings, err := src.ReadConfigBindings(root)
 	if err != nil {
 		return nil, err
 	}
-	pkgs, err := source.Load(root, pattern)
+	pkgs, err := loader.Load(root, pattern)
 	if err != nil {
 		return nil, fmt.Errorf("load Go project sources: %w", err)
 	}

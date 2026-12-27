@@ -29,7 +29,7 @@ type faultAnalyzer struct {
 	functions   map[*types.Func]*ast.FuncDecl
 }
 
-func validateFaults(root string, graph map[string]pkg) ([]Diagnostic, error) {
+func validateFaults(root string, graph map[string]pkg, loader *source.Loader) ([]Diagnostic, error) {
 	var paths []string
 	required := false
 	for _, path := range slices.Sorted(maps.Keys(graph)) {
@@ -49,7 +49,7 @@ func validateFaults(root string, graph map[string]pkg) ([]Diagnostic, error) {
 	if !required || len(paths) == 0 {
 		return nil, nil
 	}
-	pkgs, err := source.Load(root, paths...)
+	pkgs, err := loader.Load(root, paths...)
 	if err != nil {
 		return nil, err
 	}

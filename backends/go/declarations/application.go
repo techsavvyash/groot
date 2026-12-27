@@ -27,6 +27,10 @@ type Application struct {
 }
 
 func ReadApplication(dir string) (Application, error) {
+	return (SourceReader{new(source.Loader)}).ReadApplication(dir)
+}
+
+func (src SourceReader) ReadApplication(dir string) (Application, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return Application{}, err
@@ -40,7 +44,7 @@ func ReadApplication(dir string) (Application, error) {
 	if appErr != nil || hostErr != nil {
 		return Application{}, errors.New("explicit Go application requires internal/bootstrap/application.go and transports.go")
 	}
-	pkgs, err := source.Load(root, "./internal/bootstrap")
+	pkgs, err := src.Load(root, "./internal/bootstrap")
 	if err != nil {
 		return Application{}, err
 	}
@@ -51,7 +55,7 @@ func ReadApplication(dir string) (Application, error) {
 	if err := source.Ready(pkg); err != nil {
 		return Application{}, err
 	}
-	baseReader := packageConfigReader(pkg, root)
+	baseReader := src.packageConfigReader(pkg, root)
 	result, err := baseReader.applicationRoot()
 	if err != nil {
 		return Application{}, err

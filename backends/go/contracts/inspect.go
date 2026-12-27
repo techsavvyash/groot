@@ -59,15 +59,15 @@ type analyzer struct {
 	effective         map[string]string
 }
 
-func inspect(root string, manifest project.Manifest, environment string) (*registrationPlan, error) {
+func inspect(root string, manifest project.Manifest, environment string, src declarations.SourceReader) (*registrationPlan, error) {
 	profile := manifest.Transports
-	app, err := declarations.ReadApplication(root)
+	app, err := src.ReadApplication(root)
 	if err != nil {
 		return nil, err
 	}
 	selected := map[string]bool{}
 	if app.Explicit {
-		modules, err := declarations.Read(root)
+		modules, err := src.Read(root)
 		if err != nil {
 			return nil, err
 		}
@@ -86,7 +86,7 @@ func inspect(root string, manifest project.Manifest, environment string) (*regis
 		root: root, packages: make(map[string]*packages.Package), functions: make(map[*types.Func]function),
 		seen: make(map[string]string), patches: make(map[ast.Node]sourcePatch), snapshots: make(map[*types.Var]bool),
 		bindings: sync.OnceValues(func() (configurationBindings, error) {
-			definitions, bindings, err := declarations.ReadConfigBindings(root)
+			definitions, bindings, err := src.ReadConfigBindings(root)
 			return configurationBindings{definitions, bindings}, err
 		}),
 		settingsDirectory: filepath.Join(root, manifest.Config.Directory), environment: environment, effective: make(map[string]string),

@@ -18,6 +18,7 @@ import (
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	gomodel "github.com/techsavvyash/groot/backends/go/model"
+	"github.com/techsavvyash/groot/backends/go/source"
 	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
@@ -49,7 +50,8 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 	if err != nil {
 		return nil, nil, err
 	}
-	app, err := declarations.ReadApplication(root)
+	src := declarations.SourceReader{Loader: new(source.Loader)}
+	app, err := src.ReadApplication(root)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -70,11 +72,11 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 		}
 		manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled = profile.HTTP, profile.MCP
 	}
-	plan, err := inspect(root, manifest, environment)
+	plan, err := inspect(root, manifest, environment, src)
 	if err != nil {
 		return nil, nil, err
 	}
-	failures, err := gomodel.ErrorContractsForTransports(root, manifest.Transports)
+	failures, err := gomodel.ErrorContractsWithLoader(root, &manifest.Transports, src.Loader)
 	if err != nil {
 		return nil, nil, err
 	}
