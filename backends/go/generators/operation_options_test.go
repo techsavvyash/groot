@@ -37,6 +37,34 @@ func TestGeneratedOperationOptions(t *testing.T) {
 			t.Fatalf("generate %v: %v", step, err)
 		}
 	}
+	for _, transport := range []struct{ kind, directory string }{{"http", "httpapi"}, {"mcp", "mcp"}} {
+		dir := filepath.Join("internal/payments/adapters/inbound", transport.directory)
+		canonical := filepath.Join(dir, "controller_payments.go")
+		original, err := os.ReadFile(canonical)
+		must(t, err)
+		custom := filepath.Join(dir, "custom_controller.go")
+		must(t, os.Remove(canonical))
+		must(t, os.WriteFile(custom, []byte(strings.ReplaceAll(string(original), "port1", "processor")), 0644))
+		must(t, os.WriteFile(filepath.Join(dir, "create.go"), []byte(strings.ReplaceAll(readGenerated(t, filepath.Join(dir, "create.go")), "c.port1", "c.processor")), 0644))
+		must(t, GenerateAt(".", transport.kind, "payments/review", "--uses", "Create", "--controller", "Payments"))
+		generated := readGenerated(t, filepath.Join(dir, "review.go"))
+		if !strings.Contains(generated, "c.processor.Execute(") || strings.Contains(generated, "c.port1") {
+			t.Fatalf("%s generator ignored the handwritten controller field: %s", transport.kind, generated)
+		}
+		updated := readGenerated(t, custom)
+		ambiguous := strings.Replace(updated, "processor inbound.Create", "processor inbound.Create\n backup inbound.Create", 1)
+		ambiguous = strings.Replace(ambiguous, "PaymentsController{processor}", "PaymentsController{processor: processor}", 1)
+		must(t, os.WriteFile(custom, []byte(ambiguous), 0644))
+		module := readGenerated(t, "internal/payments/module.go")
+		err = GenerateAt(".", transport.kind, "payments/ambiguous", "--uses", "Create", "--controller", "Payments")
+		if err == nil || !strings.Contains(err.Error(), "multiple fields for inbound port Create") {
+			t.Fatalf("missing ambiguous controller diagnostic: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ambiguous.go")); !os.IsNotExist(err) || readGenerated(t, "internal/payments/module.go") != module {
+			t.Fatal("ambiguous reuse modified the project")
+		}
+		must(t, os.WriteFile(custom, []byte(updated), 0644))
+	}
 	for _, step := range [][]string{
 		{"service", "payments/refuse", "--requires", "PaymentStore,PaymentStore"},
 		{"service", "payments/refuse", "--requires", "Missing"},
@@ -124,4 +152,11 @@ func TestGeneratedOperationOptions(t *testing.T) {
 		!strings.Contains(string(tools), `"name":"create_payment"`) {
 		t.Fatalf("generated native contracts do not reflect transport flags: %s\n%s", api, tools)
 	}
+}
+
+func readGenerated(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	must(t, err)
+	return string(content)
 }

@@ -3,7 +3,6 @@ package scaffold
 import (
 	"errors"
 	"fmt"
-	"go/ast"
 	"go/types"
 	"path/filepath"
 	"regexp"
@@ -18,6 +17,7 @@ import (
 
 type transportOptions struct {
 	ports, operations                  []string
+	controllerFields                   []string
 	controller, method, path, toolName string
 }
 
@@ -140,29 +140,29 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 		}
 		return g.transportChanges(feature, kind, g.featurePath(feature)+"adapters/inbound/"+host, "Register"+title(name), changes)
 	}
-	files := []source{{name + ".go", nativeTransport(kind, feature, name, pkg, ports, opts, echo)}}
+	adapterPath := g.featurePath(feature) + "adapters/inbound/" + host
+	var files []source
 	if opts.controller != "" {
-		controllerFile := "controller_" + strings.ToLower(opts.controller) + ".go"
-		original, err := filetree.Read(g.root, filepath.Join(dir, controllerFile))
+		fields, err := g.controllerFields(dir, adapterPath, ports, title(name), opts)
 		if err != nil {
 			return nil, err
 		}
-		if original.Exists() {
-			if err := checkController(original.Data, ports, opts); err != nil {
-				return nil, fmt.Errorf("%s: %w", controllerFile, err)
+		if fields == nil {
+			controllerFile := "controller_" + strings.ToLower(opts.controller) + ".go"
+			files = append(files, source{controllerFile, nativeController(pkg, ports, opts)})
+			for index := range opts.ports {
+				opts.controllerFields = append(opts.controllerFields, transportArgument(index))
 			}
 		} else {
-			if err := g.noType(dir, opts.controller+"Controller"); err != nil {
-				return nil, err
-			}
-			files = append(files, source{controllerFile, nativeController(pkg, ports, opts)})
+			opts.controllerFields = fields
 		}
 	}
+	files = append(files, source{name + ".go", nativeTransport(kind, feature, name, pkg, ports, opts, echo)})
 	changes, err := g.createFiles(dir, files)
 	if err != nil {
 		return nil, err
 	}
-	return g.transportChanges(feature, kind, g.featurePath(feature)+"adapters/inbound/"+host, "Register"+title(name), changes)
+	return g.transportChanges(feature, kind, adapterPath, "Register"+title(name), changes)
 }
 
 func (g generation) verifyInboundPorts(feature string, names []string) (string, []string, bool, error) {
@@ -236,13 +236,15 @@ func (g generation) verifyInboundPorts(feature string, names []string) (string, 
 func arguments(ports []string) (declared, values, fields string) {
 	var d, v, f []string
 	for index, port := range ports {
-		arg := fmt.Sprintf("port%d", index+1)
+		arg := transportArgument(index)
 		d = append(d, arg+" inbound."+port)
 		v = append(v, arg)
 		f = append(f, arg+" inbound."+port)
 	}
 	return strings.Join(d, ", "), strings.Join(v, ", "), strings.Join(f, "\n")
 }
+
+func transportArgument(index int) string { return fmt.Sprintf("port%d", index+1) }
 
 func nativeController(pkg, path string, opts transportOptions) string {
 	controller := opts.controller + "Controller"
@@ -256,35 +258,72 @@ func New%s(%s) *%s { return &%s{%s} }
 `, pkg, path, controller, fields, controller, declared, controller, controller, values)
 }
 
-func checkController(source []byte, path string, opts transportOptions) error {
-	_, file, err := parseSource(source)
+// A handwritten controller may rename or reorder its fields. Match the
+// constructor parameters by declared port identity, then resolve stored fields
+// by type without depending on the starter's names or filenames.
+func (g generation) controllerFields(dir, adapterPath, portPath, action string, opts transportOptions) ([]string, error) {
+	files, err := g.packageFiles(dir)
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	pkgs, err := gosource.Load(g.dir, adapterPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	pkg := pkgs[0]
+	if len(pkg.Errors) != 0 {
+		return nil, fmt.Errorf("load controller package: %s", pkg.Errors[0])
+	}
+	if err := gosource.Ready(pkg); err != nil {
+		return nil, err
+	}
+	scope := pkg.Types.Scope()
 	name := opts.controller + "Controller"
-	aliases := declaredImports(file)
-	for _, decl := range file.Decls {
-		function, ok := decl.(*ast.FuncDecl)
-		if !ok || function.Recv != nil || function.Name.Name != "New"+name {
-			continue
-		}
-		fields := function.Type.Params.List
-		if len(fields) != len(opts.ports) {
-			break
-		}
-		for index, field := range fields {
-			selector, ok := field.Type.(*ast.SelectorExpr)
-			if !ok || selector.Sel.Name != opts.ports[index] {
-				return errors.New("controller already exists with different inbound ports")
-			}
-			id, ok := selector.X.(*ast.Ident)
-			if !ok || id.Name != aliases[path] {
-				return errors.New("controller already exists with different inbound ports")
-			}
-		}
-		return nil
+	object, constructor := scope.Lookup(name), scope.Lookup("New"+name)
+	if object == nil && constructor == nil {
+		return nil, nil
 	}
-	return errors.New("controller constructor does not match the requested inbound ports")
+	typeName, isType := object.(*types.TypeName)
+	function, isFunction := constructor.(*types.Func)
+	if !isType || !isFunction || typeName.IsAlias() {
+		return nil, fmt.Errorf("controller %s must have a named struct and constructor New%s", name, name)
+	}
+	typeOfController := types.NewPointer(typeName.Type())
+	fields, isStruct := typeName.Type().Underlying().(*types.Struct)
+	signature := function.Signature()
+	if !isStruct || signature.Variadic() || signature.TypeParams().Len() != 0 ||
+		signature.Results().Len() != 1 || !types.Identical(signature.Results().At(0).Type(), typeOfController) {
+		return nil, fmt.Errorf("controller constructor New%s must return *%s", name, name)
+	}
+	if signature.Params().Len() != len(opts.ports) {
+		return nil, fmt.Errorf("controller %s already exists with different inbound ports", name)
+	}
+	if method := types.NewMethodSet(typeOfController).Lookup(pkg.Types, "Register"+action); method != nil {
+		return nil, fmt.Errorf("controller %s already defines Register%s", name, action)
+	}
+	names := make([]string, 0, len(opts.ports))
+	for index, port := range opts.ports {
+		param, ok := types.Unalias(signature.Params().At(index).Type()).(*types.Named)
+		if !ok || param.Obj().Pkg() == nil || param.Obj().Pkg().Path() != portPath || param.Obj().Name() != port {
+			return nil, fmt.Errorf("controller %s already exists with different inbound ports", name)
+		}
+		var fieldName string
+		for fieldIndex := 0; fieldIndex < fields.NumFields(); fieldIndex++ {
+			field := fields.Field(fieldIndex)
+			if field.Name() == "_" || !types.Identical(field.Type(), param) {
+				continue
+			}
+			if fieldName != "" {
+				return nil, fmt.Errorf("controller %s has multiple fields for inbound port %s", name, port)
+			}
+			fieldName = field.Name()
+		}
+		if fieldName == "" {
+			return nil, fmt.Errorf("controller %s has no field for inbound port %s", name, port)
+		}
+		names = append(names, fieldName)
+	}
+	return names, nil
 }
 
 func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptions, echo bool) string {
@@ -351,9 +390,9 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 	}
 	var names []string
 	for index := range opts.ports {
-		port := fmt.Sprintf("port%d", index+1)
+		port := transportArgument(index)
 		if opts.controller != "" {
-			port = "c." + port
+			port = "c." + opts.controllerFields[index]
 		}
 		result := fmt.Sprintf("value%d", index+1)
 		names = append(names, result)
