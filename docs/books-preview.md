@@ -212,6 +212,20 @@ Both starters run the HTTP and MCP scenarios against the selected provider. An e
 
 Use a separate database or schema for independently named projects. The [integration test](https://github.com/techsavvyash/groot/blob/main/tests/books/parity.py) deliberately creates both implementations under the same project name to verify that one can read the other's migration history. The service never applies migrations during startup. See [storage and migrations](migrations.md) for deployment and recovery.
 
+## From preview to a hosted Books service
+
+The starter runs on loopback and previews prices. When adding sign-in or issuing real invoices, make these decisions in the service that owns those operations.
+
+| Books use case | Groot support | What the application supplies |
+| --- | --- | --- |
+| Sign-in, refresh, a shared invoice or a webhook | [Mark operations `@public`](heimdall.md#let-an-operation-run-without-a-session) | Validate the appropriate credential, share token or signed webhook, including expiry and replay checks. |
+| Browser sessions | [HttpOnly cookie helpers](heimdall.md#sign-in-refresh-and-log-out) | Choose trusted browser origins, issue, rotate and revoke session handles. |
+| Hosted assistant sign-in | [MCP discovery and token introspection](heimdall.md#connect-a-hosted-mcp-assistant) | Configure an authorization server, client IDs and scopes, then link the verified account to a live session. |
+| A missing invoice, duplicate number, stale edit or excessive discount | [404, 409, 412 and typed details](contracts.md#public-failures) | Declare each error on the handler and supply only the safe detail values, such as `limit`. |
+| Highlight a rejected form field | [Validation paths](contracts.md#validation-fields) | Match paths to controls and fall back to a form-level alert if the path is absent. |
+| Team, role and screen permissions | [Read the verified Heimdall actor](heimdall.md#call-heimdall-as-the-signed-in-person) | Call the SDK through the same client that authenticated this request. |
+| Multiple businesses in one deployment | [Request-selected workspace](heimdall.md#select-a-workspace-per-request) | Use the verified workspace in repository queries and cache keys. Check access to the invoice itself. |
+
 ## 7. Verify and ship
 
 ```sh

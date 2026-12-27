@@ -167,6 +167,12 @@ The [shared type example](https://github.com/techsavvyash/groot/blob/main/tests/
 
 Use quoted decimal strings for `min` and `max` constraints requiring more precision than a JSON client supports. For example, write `min: "0.10000000000000001"` in `groot.model.yaml`. Groot preserves whole numbers in the signed 64-bit range, including `9007199254740993.0`. Other numeric tokens must retain their decimal value when serialized. A lossy value fails inspection. Go HTTP bounds can preserve the exact source tag in the IR even when Huma rounds its runtime representation. TypeScript schema and configuration declarations must use portable JavaScript numbers. A domain literal that the TypeScript checker reports as non-finite or an unsafe integer is recorded as unknown. An authored type adds a reviewable assertion. It does not change native serialization.
 
+### Public error details
+
+An entry in `errors` may declare a `details` object, for example `{"limit":"integer"}` on `invoices.discount_limit`. Each key names a required public response field. Use 1 to 16 keys with scalar types `string`, `boolean`, `number` or `integer`. Omit `details` when the code has no extra fields. Snapshots store types only. A particular customer’s limit belongs in the [runtime response](contracts.md#public-failures).
+
+Changing the detail shape of an existing code is a breaking contract change. Use `groot diff --base main --fail-on breaking` to review it before publishing.
+
 ### Evidence for behavior
 
 Workflow steps describe transactions, writes, compensation, branches, joins and retries. An enqueue inside a business transaction represents writing a durable outbox entry. Publishing that entry to a broker requires a committed transaction. An inferred workflow is incomplete. A declared workflow is a reviewable claim that still needs runtime tests.

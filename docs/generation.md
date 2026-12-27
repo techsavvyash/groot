@@ -109,6 +109,16 @@ If you edited an owned generated file, save your work and move the intended beha
 
 In an Effect module, remove an entry from `registrations.ts` to disable a typed route. Keep the handler for a temporary change. Update any workflows that reference the operation in `groot.model.yaml` and review `application.yaml` before running `groot wire`. Wiring rejects dangling workflow references. If you retire the handler too, wiring updates the generated controller exports it owns. Run `groot contracts export` and `groot contracts check`. To re-enable the route, restore its registration and related declarations and repeat those checks.
 
+## Declare a public error
+
+In the Books module, generate a discount failure that tells a form the highest permitted percentage.
+
+```sh
+groot generate error invoices/discount-limit --kind invalid --detail limit:integer
+```
+
+Declare the error on the handlers that can return it. The adapter supplies the approved value, such as `{"limit":15}`. See [public failures](contracts.md#public-failures) for Go and Effect examples, status codes and the exported contract. For malformed inputs, the host can also return [field paths](contracts.md#validation-fields) before calling a service.
+
 ## Build and move the service
 
 ```sh

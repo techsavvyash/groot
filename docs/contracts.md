@@ -72,30 +72,94 @@ The check follows declared object fields, optional properties, array items and u
 
 ## Public failures
 
-Generate a module catalog and explicit error definitions when an operation needs public failures.
+A catalog entry defines a stable code, a safe message, an HTTP status and the information a client may receive. The handler chooses which entries each operation can expose. This keeps storage errors, private causes and undeclared failures out of public responses.
+
+Run these commands in a service with an `invoices` module. The first definition creates the catalog if needed. With an existing native catalog, Groot adds entries and preserves your messages. In Effect, keep the entries in a literal `Fault.catalog([...])` array so the generator can verify codes and tags before appending a declaration.
 
 ```sh
-groot generate errors shipping
-groot generate error shipping/invalid-order --kind invalid
-groot generate error shipping/store-unavailable --kind unavailable
+groot generate error invoices/missing --kind not_found
+groot generate error invoices/duplicate --kind conflict
+groot generate error invoices/stale-version --kind precondition_failed
+groot generate error invoices/discount-limit --kind invalid --detail limit:integer
+groot generate error invoices/store-unavailable --kind unavailable
+groot wire
 groot inspect errors --json
 ```
 
-The Go catalog binds sentinels to codes and safe messages. A handler explicitly exposes a failure with `httpx.Public` or `mcpx.Public`. The TypeScript generator creates tagged errors and a module `Fault.catalog`. A handler lists its permitted codes in `declaredErrors` or in `Metadata.declaredErrors`. Catalog entries alone do not publish a failure for every operation. Unknown and undeclared failures use a generic fallback.
+| Kind | HTTP | Example | MCP outcome |
+| --- | --- | --- | --- |
+| `invalid` | 400 | Discount above the permitted limit | Rejected |
+| `not_found` | 404 | Invoice missing | Rejected |
+| `conflict` | 409 | Invoice number already assigned | Rejected |
+| `precondition_failed` | 412 | The supplied version no longer matches | Rejected |
+| `unavailable` | 503 | Plan store temporarily unavailable | Failed |
 
-| Condition | HTTP | MCP outcome |
-| --- | --- | --- |
-| Invalid input | Validation response | Invalid argument objects return `isError` and `groot.invalid_request`. A non-object `arguments` value is a protocol error. |
-| Declared invalid fault | 400 with declared safe code and message | Rejected tool result |
-| Declared unavailable fault | 503 with declared safe code and message | Failed tool result |
-| Unexpected or undeclared fault | 500 with a generic message | Generic tool failure |
-| Access denied | 403 with `groot.forbidden` | Hidden from discovery and denied on direct call |
+### Return a discount limit
 
-Catalog metadata appears in OpenAPI as `x-groot-errors` and in MCP tool metadata as `groot.dev/errors`. Keep public messages safe and avoid returning driver errors or credentials. The [Go fault registry tests](https://github.com/techsavvyash/groot/blob/main/runtimes/go/fault/fault_test.go) and [TypeScript host tests](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/host.test.ts) cover classification and redaction.
+Here the limit is a whole percentage. The client can use the number directly without parsing the message.
+
+```json
+{
+  "code": "invoices.discount_limit",
+  "message": "Discount limit",
+  "details": { "limit": 15 }
+}
+```
+
+**Go.** The generator creates `inbound.ErrDiscountLimit` and binds it in `internal/invoices/errors.go`. Inside the failure branch of an HTTP handler, attach the limit from the application result. Keep the sentinel and its business data in ordinary Go types until the adapter maps them.
+
+```go
+failure := fault.WithDetails(inbound.ErrDiscountLimit, map[string]any{
+    "limit": limit,
+})
+return nil, httpx.Public(ctx, failure, inbound.ErrDiscountLimit)
+```
+
+Include `Errors: []int{400}` on the Huma operation. For a handler that can also report a missing invoice, include both 400 and 404, and list `inbound.ErrMissing` in `httpx.Public` alongside the discount sentinel. `GRT504` checks for a declared failure with no matching HTTP status. Use `mcpx.Public(ctx, failure, inbound.ErrDiscountLimit)` to construct the tool result in an MCP handler.
+
+**Effect TypeScript.** The generator writes a tagged error under `src/modules/invoices/errors` with a required, typed `details` object. Import the class in the inbound adapter and list the code on the operation. If the adapter defines `Metadata.declaredErrors`, put the code there.
+
+```ts
+import { Effect } from "effect"
+import { DiscountLimit } from "../../../errors/discount-limit.js"
+
+export const declaredErrors = ["invoices.discount_limit"] as const
+
+const rejectDiscount = (limit: number) =>
+  Effect.fail(new DiscountLimit({ details: { limit } }))
+```
+
+Use `return yield* rejectDiscount(limit)` inside the handler’s `Effect.gen`. Return the tagged failure directly or wrap it as a cause. Groot copies only the values declared in the catalog.
+
+### Review the contract
+
+Repeat `--detail name:type` to declare up to 16 keys. Use `integer` for safe whole numbers, `number` for finite numbers, `boolean` for flags and `string` for text up to 512 UTF-8 bytes without control characters. Each name starts with a lowercase ASCII letter, followed by letters, digits or underscores, up to 64 characters total.
+
+When a code declares details, every declared field is required. A missing, extra or mistyped field produces the generic failure. Codes without a detail schema retain the original `{code, message}` body. Unknown or undeclared errors also use a generic HTTP 500 or an MCP tool failure.
+
+Run `groot wire`, `groot contracts export` and `groot contracts check` after editing handlers. OpenAPI describes the JSON response for each status and lists the catalog entries under `x-groot-errors`. The MCP catalog uses `groot.dev/errors`. A live tool error includes `_meta["groot.dev/code"]` and, when declared, `_meta["groot.dev/details"]`. An [IR diff](queries.md) flags changes to a published detail shape as breaking.
+
+## Validation fields
+
+Form clients can associate an invalid input with a declared field, including an array element. For example, an incorrect price in the first item can produce this response.
+
+```json
+{
+  "code": "groot.invalid_request",
+  "message": "Invalid request",
+  "fields": [
+    { "path": "items[0].price", "message": "Invalid value" }
+  ]
+}
+```
+
+HTTP uses `fields` on validation errors. MCP returns `isError: true` with `groot.invalid_request` and `_meta["groot.dev/fields"]`. A non-object MCP argument envelope remains a protocol error. The paths are sorted, deduplicated and limited to 32 entries. Malformed JSON, unknown keys and errors without a safe declared path can omit the list. Show a form-level message in that case.
+
+Groot never copies submitted values, arbitrary property names or validator diagnostics into these fields. Keep public messages and declared details suitable for every intended caller. The [Go transport tests](https://github.com/techsavvyash/groot/blob/main/runtimes/go/public_faults_test.go) and [Effect host tests](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/host.test.ts) exercise the wire format and redaction.
 
 ## Operation telemetry
 
-The hosts finish a `groot.operation` span and record one `groot.operation.duration` histogram observation in seconds when an operation completes. You can inspect both definitions with `groot inspect --full --json` under `telemetry`. Attributes include `transport`, `operation.id` and `outcome`. Unsuccessful operations can add a bounded `error.code`. Failures also use `error.type` and an error span status. A retry inside the operation contributes to its final result. Request bodies, credentials and raw error messages do not belong in metric labels or public span attributes.
+The hosts finish a `groot.operation` span and record one `groot.operation.duration` histogram observation in seconds when an operation completes. You can inspect both definitions with `groot inspect --full --json` under `telemetry`. Attributes include `transport`, `operation.id` and `outcome`. Unsuccessful operations can add a bounded `error.code`. Failures also use `error.type` and an error span status. A retry inside the operation contributes to its final result. Detail values, validation paths, request bodies, credentials and raw error messages stay out of metric labels and public span attributes.
 
 Go applications can provide OpenTelemetry providers on their native `groot.Application`. The application creates and owns the providers.
 
