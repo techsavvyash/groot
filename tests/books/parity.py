@@ -356,9 +356,22 @@ def verify_postgres(cli, commands, projects):
         # Exercise the tests shipped inside each application against the same
         # read-only role as the detached services. Never pass the migration DSN.
         test_env = {k: v for k, v in cli_env.items() if k != "GROOT_MIGRATION_DSN"}
-        test_env["GROOT_TEST_POSTGRES"] = reader
         for project in projects:
-            subprocess.run([cli, "test"], cwd=project, env=test_env, check=True, timeout=300)
+            # A real deployment credential must never silently turn an
+            # explicitly selected PostgreSQL test into a green memory run.
+            missing = subprocess.run(
+                [cli, "test", "--provider", "invoices/catalog=postgres"],
+                cwd=project, env={**test_env, "GROOT_INVOICES__POSTGRES__DSN": reader},
+                capture_output=True, text=True, timeout=300,
+            )
+            report = missing.stdout + missing.stderr
+            assert missing.returncode != 0 and "GROOT_TEST_POSTGRES" in report
+            assert reader not in report and admin not in report
+            subprocess.run([cli, "test", "--provider", "invoices/catalog=memory"], cwd=project,
+                           env={**test_env, "GROOT_TEST_POSTGRES": "invalid-test-dsn"}, check=True, timeout=300)
+            subprocess.run([cli, "test", "--all-providers"], cwd=project,
+                           env={**test_env, "GROOT_TEST_POSTGRES": reader}, check=True, timeout=300)
+        print("Books provider matrix: selected memory, missing test DSN and both real providers passed", flush=True)
         assert reader != admin
         env = {"GROOT_INVOICES__CATALOG__PROVIDER": "postgres",
                "GROOT_INVOICES__POSTGRES__DSN": reader}

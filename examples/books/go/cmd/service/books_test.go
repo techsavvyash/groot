@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,25 +18,46 @@ import (
 )
 
 func TestBooks(t *testing.T) {
-	t.Setenv("GROOT_INVOICES__CATALOG__PROVIDER", "memory")
-	t.Setenv("GROOT_INVOICES__POSTGRES__DSN", "")
-	exerciseBooks(t)
-}
-
-// Run after applying the Books migrations to a disposable PostgreSQL database.
-func TestBooksPostgres(t *testing.T) {
+	const selector = "GROOT_INVOICES__CATALOG__PROVIDER"
 	dsn := os.Getenv("GROOT_TEST_POSTGRES")
-	if dsn == "" {
-		t.Skip("set GROOT_TEST_POSTGRES to a migrated Books test database")
+	var providers []string
+	switch selected := os.Getenv(selector); selected {
+	case "":
+		providers = []string{"memory"}
+		if dsn != "" {
+			providers = append(providers, "postgres")
+		}
+	case "memory", "postgres":
+		providers = []string{selected}
+	default:
+		t.Fatalf("%s must select memory or postgres", selector)
 	}
-	t.Setenv("GROOT_INVOICES__CATALOG__PROVIDER", "postgres")
-	t.Setenv("GROOT_INVOICES__POSTGRES__DSN", dsn)
-	exerciseBooks(t)
+	for _, provider := range providers {
+		t.Run(provider, func(t *testing.T) {
+			testDSN := ""
+			if provider == "postgres" {
+				if dsn == "" {
+					t.Fatal("set GROOT_TEST_POSTGRES to a migrated disposable Books test database to test the postgres provider")
+				}
+				testDSN = dsn
+				for _, entry := range os.Environ() {
+					key, _, _ := strings.Cut(entry, "=")
+					if strings.HasPrefix(key, "PG") {
+						t.Setenv(key, "")
+					}
+				}
+				t.Setenv("PGPASSFILE", filepath.Join(t.TempDir(), "pgpass"))
+			}
+			t.Setenv(selector, provider)
+			t.Setenv("GROOT_INVOICES__POSTGRES__DSN", testDSN)
+			exerciseBooks(t)
+		})
+	}
 }
 
 func exerciseBooks(t *testing.T) {
 	t.Helper()
-	t.Setenv("GROOT_ENV", "development")
+	t.Setenv("GROOT_ENV", "test")
 	t.Chdir("../..")
 	rt, cleanup, err := buildApp(groot.Config{Addr: "127.0.0.1:0"})
 	if err != nil {
