@@ -861,7 +861,8 @@ test("wire recovers missing generated artifacts and removes obsolete typed handl
   const make = (name: string) => {
     const root = path.join(temp, name)
     fs.cpSync(example, root, { recursive: true, filter: source => !["node_modules", "dist", ".groot"].includes(path.basename(source)) })
-    fs.symlinkSync(path.join(example, "node_modules"), path.join(root, "node_modules"), "dir")
+    // A clean workspace installs the toolkit only. Examples are source fixtures.
+    fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(root, "node_modules"), "dir")
     return root
   }
   const run = (root: string) => spawnSync(process.execPath, [scaffold, "wire"], { cwd: root, encoding: "utf8" })
@@ -955,7 +956,7 @@ test("wire recovers metadata for an implicit service transport", () => {
     const root = path.join(dir, "demo")
     assert.equal(run(root, "generate", "service", "shipping/quote").status, 0)
     assert.equal(run(root, "generate", "http", "shipping/quote").status, 0)
-    fs.symlinkSync(path.resolve(import.meta.dirname, "../../../examples/books/typescript/node_modules"), path.join(root, "node_modules"), "dir")
+    fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(root, "node_modules"), "dir")
     let result = run(root, "wire")
     assert.equal(result.status, 0, result.stderr)
     const metadata = path.join(root, ".groot.json")
