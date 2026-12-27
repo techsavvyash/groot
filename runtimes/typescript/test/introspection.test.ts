@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
-import { mcpIntrospector, type MCPIntrospection, type OAuthIdentity } from "../src/access.ts"
+import { mcpIntrospector, Unauthenticated, type MCPIntrospection, type OAuthIdentity } from "../src/access.ts"
 
 const resource = { resource: "https://api.example/mcp", authorizationServers: ["https://id.example"], scopesSupported: ["read", "write", "unused"] }
 const config = (): MCPIntrospection => ({ issuer:"https://id.example", endpoint:"https://id.example/introspect", clientId:"app:client", clientSecret:"s e+c:r", allowedClients:["web"], scopePermissions:{read:["orders.read"],write:["orders.write","orders.read"]} })
@@ -98,4 +98,16 @@ test("introspection timeout aborts the request and returns a bounded error", {ti
  const error=await failure(mcpIntrospector(resource,config(),link)("opaque-token",resource.resource))
  assert.equal((error as Error).message,"Access verification unavailable")
  assert.equal(cancelled,true)
+})
+
+test("a missing link and a token expiring during link resolution return an authentication challenge", async t => {
+  const claims = active()
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(claims)))
+  const unlinked = mcpIntrospector(resource, config(), () => Effect.fail(new Unauthenticated()))
+  assert.deepEqual(await failure(unlinked("opaque-token", resource.resource)), { code:"unauthenticated" })
+  const expired = mcpIntrospector(resource, config(), () => Effect.sync(() => {
+    t.mock.method(Date,"now",()=> (claims.exp + 1) * 1000)
+    return session
+  }))
+  assert.deepEqual(await failure(expired("opaque-token", resource.resource)), { code:"unauthenticated" })
 })

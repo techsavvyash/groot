@@ -18,7 +18,10 @@ export function isPublic(policy: Policy | undefined, operations: readonly string
 export interface Credentials { readonly bearer: string; readonly requestedWorkspace: string; readonly transport: "http" | "mcp" | "mcp-stdio"; readonly peer: string; readonly proxied: boolean }
 export interface Principal { readonly subject: string; readonly workspace: string }
 export interface Policy { readonly authenticate: (credentials: Credentials) => Effect.Effect<Principal, unknown>; readonly authorize: (principal: Principal, operation: string) => Effect.Effect<boolean, unknown> }
-export class Unauthenticated extends Error { override readonly name = "Unauthenticated" }
+export class Unauthenticated extends Error {
+  override readonly name = "Unauthenticated"
+  readonly code = "unauthenticated"
+}
 class Forbidden extends Error { override readonly name = "Forbidden" }
 class InsufficientScope extends Forbidden {}
 export class Current extends Context.Service<Current, Principal>()("groot/Principal") {}
