@@ -11,6 +11,47 @@ import (
 
 type testRunner struct{}
 
+func TestPlanPreservesNarrowPortsAndRequiresAnExplicitExtension(t *testing.T) {
+	for _, language := range []string{"go", "typescript"} {
+		t.Run(language, func(t *testing.T) {
+			const read = "port:orders/inbound/Read"
+			const write = "port:orders/inbound/Write"
+			id := "provider:orders/Orders"
+			if language == "typescript" {
+				id += "Service"
+			}
+			app := func(ports ...string) ir.Application {
+				return ir.Application{Language: language, Modules: []ir.Module{{ID: "module:orders", Providers: []ir.Provider{{ID: id, Constructor: "Orders", Ports: ports}}}}}
+			}
+			steps := []Step{
+				{Kind: "service", Target: "orders/orders"},
+				{Kind: "port", Target: "orders/read", Args: []string{"inbound", "--implementation", "Orders"}},
+				{Kind: "port", Target: "orders/write", Args: []string{"inbound", "--implementation", "Orders"}},
+			}
+			before, after := app(read), app(read, write)
+			for _, initial := range []ir.Application{before, after} {
+				if err := preserveGraph(initial, after, steps); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, tc := range []struct {
+				before, after ir.Application
+				steps         []Step
+			}{
+				{after, before, steps},
+				{before, after, steps[:2]},
+				{after, after, steps[:1]},
+				{before, app(read, write, "port:orders/inbound/Other"), steps},
+				{before, app(write), steps},
+			} {
+				if err := preserveGraph(tc.before, tc.after, tc.steps); err == nil {
+					t.Errorf("accepted unrequested graph change: %+v", tc)
+				}
+			}
+		})
+	}
+}
+
 func (testRunner) Inspect(dir string) (ir.Application, error) {
 	app := ir.Application{Version: ir.Version, Language: "go", Modules: []ir.Module{}}
 	if _, err := os.Stat(filepath.Join(dir, "quote.go")); err == nil {

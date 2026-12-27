@@ -18,7 +18,7 @@ import (
 	"github.com/techsavvyash/groot/internal/planning"
 )
 
-func (runner planRunner) ValidateIntent(dir string, steps []planning.Step) (string, error) {
+func (runner *planRunner) ValidateIntent(dir string, steps []planning.Step) (string, error) {
 	// Run in a child to preserve the staging working directory and Go workspace.
 	output, err := runner.call(dir, "inspect", "--full")
 	if err != nil {
@@ -29,8 +29,30 @@ func (runner planRunner) ValidateIntent(dir string, steps []planning.Step) (stri
 		return "", err
 	}
 	index := modelquery.Build(model)
+	if steps == nil {
+		// Keep only the source model for this plan. File markers alone lose
+		// track of declarations moved to handwritten files. We still compare
+		// every requested property against the final native model below.
+		runner.declared = func(step planning.Step) bool {
+			feature, name, _ := strings.Cut(step.Target, "/")
+			switch step.Kind {
+			case "service":
+				provider := findProvider(model, feature, symbol(name), nil)
+				return slices.ContainsFunc(recordStrings(provider, "portIds"), func(id string) bool { return strings.HasPrefix(id, "port:"+feature+"/inbound/") })
+			case "error":
+				return declaredError(model, feature, name) != nil
+			case "port":
+				return index.Items["port:"+feature+"/"+step.Args[0]+"/"+symbol(name)] != nil
+			case "http":
+				return index.Items["route:"+step.Target] != nil
+			case "mcp":
+				return index.Items["tool:"+step.Target] != nil
+			}
+			return false
+		}
+	}
 	for _, step := range steps {
-		if err := runner.validateStep(dir, model, index, step); err != nil {
+		if err := runner.validateStep(dir, model, index, step, steps); err != nil {
 			return "", fmt.Errorf("conflict for %s %s: %w", step.Kind, step.Target, err)
 		}
 	}
@@ -38,7 +60,16 @@ func (runner planRunner) ValidateIntent(dir string, steps []planning.Step) (stri
 	return hex.EncodeToString(hash[:]), nil
 }
 
-func (runner planRunner) validateStep(dir string, model modelquery.Record, index modelquery.Index, step planning.Step) error {
+func declaredError(model modelquery.Record, feature, name string) modelquery.Record {
+	for _, item := range modelquery.Rows(model, "errors") {
+		if modelquery.Text(item, "code") == feature+"."+strings.ReplaceAll(name, "-", "_") {
+			return item
+		}
+	}
+	return nil
+}
+
+func (runner planRunner) validateStep(dir string, model modelquery.Record, index modelquery.Index, step planning.Step, steps []planning.Step) error {
 	feature, name, _ := strings.Cut(step.Target, "/")
 	wantSymbol := symbol(name)
 	switch step.Kind {
@@ -92,15 +123,23 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 			direction = step.Args[0]
 		}
 		portID := "port:" + feature + "/" + direction + "/" + wantSymbol
-		if index.Items[portID] == nil {
-			return fmt.Errorf("native port %s is missing", portID)
+		wantPorts := []string{portID}
+		if step.Kind == "service" {
+			if explicit := planning.ServicePorts(steps, feature, wantSymbol); len(explicit) > 0 {
+				wantPorts = explicit
+			}
+		}
+		for _, id := range wantPorts {
+			if index.Items[id] == nil {
+				return fmt.Errorf("native port %s is missing", id)
+			}
 		}
 		implementation := optionValue(step.Args, "--implementation")
 		if step.Kind == "service" || implementation != "" {
 			if implementation == "" {
 				implementation = wantSymbol
 			}
-			provider := findProvider(model, feature, implementation, []string{portID})
+			provider := findProvider(model, feature, implementation, wantPorts)
 			if provider == nil {
 				return fmt.Errorf("native implementation %s is missing", implementation)
 			}
@@ -116,6 +155,9 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 		ports := intentPortIDs(feature, "outbound", optionPorts(step.Args, "--implements"))
 		family := optionValue(step.Args, "--family")
 		provider := findProvider(model, feature, wantSymbol, ports)
+		if family != "" {
+			provider = index.Items["provider:"+feature+"/"+family+"/"+name]
+		}
 		var actual []string
 		if runner.language == "typescript" {
 			evidence, err := typeScriptAdapterIntent(dir, feature, name)
@@ -126,6 +168,10 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 			if evidence.Postgres != (optionValue(step.Args, "--driver") == "postgres") {
 				return fmt.Errorf("native adapter driver differs from requested driver")
 			}
+		} else if provider != nil && strings.Contains(modelquery.Text(provider, "constructor"), "/internal/"+feature+"/adapters/outbound/"+name+".") {
+			// The declaration reader type-checks the constructor result against
+			// the bound interfaces. An additional var _ assertion is optional.
+			actual = recordStrings(provider, "portIds")
 		} else if len(ports) > 0 || family != "" {
 			var err error
 			actual, err = goAdapterPorts(dir, feature, name)
@@ -185,18 +231,12 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 		}
 	case "error":
 		category := optionValue(step.Args, "--kind")
-		found := false
-		for _, item := range modelquery.Rows(model, "errors") {
-			id := modelquery.Text(item, "id")
-			if id == "error:"+feature+"/"+wantSymbol || normalizeSymbol(modelquery.Text(item, "code")) == normalizeSymbol(feature+"."+name) {
-				found = true
-				if modelquery.Text(item, "category") != category {
-					return fmt.Errorf("native error category differs from requested %s", category)
-				}
-			}
-		}
-		if !found {
+		item := declaredError(model, feature, name)
+		if item == nil {
 			return fmt.Errorf("native error declaration is missing")
+		}
+		if modelquery.Text(item, "category") != category {
+			return fmt.Errorf("native error category differs from requested %s", category)
 		}
 	}
 	return nil

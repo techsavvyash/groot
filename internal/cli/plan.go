@@ -213,7 +213,7 @@ func executePlan(options planOptions, steps []planning.Step, apply bool) error {
 	if err != nil {
 		return err
 	}
-	plan, err := planning.Prepare(".", manifest, steps, planRunner{executable, manifest.Language}, apply, options.Expect)
+	plan, err := planning.Prepare(".", manifest, steps, &planRunner{executable: executable, language: manifest.Language}, apply, options.Expect)
 	if err != nil {
 		return err
 	}
@@ -265,6 +265,7 @@ func (options planOptions) applyCommand(id string) string {
 type planRunner struct {
 	executable string
 	language   string
+	declared   func(planning.Step) bool
 }
 
 func (runner planRunner) call(dir string, args ...string) ([]byte, error) {
@@ -320,6 +321,9 @@ func (runner planRunner) Verify(dir string) error {
 }
 
 func (runner planRunner) Exists(dir string, step planning.Step) (bool, error) {
+	if runner.declared != nil && runner.declared(step) {
+		return true, nil
+	}
 	feature, name, _ := strings.Cut(step.Target, "/")
 	base, extension := filepath.Join(dir, "internal", feature), ".go"
 	if runner.language == "typescript" {
@@ -394,9 +398,9 @@ func (runner planRunner) Exists(dir string, step planning.Step) (bool, error) {
 		return false, errors.New("invalid TypeScript Groot metadata")
 	}
 	for _, operation := range operations {
-		if operation.Feature == feature && operation.Name == name {
-			return step.Kind == "service" || step.Kind == "http" && operation.HTTP ||
-				step.Kind == "mcp" && operation.MCP, nil
+		if operation.Feature == feature && operation.Name == name &&
+			(step.Kind == "service" || step.Kind == "http" && operation.HTTP || step.Kind == "mcp" && operation.MCP) {
+			return true, nil
 		}
 	}
 	return false, nil

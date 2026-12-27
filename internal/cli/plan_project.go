@@ -32,7 +32,7 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 	if err != nil {
 		return planning.Plan{}, err
 	}
-	runner := planRunner{executable, app.Language}
+	runner := planRunner{executable: executable, language: app.Language}
 	current, err := filetree.Read(root, "groot.yaml")
 	if err != nil {
 		return planning.Plan{}, err
@@ -81,7 +81,7 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 			return planning.Plan{}, err
 		}
 	}
-	plan, err := planning.Prepare(projectDir, manifest, spec.Steps, runner, true, "")
+	plan, err := planning.Prepare(projectDir, manifest, spec.Steps, &runner, true, "")
 	if err != nil {
 		return planning.Plan{}, err
 	}
@@ -167,7 +167,7 @@ func planExistingApplication(dir string, spec planning.Spec, runner planRunner, 
 			return planning.Plan{}, fmt.Errorf("existing Go module does not match application module %s", app.Module)
 		}
 	}
-	return planning.Prepare(dir, manifest, spec.Steps, runner, apply, expected)
+	return planning.Prepare(dir, manifest, spec.Steps, &runner, apply, expected)
 }
 
 func runBootstrapCLI(executable, dir string, args ...string) error {

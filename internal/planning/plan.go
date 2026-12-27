@@ -277,6 +277,25 @@ func Inventory(root *os.Root, configDirectory string) (map[string]filetree.File,
 	return files, err
 }
 
+// ServicePorts lists the inbound ports explicitly assigned to a provider.
+// After an author narrows a generated port, the original service-named
+// interface need not exist if all explicitly assigned ports are satisfied.
+func ServicePorts(steps []Step, feature, provider string) []string {
+	var ports []string
+	for _, step := range steps {
+		if step.Kind != "port" || len(step.Args) != 3 || step.Args[0] != "inbound" || step.Args[1] != "--implementation" {
+			continue
+		}
+		module, name, _ := strings.Cut(step.Target, "/")
+		if module != feature || step.Args[2] != provider {
+			continue
+		}
+		ports = append(ports, "port:"+feature+"/inbound/"+symbols([]string{name}))
+	}
+	slices.Sort(ports)
+	return ports
+}
+
 func preserveGraph(before, after ir.Application, steps []Step) error {
 	type identity struct{ module, provider string }
 	providers := map[identity]ir.Provider{}
@@ -292,8 +311,20 @@ func preserveGraph(before, after ir.Application, steps []Step) error {
 	for _, module := range before.Modules {
 		for _, item := range module.Providers {
 			replacement, ok := providers[identity{module.ID, item.ID}]
+			allowed := slices.Clone(item.Ports)
+			feature := strings.TrimPrefix(module.ID, "module:")
+			implementation := strings.TrimPrefix(item.ID, "provider:"+feature+"/")
+			if before.Language == "typescript" {
+				implementation = strings.TrimSuffix(implementation, "Service")
+			}
+			for _, id := range ServicePorts(steps, feature, implementation) {
+				if !slices.Contains(allowed, id) {
+					allowed = append(allowed, id)
+				}
+			}
+			slices.Sort(allowed)
 			if !ok || replacement.Constructor != item.Constructor || replacement.Scope != item.Scope ||
-				!slices.Equal(replacement.Ports, item.Ports) {
+				!slices.Equal(replacement.Ports, allowed) {
 				return fmt.Errorf("generation changed provider %s/%s", module.ID, item.ID)
 			}
 		}
@@ -308,12 +339,14 @@ func preserveGraph(before, after ir.Application, steps []Step) error {
 			continue
 		}
 		feature, operation, _ := strings.Cut(step.Target, "/")
-		var symbol strings.Builder
-		for _, word := range strings.Split(operation, "-") {
-			symbol.WriteString(strings.ToUpper(word[:1]))
-			symbol.WriteString(word[1:])
+		symbol := symbols([]string{operation})
+		if step.Kind == "service" {
+			explicit := ServicePorts(steps, feature, symbol)
+			if len(explicit) > 0 && !slices.ContainsFunc(explicit, func(id string) bool { return !ports[id] }) {
+				continue
+			}
 		}
-		if !ports["port:"+feature+"/inbound/"+symbol.String()] {
+		if !ports["port:"+feature+"/inbound/"+symbol] {
 			return fmt.Errorf("provider graph is missing the inbound port for %s", step.Target)
 		}
 	}
