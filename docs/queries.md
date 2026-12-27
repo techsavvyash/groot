@@ -66,6 +66,7 @@ A local file takes precedence over a Git reference with the same name. `REF:path
 | A public address depends on a changed default | A different or withdrawn default can move the HTTP path or MCP tool even though its expression stayed the same. |
 | An input field becomes mandatory | Older callers may omit it. |
 | An input field disappears | Closed HTTP and MCP requests reject clients still sending that field, even if it used to be optional. |
+| A list constraint changes | An explicit minimum length of zero is equivalent to omitting that bound. A uniqueness rule only changes accepted lists when a list of two or more items can satisfy both length limits. |
 | A section becomes incomplete or an error diagnostic count rises | The release gate fails under `analysis`. Check whether the compiler lost evidence about a public contract. |
 | Operation kind, ports or physical schema version change | Review the declaration and its consumers. These changes alone are advisory. |
 | A response field disappears | Clients may require it, even if the request is unchanged. |

@@ -423,10 +423,19 @@ func breakingConfigChange(key string, old, next Record) bool {
 }
 
 func (context wireComparison) constraints(old, next Record, path string) {
+	narrows, widens := constraintChanges(old, next)
+	if narrows || widens {
+		context.report(path+" changed constraints", context.request && narrows || !context.request && widens)
+	}
+}
+
+// Compare accepted values independently of whether the caller is reading
+// a request, a response or a storage shape. A change can do both.
+func constraintChanges(old, next Record) (narrows, widens bool) {
 	prior, _ := old["constraints"].(Record)
 	following, _ := next["constraints"].(Record)
 	if reflect.DeepEqual(prior, following) || len(prior)+len(following) == 0 {
-		return
+		return false, false
 	}
 	keys := map[string]bool{}
 	for key := range prior {
@@ -435,16 +444,29 @@ func (context wireComparison) constraints(old, next Record, path string) {
 	for key := range following {
 		keys[key] = true
 	}
-	breaking, changed := false, false
+	atMostOne := func(constraints Record) bool {
+		cmp, ok := irjson.CompareNumbers(constraints["maxLength"], 1)
+		return ok && cmp <= 0
+	}
 	for key := range keys {
 		a, b := prior[key], following[key]
 		if reflect.DeepEqual(a, b) {
 			continue
 		}
+		if key == "minLength" {
+			if a == nil {
+				a = 0
+			}
+			if b == nil {
+				b = 0
+			}
+		}
 		var tighter bool
 		switch {
 		case key == "unique":
-			if (a == true) == (b == true) {
+			// Only lengths allowed by both contracts can witness a
+			// uniqueness change. Other lengths are covered by maxLength.
+			if (a == true) == (b == true) || atMostOne(prior) || atMostOne(following) {
 				continue
 			}
 			tighter = b == true
@@ -455,8 +477,7 @@ func (context wireComparison) constraints(old, next Record, path string) {
 		case strings.HasPrefix(key, "min") || strings.HasPrefix(key, "max"):
 			comparison, ok := irjson.CompareNumbers(b, a)
 			if !ok {
-				breaking, changed = true, true
-				continue
+				return true, true
 			}
 			if comparison == 0 {
 				continue
@@ -467,15 +488,12 @@ func (context wireComparison) constraints(old, next Record, path string) {
 			}
 
 		default:
-			breaking, changed = true, true
-			continue
+			return true, true
 		}
-		changed = true
-		breaking = breaking || tighter == context.request
+		narrows = narrows || tighter
+		widens = widens || !tighter
 	}
-	if changed {
-		context.report(path+" changed constraints", breaking)
-	}
+	return narrows, widens
 }
 
 func containsValue(values []any, wanted any) bool {
@@ -644,6 +662,18 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 	}
 }
 
+func sameStoredProperty(old, next Record, key string) bool {
+	switch key {
+	case "nullable":
+		return (old[key] == true) == (next[key] == true)
+	case "constraints":
+		narrows, widens := constraintChanges(old, next)
+		return !narrows && !widens
+	default:
+		return reflect.DeepEqual(old[key], next[key])
+	}
+}
+
 // storageShape compares persistent definitions without the direction-dependent
 // wire rules. Match record fields by name and follow each shared type once.
 func storageShape(before, after map[string]Record, id string, seen map[string]bool, report func(string, bool)) {
@@ -660,7 +690,7 @@ func storageShape(before, after map[string]Record, id string, seen map[string]bo
 	}
 	for _, key := range []string{"kind", "space", "representation", "format", "nullable", "constraints", "values", "discriminator",
 		"baseTypeId", "keyTypeId", "elementTypeId", "successTypeId", "errorTypeId", "argumentTypeIds", "memberTypeIds"} {
-		if !reflect.DeepEqual(old[key], next[key]) {
+		if !sameStoredProperty(old, next, key) {
 			report("changed "+id+" "+key, true)
 		}
 	}
@@ -689,7 +719,7 @@ func storageShape(before, after map[string]Record, id string, seen map[string]bo
 			continue
 		}
 		for _, key := range []string{"typeId", "optional", "nullable", "constraints"} {
-			if !reflect.DeepEqual(oldField[key], newField[key]) {
+			if !sameStoredProperty(oldField, newField, key) {
 				report("changed "+id+"."+name+" "+key, true)
 			}
 		}

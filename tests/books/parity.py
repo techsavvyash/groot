@@ -59,11 +59,26 @@ def check_ir(ir):
     assert {(r["method"], r["path"]["value"]) for r in ir["routes"]} == {("POST", PREVIEW), ("GET", PLANS)}
 
 
-def check_strict_input_diff(cli, source, env, snapshot):
-    """The two live transports below reject a removed field from an old client."""
+def check_compatibility(cli, source, env, snapshot):
+    """Distinguish redundant list bounds from a real strict input change."""
     command = [cli, "diff", "--json", "--fail-on", "breaking", "--base"]
     unchanged = subprocess.check_output([*command, snapshot], cwd=source, env=env, timeout=90)
     assert json.loads(unchanged) == {"breaking": False, "changes": []}, unchanged
+    equivalent = json.loads(snapshot.read_text())
+    records = {row["id"]: row for row in equivalent["types"]}
+    listing = next(op for op in equivalent["routes"] if op["id"] == "route:invoices/list-plans")
+    counts = next(field for field in records[listing["outputTypeId"]]["fields"] if field["name"] == "counts")
+    # Go emits the Huma bound on the field. Effect places it on the list type.
+    bounds = counts.get("constraints") or records[counts["typeId"]]["constraints"]
+    assert bounds["maxLength"] == 120 and bounds.get("minLength", 0) == 0, bounds
+    bounds.update(minLength=0, unique=False)
+    with TemporaryDirectory() as temporary:
+        baseline = Path(temporary) / "equivalent.json"
+        baseline.write_text(json.dumps(equivalent))
+        result = subprocess.check_output([*command, baseline], cwd=source, env=env, timeout=90)
+    assert json.loads(result) == {"breaking": False, "changes": []}, result
+
+    # The live transports below reject a removed field from an old client.
     old = json.loads(snapshot.read_text())
     targets = {"route:invoices/preview", "tool:invoices/preview-plan"}
     requests = {op["inputTypeId"] for op in old["routes"] + old["tools"] if op["id"] in targets}
@@ -457,7 +472,7 @@ def build(args, work, language):
     subprocess.run([args.cli, "build"], cwd=source, env=env, check=True)
     dist = source / "dist"
     check_ir(json.loads((dist / "groot/ir.json").read_text()))
-    check_strict_input_diff(args.cli, source, env, dist / "groot/ir.json")
+    check_compatibility(args.cli, source, env, dist / "groot/ir.json")
     manifest = json.loads((dist / "groot/manifest.json").read_text())
     output = work / ("detached-" + language)
     shutil.copytree(dist / "app", output)

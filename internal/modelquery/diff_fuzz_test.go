@@ -2,6 +2,7 @@ package modelquery
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -110,48 +111,80 @@ func FuzzListCompatibility(f *testing.F) {
 	f.Add(byte(1), byte(2), true)
 	f.Add(byte(3), byte(1), false)
 	f.Add(byte(32), byte(151), false)
-	f.Fuzz(func(t *testing.T, old, next byte, request bool) {
-		limits := func(bits byte) (int, int) { return int(bits >> 2 & 3), 3 + int(bits>>4&3) }
-		model := func(bits byte) Record {
-			low, high := limits(bits)
-			constraints := Record{"minLength": low, "maxLength": high}
-			if bits&3 != 0 {
-				constraints["unique"] = bits&2 != 0
-			}
-			list := Record{"id": "type:store/List", "kind": "list", "constraints": constraints, "elementTypeId": "type:store/Item"}
-			if bits&192 != 0 {
-				list["nullable"] = bits&128 != 0
-			}
-			contract := Record{"id": "tool:store/list"}
-			if request {
-				contract["inputTypeId"] = list["id"]
-			} else {
-				contract["outputTypeId"] = list["id"]
-			}
-			return Record{"tools": []any{contract}, "types": []any{list, Record{"id": "type:store/Item", "kind": "scalar", "representation": "string"}}}
+	f.Add(byte(16), byte(18), true)
+	f.Add(byte(1), byte(0), false)
+	f.Add(byte(16), byte(34), true)
+	f.Fuzz(checkListCompatibility)
+}
+
+// Exhaust all encoded profiles during release verification. Ordinary test
+// runs replay the named seeds, while fuzz runs also explore new inputs.
+func TestListCompatibilityExhaustive(t *testing.T) {
+	if os.Getenv("GROOT_ACCEPTANCE") != "1" {
+		t.Skip("set GROOT_ACCEPTANCE=1 to check every list profile")
+	}
+	for old := range 256 {
+		for next := range 256 {
+			checkListCompatibility(t, byte(old), byte(next), true)
+			checkListCompatibility(t, byte(old), byte(next), false)
 		}
-		// Enumerate lengths with and without a repeated string, plus null.
-		domain := func(bits byte) uint32 {
-			low, high := limits(bits)
-			var values uint32
-			for length := low; length <= high; length++ {
-				values |= 1 << length
-				if length >= 2 && bits&2 == 0 {
-					values |= 1 << (length + 8)
-				}
+	}
+}
+
+func checkListCompatibility(t *testing.T, old, next byte, request bool) {
+	limits := func(bits byte) (int, int) {
+		low := int(bits >> 2 & 3)
+		return low, low + int(bits>>4&3)
+	}
+	model := func(bits byte) Record {
+		low, high := limits(bits)
+		constraints := Record{"maxLength": high}
+		if low > 0 || bits&1 != 0 {
+			constraints["minLength"] = low
+		}
+		if bits&3 != 0 {
+			constraints["unique"] = bits&2 != 0
+		}
+		list := Record{"id": "type:store/List", "kind": "list", "constraints": constraints, "elementTypeId": "type:store/Item"}
+		if bits&192 != 0 {
+			list["nullable"] = bits&128 != 0
+		}
+		contract := Record{"id": "tool:store/list"}
+		if request {
+			contract["inputTypeId"] = list["id"]
+		} else {
+			contract["outputTypeId"] = list["id"]
+		}
+		return Record{"tools": []any{contract}, "types": []any{list, Record{"id": "type:store/Item", "kind": "scalar", "representation": "string"}}}
+	}
+	// Enumerate lengths with and without a repeated string, plus null.
+	domain := func(bits byte) uint32 {
+		low, high := limits(bits)
+		var values uint32
+		for length := low; length <= high; length++ {
+			values |= 1 << length
+			if length >= 2 && bits&2 == 0 {
+				values |= 1 << (length + 8)
 			}
-			if bits&128 != 0 {
-				values |= 1 << 16
-			}
-			return values
 		}
-		from, to := domain(old), domain(next)
-		if !request {
-			from, to = to, from
+		if bits&128 != 0 {
+			values |= 1 << 16
 		}
-		diff := Compare(model(old), model(next))
-		if diff.Breaking != (from&^to != 0) || (len(diff.Changes) == 0) != (from == to) {
-			t.Fatalf("bits %08b -> %08b request=%v: domains %b %b, got %+v", old, next, request, from, to, diff)
-		}
-	})
+		return values
+	}
+	from, to := domain(old), domain(next)
+	if !request {
+		from, to = to, from
+	}
+	before, after := model(old), model(next)
+	diff := Compare(before, after)
+	if diff.Breaking != (from&^to != 0) || (len(diff.Changes) == 0) != (from == to) {
+		t.Fatalf("bits %08b -> %08b request=%v: domains %b %b, got %+v", old, next, request, from, to, diff)
+	}
+	storageChanged := false
+	storageShape(Build(before).Items, Build(after).Items, "type:store/List", map[string]bool{},
+		func(string, bool) { storageChanged = true })
+	if storageChanged != (from != to) {
+		t.Fatalf("storage shapes for %08b -> %08b disagree with list domains %b and %b", old, next, from, to)
+	}
 }
