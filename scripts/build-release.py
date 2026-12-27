@@ -22,7 +22,7 @@ def replace_once(pattern, replacement, script):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="release tag, e.g. v0.1.0")
+    parser.add_argument("version", help="release tag, e.g. v0.2.0")
     parser.add_argument("output", type=Path, help="new directory for GitHub release assets")
     parser.add_argument("--update-installer", action="store_true", help="write release pins after all builds succeed")
     args = parser.parse_args()
@@ -31,7 +31,7 @@ def main():
     output = args.output.resolve()
     env = dict(os.environ, GOWORK="off", GOFLAGS="", CGO_ENABLED="0")
     subprocess.run(["go", "version"], cwd=ROOT, env=env, check=True)
-    subprocess.run(["go", "test", "-mod=readonly", "-count=1", "./internal/toolkit/..."],
+    subprocess.run(["go", "test", "-mod=readonly", "-count=1", "./internal/toolkit/...", "./internal/upgrade"],
                    cwd=ROOT, env=env, check=True)
     before = INSTALLER.read_text()
     script = replace_once(r"^version=\S+$", "version=" + args.version, before)

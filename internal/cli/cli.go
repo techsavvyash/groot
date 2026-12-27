@@ -65,6 +65,7 @@ const usage = `Usage:
   groot run [--transport http|mcp|http,mcp] [--mcp-mode http|stdio]
   groot build
   groot version [--json]
+  groot upgrade [--check | --dry-run] [--json]
   groot doctor [--json]
   groot runtime update [--dry-run] [--expect ID] [--json]`
 
@@ -84,6 +85,8 @@ func Run(args []string) error {
 		return listTemplates(args[1:])
 	case "version":
 		return runVersion(args[1:])
+	case "upgrade":
+		return runUpgrade(args[1:])
 	case "doctor":
 		return runDoctor(args[1:])
 	case "config":

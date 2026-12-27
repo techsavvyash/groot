@@ -64,6 +64,7 @@ python3 tests/generation/check.py
 python3 tests/generation/families.py
 python3 tests/delivery/check.py
 python3 tests/delivery/dev.py
+node --test site/release-manifest.test.mjs
 python3 tests/delivery/install_binary.py
 python3 tests/delivery/install.py
 python3 tests/delivery/upgrade.py

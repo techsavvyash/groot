@@ -57,16 +57,31 @@ if ! mkdir "$lock"; then
     printf '%s\n' 'Another Groot installation is using this prefix.' >&2
     exit 1
 fi
+# Coordinate with both the standalone installer and the running CLI.
+bin_lock="$prefix/bin/.groot-install-lock"
+receipt="$prefix/bin/.groot-binary.sha256"
+if ! mkdir -m 700 "$bin_lock"; then
+    rmdir "$lock"
+    exit 1
+fi
 stage=''
 added=''
 markerAdded=''
 committed=''
 cleanup() {
+    if [ -f "$bin_lock/previous" ]; then
+        if [ -n "$committed" ]; then
+            rm -f -- "$bin_lock/previous"
+        else
+            mv -f "$bin_lock/previous" "$receipt"
+        fi
+    fi
     if [ -z "$committed" ]; then
         if [ -n "$added" ]; then rm -rf -- "$added"; fi
         if [ -n "$markerAdded" ]; then rm -- "$markerAdded"; fi
     fi
     if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+    rmdir "$bin_lock"
     rmdir "$lock"
 }
 trap cleanup EXIT
@@ -74,9 +89,26 @@ trap 'exit 1' HUP INT TERM
 
 install_marker="$registry/INSTALLATION"
 binary="$prefix/bin/groot"
-if [ -e "$binary" ] || [ -L "$binary" ]; then
-    if [ ! -f "$install_marker" ] || [ -L "$install_marker" ] || [ ! -f "$binary" ] || [ -L "$binary" ] ||
+if [ -e "$install_marker" ] || [ -L "$install_marker" ]; then
+    if [ -L "$install_marker" ] || [ ! -f "$install_marker" ] ||
         [ "$(cat "$install_marker")" != 'Groot toolkit installation v1' ]; then
+        printf 'Invalid source installation marker: %s\n' "$install_marker" >&2
+        exit 1
+    fi
+fi
+if [ -e "$receipt" ] || [ -L "$receipt" ]; then
+    if [ ! -f "$receipt" ] || [ -L "$receipt" ] || [ ! -f "$binary" ] || [ -L "$binary" ] ||
+        ! node -e '
+            const fs = require("node:fs")
+            const sum = require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex")
+            const record = fs.readFileSync(process.argv[2], "utf8")
+            if (record !== sum && record !== sum + "\n") process.exit(1)
+        ' "$binary" "$receipt"; then
+        printf 'Invalid standalone installation receipt for %s\n' "$binary" >&2
+        exit 1
+    fi
+elif [ -e "$binary" ] || [ -L "$binary" ]; then
+    if [ ! -f "$install_marker" ] || [ ! -f "$binary" ] || [ -L "$binary" ]; then
         printf 'Refusing to replace an unrelated file: %s\n' "$binary" >&2
         exit 1
     fi
@@ -168,6 +200,9 @@ if [ ! -e "$install_marker" ]; then
     printf '%s\n' 'Groot toolkit installation v1' > "$install_marker"
     markerAdded=$install_marker
 fi
+# This source build will use the installation marker and its versioned
+# lib/groot directory. Retire any standalone receipt only on success.
+if [ -f "$receipt" ]; then mv "$receipt" "$bin_lock/previous"; fi
 mv -f "$stage/groot" "$binary"
 committed=true
 printf 'Installed Groot %s in %s\n' "$commit" "$prefix/bin"

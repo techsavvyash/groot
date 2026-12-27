@@ -1,5 +1,6 @@
 """Install a committed toolkit, move it and rebuild both starters without the source repo."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -121,10 +122,29 @@ def main():
         prefix.mkdir()
         keep = prefix / "keep"
         keep.write_text("unrelated data")
+        # The source installer coordinates with self-upgrade and the standalone
+        # installer. A failed attempt must not consume the previous receipt.
+        binary = prefix / "bin/groot"
+        binary.parent.mkdir()
+        lock = binary.parent / ".groot-install-lock"
+        lock.mkdir()
+        run(work, env, entry, "--prefix", prefix, "--revision", revision, fail=True)
+        assert lock.is_dir() and not (prefix / "lib/groot/.install-lock").exists()
+        lock.rmdir()
+        receipt = binary.parent / ".groot-binary.sha256"
+        binary.write_bytes(b"previous installation")
+        binary.chmod(0o755)
+        receipt.write_text("0" * 64 + "\n")
+        run(work, env, entry, "--prefix", prefix, "--revision", revision, fail=True)
+        assert receipt.read_text() == "0" * 64 + "\n" and not lock.exists()
+        record = hashlib.sha256(binary.read_bytes()).hexdigest() + "\n"
+        receipt.write_text(record)
+        run(work, env, entry, "--prefix", prefix, "--revision", "not-a-real-revision", fail=True)
+        assert binary.read_bytes() == b"previous installation" and receipt.read_text() == record
         run(work, env, entry, "--prefix", prefix, "--revision", revision)
+        assert not receipt.exists() and not lock.exists()
         assert not (prefix / "lib/groot" / revision / "node_modules/@techsavvyash/heimdall-sdk").exists()
         run(work, env, entry, "--prefix", prefix, "--revision", "not-a-real-revision", fail=True)
-        binary = prefix / "bin/groot"
         binary_data = binary.read_bytes()
         protocol = prefix / "lib/groot" / revision / "backends/typescript/src/protocol-cli.ts"
         protocol_data = protocol.read_bytes()
