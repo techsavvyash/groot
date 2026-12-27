@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/techsavvyash/groot/runtimes/go/config"
+	"github.com/techsavvyash/groot/runtimes/go/fault"
 )
 
 // mutateFixture keeps most of a published model intact while changing graph
@@ -77,6 +78,41 @@ func canonical(t *testing.T, value any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// Check the public IR against the runtime's independent field validator.
+// Only an omitted details member can express an error without details.
+func FuzzFaultDetails(f *testing.F) {
+	for _, sample := range []struct {
+		key, kind string
+		count     byte
+	}{
+		{"limit", "integer", 1}, {"amount", "number", 16}, {"currency", "string", 17},
+		{"allowed", "boolean", 2}, {"__proto__", "string", 1}, {"price.amount", "number", 1},
+		{"reason", "object", 1}, {"", "", 0}, {"constructor", "integer", 1},
+	} {
+		f.Add(sample.key, sample.kind, sample.count)
+	}
+	f.Fuzz(func(t *testing.T, key, kind string, count byte) {
+		if len(key) > 256 || len(kind) > 128 {
+			return
+		}
+		model := mutateFixture(t, count, nil)
+		details := fault.Details{}
+		shape := row{}
+		for i := 0; i < int(count)%19; i++ {
+			name, value := key, kind
+			if i > 0 {
+				name, value = fmt.Sprintf("field%d", i), "integer"
+			}
+			details[name], shape[name] = value, value
+		}
+		rows(model, "errors")[0]["details"] = shape
+		err := Validate(model)
+		if want := len(details) > 0 && fault.ValidDetails(details); (err == nil) != want {
+			t.Fatalf("IR disagrees with runtime on %#v: expected valid=%t, got %v", shape, want, err)
+		}
+	})
 }
 
 func FuzzValidateFixture(f *testing.F) {

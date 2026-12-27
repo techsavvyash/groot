@@ -149,6 +149,47 @@ export const Module = Groot.module({ name: "payments", services: Groot.services(
   }
 })
 
+test("extends a native error catalog and preserves local edits and file ownership", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-catalog-"))
+  const run = (cwd: string, ...args: string[]) =>
+    spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    const generate = (name: string) => run(project, "generate", "error", "books/" + name,
+      "--kind", "conflict", "--detail", "limit:integer")
+    assert.equal(run(project, "generate", "module", "books").status, 0)
+    assert.equal(generate("duplicate").status, 0)
+    const relative = "src/modules/books/errors.ts"
+    const catalog = path.join(project, relative)
+    const ledger = path.join(project, ".groot-generated.json")
+    const custom = fs.readFileSync(catalog, "utf8")
+      .replace('message: "Duplicate"', 'message: "Invoice already issued"')
+      .replace('}\n])', '}, // handwritten note\n] as const)')
+    fs.writeFileSync(catalog, custom)
+    assert.ok(custom.includes("// handwritten note"))
+    const result = generate("discount-limit")
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(generate("already-paid").status, 0)
+    const source = fs.readFileSync(catalog, "utf8")
+    assert.ok(source.startsWith(custom.slice(0, custom.indexOf("] as const"))))
+    assert.match(source, /books\.discount_limit.*"limit":"integer"/)
+    assert.match(source, /books\.already_paid/)
+    assert.equal(JSON.parse(fs.readFileSync(ledger, "utf8"))[relative], undefined)
+
+    // The native catalog can be ahead of the generator's own manifest.
+    for (const edit of [source.replace("books.duplicate", "books.overlap"),
+      source.replace('"Duplicate"', '"Overlap"'), source.replace("catalog([", "catalog([...dynamic,")]) {
+      fs.writeFileSync(catalog, edit)
+      assert.notEqual(generate("overlap").status, 0)
+      assert.equal(fs.readFileSync(catalog, "utf8"), edit)
+      assert.equal(fs.existsSync(path.join(project, "src/modules/books/errors/overlap.ts")), false)
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("module, config, ports and layout refactor preserve handwritten files", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-module-gen-"))
   const run = (cwd: string, ...args: string[]) =>

@@ -28,16 +28,24 @@ export function unwrapLiteral(value: ts.Expression): ts.Expression {
 }
 
 export function readFaultCatalog(root: string, feature: string): LocatedFault[] {
+  return readFaultCatalogSource(root, feature)?.faults ?? []
+}
+
+// Generation needs the same static checks as export, plus the original array
+// offsets so adding an error preserves application-owned messages and comments.
+export function readFaultCatalogSource(root: string, feature: string) {
   if (!featureName.test(feature)) throw new Error("invalid fault catalog module")
   const relative = `src/modules/${feature}/errors.ts`
   const target = path.join(root, relative)
-  if (!fs.existsSync(target)) return []
+  if (!fs.existsSync(target)) return undefined
   if (fs.realpathSync(target) !== path.join(fs.realpathSync(root), relative)) throw new Error("fault catalog path must be project-owned")
   const source = ts.createSourceFile(target, fs.readFileSync(target, "utf8"), ts.ScriptTarget.Latest, true)
   const fail = (node: ts.Node, message: string): never => {
     const location = source.getLineAndCharacterOfPosition(node.getStart(source))
     throw new Error(`GRT501 ${relative}:${location.line + 1}:${location.character + 1}: ${message}`)
   }
+  const syntax = (source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics
+  if (syntax?.length) return fail(source, "fix syntax errors before editing the catalog")
   const imports = runtimeImports(source, "Fault")
   const definitions = source.statements.filter(ts.isVariableStatement)
     .filter(statement => statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword))
@@ -52,7 +60,7 @@ export function readFaultCatalog(root: string, feature: string): LocatedFault[] 
   if (!ts.isArrayLiteralExpression(entries)) return fail(entries, "fault catalog must be a literal list")
   const codes = new Set<string>()
   const tags = new Set<string>()
-  return entries.elements.map(entry => {
+  const faults: LocatedFault[] = entries.elements.map(entry => {
     const item = unwrapLiteral(entry)
     if (!ts.isObjectLiteralExpression(item)) return fail(item, "fault catalog entry must be a static object")
     const fields = new Map<string, string | number | Record<string, "string" | "boolean" | "number" | "integer">>()
@@ -92,6 +100,7 @@ export function readFaultCatalog(root: string, feature: string): LocatedFault[] 
     return { definition: { tag, code, category: category as CatalogEntry["category"], status: status as CatalogEntry["status"], message, ...(details ? { details: details as NonNullable<CatalogEntry["details"]> } : {}) },
       source: { file: relative, line: position.line + 1, column: position.character + 1 } }
   })
+  return { text: source.text, entries, faults }
 }
 
 export function runtimeImports(source: ts.SourceFile, name: string): Set<string> {

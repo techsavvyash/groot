@@ -135,6 +135,7 @@ func TestGeneratedAccessPolicy(t *testing.T) {
 			run("generate", "http", "shipping/compare", "--uses", "Preview,Tax")
 			run("generate", "mcp", "shipping/compare", "--uses", "Preview,Tax")
 			run("generate", "error", "shipping/invalid-order", "--kind", "invalid")
+			run("generate", "error", "shipping/stale-quote", "--kind", "precondition_failed", "--detail", "limit:integer")
 			configureGeneratedFault(t, work, lang)
 			bootstrap := filepath.Join(work, "internal", "bootstrap")
 			extension, policy := ".go", exampleGoAccess
@@ -246,19 +247,31 @@ func configureGeneratedFault(t *testing.T, root, language string) {
 	if language == "typescript" {
 		for _, transport := range []string{"http", "mcp"} {
 			update("src/modules/shipping/adapters/inbound/"+transport+"/compare.ts",
-				`import * as Effect`, `import { InvalidOrder } from "../../../errors/invalid-order.js"`+"\n"+`import * as Effect`,
-				`declaredErrors: readonly string[] = []`, `declaredErrors: readonly string[] = ["shipping.invalid_order"]`,
-				`return Effect.gen`, `if (input.value === "rejected") return Effect.fail(new Error("private fault detail", { cause: new InvalidOrder({}) }))`+"\n  "+`return Effect.gen`)
+				`import * as Effect`, `import { InvalidOrder } from "../../../errors/invalid-order.js"
+import { StaleQuote } from "../../../errors/stale-quote.js"`+"\n"+`import * as Effect`,
+				`declaredErrors: readonly string[] = []`, `declaredErrors: readonly string[] = ["shipping.invalid_order", "shipping.stale_quote"]`,
+				`return Effect.gen`, `if (input.value === "stale") return Effect.fail(new Error("private fault detail", { cause: new StaleQuote({ details: { limit: 15 } }) }))
+  if (input.value === "rejected") return Effect.fail(new Error("private fault detail", { cause: new InvalidOrder({}) }))`+"\n  "+`return Effect.gen`)
 		}
 		return
 	}
 	update("internal/shipping/adapters/inbound/httpapi/compare.go",
-		`"context"`, `"context"`+"\n"+`"fmt"`+"\n"+`"github.com/techsavvyash/groot/runtimes/go/httpx"`,
-		`Path: "/v1/shipping/compare",`, `Path: "/v1/shipping/compare", Errors: []int{400},`,
-		`value1, err :=`, `if input.Body.Value == "rejected" { return nil, httpx.Public(ctx, fmt.Errorf("private fault detail: %w", inbound.ErrInvalidOrder), inbound.ErrInvalidOrder) }`+"\n"+`value1, err :=`)
+		`"context"`, `"context"`+"\n"+`"fmt"`+"\n"+`"github.com/techsavvyash/groot/runtimes/go/fault"
+"github.com/techsavvyash/groot/runtimes/go/httpx"`,
+		`Path: "/v1/shipping/compare",`, `Path: "/v1/shipping/compare", Errors: []int{400,412},`,
+		`value1, err :=`, `if input.Body.Value == "stale" {
+            failure := fault.WithDetails(inbound.ErrStaleQuote, map[string]any{"limit":15})
+            return nil, httpx.Public(ctx, fmt.Errorf("private fault detail: %w", failure), inbound.ErrStaleQuote)
+        }
+        if input.Body.Value == "rejected" { return nil, httpx.Public(ctx, fmt.Errorf("private fault detail: %w", inbound.ErrInvalidOrder), inbound.ErrInvalidOrder) }`+"\n"+`value1, err :=`)
 	update("internal/shipping/adapters/inbound/mcp/compare.go",
-		`"context"`, `"context"`+"\n"+`"fmt"`+"\n"+`"github.com/techsavvyash/groot/runtimes/go/mcpx"`,
-		`value1, err :=`, `if input.Value == "rejected" { return mcpx.Public(ctx, fmt.Errorf("private fault detail: %w", inbound.ErrInvalidOrder), inbound.ErrInvalidOrder), CompareOutput{}, nil }`+"\n"+`value1, err :=`)
+		`"context"`, `"context"`+"\n"+`"fmt"`+"\n"+`"github.com/techsavvyash/groot/runtimes/go/fault"
+"github.com/techsavvyash/groot/runtimes/go/mcpx"`,
+		`value1, err :=`, `if input.Value == "stale" {
+            failure := fault.WithDetails(inbound.ErrStaleQuote, map[string]any{"limit":15})
+            return mcpx.Public(ctx, fmt.Errorf("private fault detail: %w", failure), inbound.ErrStaleQuote), CompareOutput{}, nil
+        }
+        if input.Value == "rejected" { return mcpx.Public(ctx, fmt.Errorf("private fault detail: %w", inbound.ErrInvalidOrder), inbound.ErrInvalidOrder), CompareOutput{}, nil }`+"\n"+`value1, err :=`)
 }
 
 func verifyProtectedContracts(t *testing.T, openapi, tools []byte) {
@@ -287,6 +300,14 @@ func verifyProtectedContracts(t *testing.T, openapi, tools []byte) {
 	}
 	if !bytes.Contains(openapi, []byte("shipping.invalid_order")) || !bytes.Contains(tools, []byte("shipping.invalid_order")) {
 		t.Fatal("generated native contracts omitted the declared failure")
+	}
+
+	declared := doc.Paths["/v1/shipping/compare"]["post"].Responses["412"]
+	for _, contract := range [][]byte{declared, tools} {
+		if !bytes.Contains(contract, []byte("shipping.stale_quote")) ||
+			!bytes.Contains(contract, []byte(`"limit"`)) || !bytes.Contains(contract, []byte(`"integer"`)) {
+			t.Fatalf("missing generated failure or detail schema: %s", contract)
+		}
 	}
 
 	var discovery mcp.ListToolsResult
@@ -348,19 +369,38 @@ func verifyPolicy(t *testing.T, url string) {
 		}
 	}
 	client := &http.Client{Transport: policyClient{"editor"}, Timeout: 4 * time.Second}
-	request, err := http.NewRequestWithContext(t.Context(), "POST", url+"/v1/shipping/compare", strings.NewReader(`{"value":"rejected"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	response.Body.Close()
-	if err != nil || response.StatusCode != 400 || !bytes.Contains(body, []byte("shipping.invalid_order")) || bytes.Contains(body, []byte("private fault detail")) {
-		t.Fatalf("unsafe or missing HTTP fault: %d %s %v", response.StatusCode, body, err)
+	for _, sample := range []struct {
+		input, code string
+		status      int
+	}{
+		{"rejected", "shipping.invalid_order", http.StatusBadRequest},
+		{"stale", "shipping.stale_quote", http.StatusPreconditionFailed},
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), "POST", url+"/v1/shipping/compare", strings.NewReader(`{"value":"`+sample.input+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		response.Body.Close()
+		var failure struct {
+			Code, Message string
+			Details       map[string]int
+		}
+		if err != nil || response.StatusCode != sample.status || json.Unmarshal(body, &failure) != nil ||
+			failure.Code != sample.code || bytes.Contains(body, []byte("private fault detail")) {
+			t.Fatalf("unsafe or missing HTTP failure: %d %s %v", response.StatusCode, body, err)
+		}
+		if sample.input == "stale" && (failure.Message != "Stale quote" || len(failure.Details) != 1 || failure.Details["limit"] != 15) {
+			t.Fatalf("wrong generated message or details: %s", body)
+		}
+		if sample.input == "rejected" && failure.Details != nil {
+			t.Fatalf("unexpected details on a plain failure: %s", body)
+		}
 	}
 
 	for _, token := range []string{"reader", "editor", "preview-only"} {
@@ -403,6 +443,15 @@ func verifyPolicy(t *testing.T, url string) {
 			payload, _ := json.Marshal(result)
 			if !bytes.Contains(payload, []byte("shipping.invalid_order")) || bytes.Contains(payload, []byte("private fault detail")) {
 				t.Fatalf("unsafe or missing MCP fault: %s", payload)
+			}
+			stale, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shipping_compare", Arguments: map[string]string{"value": "stale"}})
+			if err != nil || !stale.IsError || stale.Meta["groot.dev/code"] != "shipping.stale_quote" {
+				t.Fatalf("missing typed MCP rejection: %v %v", stale, err)
+			}
+			details, err := json.Marshal(stale.Meta["groot.dev/details"])
+			payload, _ = json.Marshal(stale)
+			if err != nil || string(details) != `{"limit":15}` || bytes.Contains(payload, []byte("private fault detail")) {
+				t.Fatalf("unsafe or missing typed MCP failure: %s", payload)
 			}
 		}
 		_ = session.Close()

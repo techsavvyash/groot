@@ -80,7 +80,16 @@ def exercise(cli, parent, language):
     groot("generate", "http", "invoices/estimate", "--uses", "Preview", "--controller", "Invoices",
           "--method", "POST", "--path", ESTIMATE)
     groot("generate", "mcp", "invoices/available", "--uses", "PlanLister", "--name", AVAILABLE)
+    # The starter customizes these three messages. Generating another failure
+    # must preserve them in both native catalogs and in the packaged service.
+    groot("generate", "error", "invoices/discount-limit", "--kind", "invalid", "--detail", "limit:integer")
     groot("wire")
+    errors = {entry["code"]: entry for entry in json.loads(groot("inspect", "errors", "--json"))}
+    assert errors["invoices.invalid_line"]["message"] == "Invalid quantity or unit price", errors
+    assert errors["invoices.plan_unavailable"]["message"] == "Payment plan unavailable", errors
+    assert errors["invoices.plan_store_unavailable"]["message"] == "Payment plans temporarily unavailable", errors
+    assert errors["invoices.discount_limit"]["details"] == {"limit": "integer"}, errors
+    assert errors["invoices.discount_limit"]["message"] == "Discount limit", errors
     groot("contracts", "export")
     groot("test")
     groot("build")
