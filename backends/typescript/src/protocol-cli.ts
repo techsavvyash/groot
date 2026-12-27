@@ -13,6 +13,7 @@ const scripts = {
   check: "check-cli",
   contracts: "contracts-cli",
   "contracts-for-environment": "contracts-cli",
+  "review-contracts": "review-contracts-cli",
 } as const
 const protocolVersion = 1
 const runtimeABI = (): number => JSON.parse(

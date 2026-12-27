@@ -33,9 +33,8 @@ export function requiresFiniteSchemas(node: unknown): boolean {
   return record.kind === "number" && record.finite === true || Object.values(record).some(requiresFiniteSchemas)
 }
 
-/** Export generated native contracts without importing application modules. */
-export async function contracts(root: string, environment = "") {
-  root = path.resolve(root)
+/** Verify native wiring before deriving any contract evidence. */
+export function verifyWiring(root: string): void {
   const scaffold = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     "scaffold.ts",
@@ -48,6 +47,16 @@ export async function contracts(root: string, environment = "") {
     const detail = wiringDiagnostic(checked.stderr ?? "")
     throw new Error("unsupported or stale native registration; run groot wire" + (detail ? ` (${detail})` : ""))
   }
+}
+
+/** Export generated native contracts without importing application modules. */
+export async function contracts(root: string, environment = "") {
+  root = path.resolve(root)
+  verifyWiring(root)
+  return renderContracts(root, environment)
+}
+
+export async function renderContracts(root: string, environment = "", shared?: { projected: ReturnType<typeof model>; reader: StaticTransportReader }) {
   const metadata = JSON.parse(
     fs.readFileSync(path.join(root, ".groot.json"), "utf8"),
   ) as { feature: string; name: string; http: boolean; mcp: boolean }[]
@@ -76,8 +85,8 @@ export async function contracts(root: string, environment = "") {
   }
   const normalized = [...registrations.values()].filter(item => item.http || item.mcp)
 
-  const reader = new StaticTransportReader(root)
-  const projected = model(root, undefined, reader)
+  const reader = shared?.reader ?? new StaticTransportReader(root)
+  const projected = shared?.projected ?? model(root, undefined, reader)
   const operationIds = new Set(projected.operations.map((op) => op.id))
   const routes = new Set(projected.routes.map((route) => route.id)),
     tools = new Set(projected.tools.map((tool) => tool.id))

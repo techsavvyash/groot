@@ -3,6 +3,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
 import { executionCapability } from "./purity.ts"
+import { projectProgram } from "./project-program.ts"
 
 type Diagnostic = {
   rule: string
@@ -15,7 +16,7 @@ type Diagnostic = {
 }
 type Edge = { spec: string; target?: string; node: ts.Node; symbols: string[] }
 const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
-export function check(root: string): Diagnostic[] {
+export function check(root: string, sharedProgram?: ts.Program): Diagnostic[] {
   root = path.resolve(root)
   const configFile = path.join(root, "tsconfig.json")
   if (!fs.existsSync(configFile)) throw new Error("missing tsconfig.json")
@@ -23,10 +24,7 @@ export function check(root: string): Diagnostic[] {
   if (read.error) throw new Error("invalid tsconfig.json")
   const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, root)
   if (parsed.errors.length) throw new Error("invalid tsconfig.json")
-  const program = ts.createProgram(parsed.fileNames, {
-    ...parsed.options,
-    noEmit: true,
-  })
+  const program = projectProgram(parsed, sharedProgram)
   const checker = program.getTypeChecker()
   const sourceFiles = program
     .getSourceFiles()

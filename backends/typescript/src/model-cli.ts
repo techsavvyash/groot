@@ -9,6 +9,7 @@ import { inspect } from "./inspect.ts"
 import { nativeTypes, standardWireTypes } from "./model-types.ts"
 import { projectTransportSchemas } from "./schema-projection.ts"
 import { StaticTransportReader } from "./transport-schema.ts"
+import { projectProgram } from "./project-program.ts"
 import { checkUncatalogedTaggedFailures, readFaultCatalog } from "./fault-catalog.ts"
 
 // The generated bootstrap can remain on disk after a developer replaced or
@@ -600,15 +601,7 @@ export function model(root: string, sharedProgram?: ts.Program, reader?: StaticT
     const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, root)
     if (parsed.errors.length)
       throw new Error("invalid TypeScript project configuration")
-    // Reuse only the same project roots from this invocation. A caller that
-    // changes the source set must create a fresh program.
-    const roots = parsed.fileNames.map(file => path.resolve(file)).sort()
-    const sharedRoots = sharedProgram?.getRootFileNames().map(file => path.resolve(file)).sort()
-    const program = sharedProgram && sharedRoots?.length === roots.length &&
-      roots.every((file, index) => file === sharedRoots[index]) &&
-      JSON.stringify(sharedProgram.getCompilerOptions()) === JSON.stringify({ ...parsed.options, noEmit: true })
-      ? sharedProgram
-      : ts.createProgram(parsed.fileNames, { ...parsed.options, noEmit: true })
+    const program = projectProgram(parsed, sharedProgram)
     projectionProgram = program
     checkUncatalogedTaggedFailures(root, program, catalogTags)
     // A removed adapter can still be imported by the previous composition.
