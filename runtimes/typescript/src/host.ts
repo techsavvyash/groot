@@ -231,7 +231,7 @@ function mcpParameters(input: Contract["input"] | undefined) {
   return input
 }
 
-function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" | "mcp-stdio" = "mcp") {
+function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" | "mcp-stdio" = "mcp", stdioAuth?: WeakMap<object, Effect.Effect<Access.Decision>>) {
   const name = operation.contract?.toolName ?? operationName(operation)
   const tool = Tool.make(name, {
     description: operation.contract?.summary ?? `Run ${operation.feature} ${operation.name}`,
@@ -244,16 +244,34 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
   const annotated = operation.contract?.strictInput ? readable.annotate(Tool.Strict, true) : readable
   const toolkit = Toolkit.make(meta ? annotated.annotate(Tool.Meta, meta) : annotated)
   const required = [`operation:${operation.feature}/${operation.name}`, ...(operation.dependencies ?? [])]
-  const decide = (headers: Readonly<Record<string, string | undefined>>) => {
+  const decide = (headers: Readonly<Record<string, string | undefined>>, requestContext: object) => {
     if (!policy) return Effect.succeed({ allowed: true, principal: { subject: "local", workspace: "" } } as Access.Decision)
-    return Effect.flatMap(Effect.serviceOption(Access.Current), current => Option.isSome(current) ? Access.authorize(policy, current.value, required) : Access.check(policy, credentialsFromHeaders(transport === "mcp-stdio" ? {} : headers, transport, "", false), required))
+    return Effect.flatMap(Effect.serviceOption(Access.Current), current => {
+      if (Option.isSome(current)) return Access.authorize(policy, current.value, required)
+      const credentials = credentialsFromHeaders(transport === "mcp-stdio" ? {} : headers, transport, "", false)
+      if (transport !== "mcp-stdio" || !stdioAuth) return Access.check(policy, credentials, required)
+      // Each SDK request has one context object shared by its visibility gates.
+      // Keep only weakly keyed request-local authentication, never decisions.
+      const authentication = Effect.suspend(() => {
+        const existing = stdioAuth.get(requestContext)
+        if (existing) return Effect.succeed(existing)
+        return Effect.map(Effect.cached(Access.check(policy, credentials, [])), cached => {
+          const already = stdioAuth.get(requestContext)
+          if (already) return already
+          stdioAuth.set(requestContext, cached)
+          return cached
+        })
+      })
+      return Effect.flatMap(authentication, cached => Effect.flatMap(cached, decision =>
+        decision.allowed ? Access.authorize(policy, decision.principal, required) : Effect.succeed(decision)))
+    })
   }
   // Middleware results are opaque. Adapt the typed registration instead so
   // the SDK still owns discovery, decoding, output encoding and the protocol.
   // Only evaluate this check when a tool is called. Discovery already has
   // its own visibility check and must not authorize each listed tool twice.
-  const authorization = McpServer.middleware<{ provides: McpAccess }>()((effect, { headers }) =>
-    Effect.provideService(effect, McpAccess, decide(headers)))
+  const authorization = McpServer.middleware<{ provides: McpAccess }>()((effect, { headers, requestContext }) =>
+    Effect.provideService(effect, McpAccess, decide(headers, requestContext)))
   const registration = Layer.updateService(McpServer.McpServer, server => ({
     ...server,
     addTool: entry => server.addTool({
@@ -293,9 +311,9 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
       })
     })
   }))
-  const visibility = McpServer.visibility(({ headers, method }) => {
+  const visibility = McpServer.visibility(({ headers, method, requestContext }) => {
     if (method === "tools/call") return Effect.succeed(true)
-    return Effect.flatMap(decide(headers), (decision): Effect.Effect<boolean, McpSchema.InvalidRequest | McpSchema.InternalError> => {
+    return Effect.flatMap(decide(headers, requestContext), (decision): Effect.Effect<boolean, McpSchema.InvalidRequest | McpSchema.InternalError> => {
       if (decision.allowed || decision.status === 403) return Effect.succeed(decision.allowed)
       return Effect.fail(decision.status === 503
         ? new McpSchema.InternalError({ message: decision.message })
@@ -446,7 +464,8 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       [operation.contract?.toolName ?? operationName(operation), operation.contract?.input ?? Input])))
     if (stdio) {
       if (!profile.mcp) return yield* Effect.fail(new Error("MCP transport is disabled"))
-      const registrations = Layer.mergeAll(Layer.empty, ...enabledTools.map(operation => mcpTool(operation, options.access, "mcp-stdio")))
+      const stdioAuth = new WeakMap<object, Effect.Effect<Access.Decision>>()
+      const registrations = Layer.mergeAll(Layer.empty, ...enabledTools.map(operation => mcpTool(operation, options.access, "mcp-stdio", stdioAuth)))
       const server = McpServer.layerStdio({
         name: "Groot", version: "1.0.0",
         protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
