@@ -51,6 +51,7 @@ func NewRequestPolicy(authenticate RequestAuthenticator) (*Policy, error) {
 var (
 	ErrUnauthenticated = errors.New("unauthenticated")
 	ErrForbidden       = errors.New("forbidden")
+	errAuthorizer      = errors.New("access authorizer unavailable")
 )
 
 type Decision uint8
@@ -112,10 +113,15 @@ func (p Policy) Verify(ctx context.Context, credentials Credentials) (verified c
 		actor, err = p.Authenticate(ctx, credentials)
 		check = func(ctx context.Context, operation string) error {
 			allowed, err := p.Authorize(ctx, actor, operation)
-			if err == nil && !allowed {
+			// The original callback contract uses false for a denial and
+			// every non-nil authorization error for an unavailable verifier.
+			if err != nil {
+				return errAuthorizer
+			}
+			if !allowed {
 				return ErrForbidden
 			}
-			return err
+			return nil
 		}
 	}
 	if err != nil {
