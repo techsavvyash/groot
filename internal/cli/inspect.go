@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"io/fs"
+	"os"
 	"strings"
 
 	gomodel "github.com/techsavvyash/groot/backends/go/model"
@@ -95,13 +96,24 @@ func inspectFull(environment string) error {
 }
 
 func fullModel(dir string) (map[string]any, error) {
+	evidence, err := readModelEvidence(dir)
+	return evidence.full, err
+}
+
+// Full validation enriches the source model. Keep the original native
+// evidence for diagnostic checks within the same read-only phase.
+type modelEvidence struct {
+	full, native map[string]any
+}
+
+func readModelEvidence(dir string) (modelEvidence, error) {
 	manifest, err := project.Load(dir)
 	if err != nil {
-		return nil, err
+		return modelEvidence{}, err
 	}
 	definitions, err := configtool.Read(dir, manifest.Language)
 	if err != nil {
-		return nil, err
+		return modelEvidence{}, err
 	}
 	var native map[string]any
 	switch manifest.Language {
@@ -111,9 +123,17 @@ func fullModel(dir string) (map[string]any, error) {
 		native, err = inspectTypeScriptModel(dir)
 	}
 	if err != nil {
-		return nil, err
+		return modelEvidence{}, err
 	}
-	return fullmodel.Build(dir, manifest.Name, manifest.Language, native, definitions)
+	full, err := fullmodel.Build(dir, manifest.Name, manifest.Language, native, definitions)
+	if err != nil {
+		return modelEvidence{}, err
+	}
+	evidence := modelEvidence{full: full}
+	if manifest.Language == "typescript" {
+		evidence.native = native
+	}
+	return evidence, nil
 }
 
 func inspectTypeScriptModel(dir string) (map[string]any, error) {
@@ -134,15 +154,24 @@ func inspectTypeScriptModel(dir string) (map[string]any, error) {
 	return model, nil
 }
 
-func checkAuthoredModel(language string) error {
+func checkAuthoredModelAt(dir, language string) error {
+	_, err := checkAuthoredModel(dir, language)
+	return err
+}
+
+func checkAuthoredModel(dir, language string) (modelEvidence, error) {
 	pattern := "internal/*/groot.model.yaml"
 	if language == "typescript" {
 		pattern = "src/modules/*/groot.model.yaml"
 	}
-	files, err := filepath.Glob(pattern)
-	if err != nil || len(files) == 0 {
-		return err
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return modelEvidence{}, err
 	}
-	_, err = fullModel(".")
-	return err
+	defer root.Close()
+	files, err := fs.Glob(root.FS(), pattern)
+	if err != nil || len(files) == 0 {
+		return modelEvidence{}, err
+	}
+	return readModelEvidence(dir)
 }

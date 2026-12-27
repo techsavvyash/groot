@@ -75,7 +75,7 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 			return err
 		}
 		if manifest.Language == "typescript" {
-			return runTypeScript("dev", false, manifest, launch)
+			return runTypeScript("dev", false, manifest, launch, nil)
 		}
 		if err := verify(true, false); err != nil {
 			return err
@@ -272,7 +272,7 @@ func checkDevInPlace(manifest project.Manifest, launch launchOptions) error {
 		if err != nil {
 			return err
 		}
-	} else if err := checkAuthoredModel(manifest.Language); err != nil {
+	} else if err := checkAuthoredModelAt(".", manifest.Language); err != nil {
 		return err
 	}
 	if err := checkTrackedContracts(manifest); err != nil {

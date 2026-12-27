@@ -49,8 +49,16 @@ func wireOwnership(root *os.Root) (map[string]filetree.File, filetree.File, erro
 		if err != nil {
 			return nil, ledger, err
 		}
-		if ledger.Exists() && (!file.Exists() || manifest.Files[path] != wireDigest(file)) {
-			return nil, ledger, fmt.Errorf("generated Wire file modified: %s", path)
+		if ledger.Exists() {
+			// An absent output can be recreated in a private stage. Never
+			// accept a malformed ledger or replace an edited output.
+			digest, err := hex.DecodeString(manifest.Files[path])
+			if err != nil || len(digest) != sha256.Size {
+				return nil, ledger, errors.New("invalid Wire ownership ledger")
+			}
+			if file.Exists() && manifest.Files[path] != wireDigest(file) {
+				return nil, ledger, fmt.Errorf("generated Wire file modified: %s", path)
+			}
 		}
 		files[path] = file
 	}
@@ -135,6 +143,9 @@ func managedWire(dir string, update bool) error {
 	defer os.RemoveAll(stage)
 	next, err := regenerateOwnedWire(context.Background(), root.Name(), stage, files, ledger)
 	if err != nil {
+		return err
+	}
+	if err := checkAuthoredModelAt(stage, manifest.Language); err != nil {
 		return err
 	}
 	var changes []filetree.Change

@@ -86,6 +86,25 @@ def verify_identity(root, manifest, language, name):
     assert (root / "AGENTS.md").read_text().splitlines()[0] == f"# {name} agent guide"
 
 
+def verify_repair(cli, root, env, language):
+    output = root / ("cmd/service/wire_gen.go" if language == "go" else "src/bootstrap/composition.generated.ts")
+    notes = root / ("internal/invoices" if language == "go" else "src/modules/invoices") / "groot.model.yaml"
+    valid = notes.read_text()
+    marker = "operationId: operation:invoices/preview"
+    assert marker + "\n" in valid
+    original = snapshot(root)
+    output.unlink()
+    notes.write_text(valid.replace(marker, "operationId: operation:invoices/no-such-operation", 1))
+    invalid = snapshot(root)
+    result = subprocess.run([cli, "wire"], cwd=root, env=env, capture_output=True, text=True, timeout=240)
+    assert result.returncode and "no-such-operation" in result.stderr, (result.stdout, result.stderr)
+    unchanged(invalid, snapshot(root))
+    notes.write_text(valid)
+    run([cli, "wire"], root, env)
+    unchanged(original, snapshot(root))
+    print(f"Books {language}: repaired missing wiring after rejecting an invalid workflow", flush=True)
+
+
 def exercise(cli, parent, language, env):
     name = "custom-books-" + language
     root = parent / name
@@ -176,6 +195,7 @@ def exercise(cli, parent, language, env):
     groot("contracts", "check")
     unchanged(before, snapshot(root))
     print(f"Books {language}: portable dependencies and no-op regeneration verified", flush=True)
+    verify_repair(cli, root, env, language)
 
     edited = authored.read_bytes() + b"\n// Customer-owned pricing note.\n"
     authored.write_bytes(edited)

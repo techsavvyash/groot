@@ -39,6 +39,9 @@ func managedTypeScriptWire(dir, framework, configDirectory string) error {
 	if err := runNativeCommand(stage, "node", scaffold, "check-wire"); err != nil {
 		return err
 	}
+	if err := checkAuthoredModelAt(stage, "typescript"); err != nil {
+		return err
+	}
 	staged, err := os.OpenRoot(stage)
 	if err != nil {
 		return err

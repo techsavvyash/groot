@@ -156,13 +156,14 @@ func Run(args []string) error {
 		if err := verifyPinnedRuntime(manifest); err != nil {
 			return err
 		}
-		if err := checkAuthoredModel(manifest.Language); err != nil {
+		evidence, err := checkAuthoredModel(".", manifest.Language)
+		if err != nil {
 			return err
 		}
 		if manifest.Language == "go" {
 			err = verify(false, false)
 		} else {
-			err = checkTypeScript(false)
+			err = checkTypeScript(false, evidence.native)
 		}
 		if err != nil {
 			return err
@@ -195,15 +196,17 @@ func Run(args []string) error {
 			}
 			return err
 		}
-		if err := checkAuthoredModel(manifest.Language); err != nil {
-			if asJSON {
-				if encodeErr := writeConfigJSON([]map[string]string{{"rule": "GRT301", "remediation": err.Error()}}); encodeErr != nil {
-					return encodeErr
-				}
-			}
-			return err
-		}
+		var evidence modelEvidence
 		if args[0] != "wire" {
+			evidence, err = checkAuthoredModel(".", manifest.Language)
+			if err != nil {
+				if asJSON {
+					if encodeErr := writeConfigJSON([]map[string]string{{"rule": "GRT301", "remediation": err.Error()}}); encodeErr != nil {
+						return encodeErr
+					}
+				}
+				return err
+			}
 			if err := checkTrackedContracts(manifest); err != nil {
 				if asJSON {
 					if outputErr := writeConfigJSON([]map[string]string{{"rule": "GRT401", "remediation": err.Error()}}); outputErr != nil {
@@ -214,22 +217,24 @@ func Run(args []string) error {
 			}
 		}
 		if launch.selected {
-			model, err := fullModel(".")
-			if err != nil {
-				return err
+			if evidence.full == nil {
+				evidence, err = readModelEvidence(".")
+				if err != nil {
+					return err
+				}
 			}
-			if err := launch.validateHosts(model); err != nil {
+			if err := launch.validateHosts(evidence.full); err != nil {
 				return err
 			}
 		}
 		if manifest.Language == "typescript" {
 			if args[0] == "build" {
-				if err := checkTypeScript(false); err != nil {
+				if err := checkTypeScript(false, evidence.native); err != nil {
 					return err
 				}
 				return packageProject(manifest)
 			}
-			return runTypeScript(args[0], asJSON, manifest, launch)
+			return runTypeScript(args[0], asJSON, manifest, launch, evidence.native)
 		}
 		update := args[0] == "wire"
 		if err := verify(update, asJSON); err != nil {

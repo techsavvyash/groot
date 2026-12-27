@@ -1,0 +1,249 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestTypeScriptCheckReusesAuthoredNativeEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, authored, architecture, graph, expectedRule string
+		calls                                             []string
+	}{
+		{"valid authored project", "version: 2\n", "[]", "[]", "", []string{"config", "model", "check", "check-wire", "typecheck"}},
+		{"native architecture priority", "version: 2\n", `[{"rule":"GRT101","remediation":"use a port"}]`, evidenceGraphError, "GRT101", []string{"config", "model", "check"}},
+		{"native graph diagnostics", "version: 2\n", "[]", evidenceGraphError, "GRT202", []string{"config", "model", "check"}},
+		{"malformed authored files", "version: 1\n", "[]", "[]", "GRT301", []string{"config", "model"}},
+		{"without authored data", "", "[]", "[]", "", []string{"check", "model", "check-wire", "typecheck"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := startTypeScriptEvidenceFixture(t, tc.authored)
+			fixture.response(t, "check", tc.architecture)
+			fixture.response(t, "model", evidenceModel(tc.graph))
+			output, err := runEvidenceCommand(t, "check", "--json")
+			if (err == nil) != (tc.expectedRule == "") {
+				t.Fatalf("check returned %v: %s", err, output)
+			}
+			var diagnostics []typeScriptDiagnostic
+			if err := json.Unmarshal(output, &diagnostics); err != nil {
+				t.Fatalf("invalid check JSON: %v (%q)", err, output)
+			}
+			if tc.expectedRule == "" {
+				if strings.TrimSpace(string(output)) != "[]" {
+					t.Fatalf("unexpected successful check shape: %s", output)
+				}
+			} else if len(diagnostics) != 1 || diagnostics[0].Rule != tc.expectedRule {
+				t.Fatalf("unexpected diagnostics: %+v", diagnostics)
+			}
+			if tc.expectedRule == "GRT202" {
+				want := typeScriptDiagnostic{
+					Rule: "GRT202", File: "src/modules/shop/module.ts", Line: 4, Column: 2,
+					Chain: []string{"port:shop/outbound/Store"}, Message: "Missing port",
+					Remediation: ruleGuidance["GRT202"][1],
+				}
+				expect, _ := json.Marshal(want)
+				got, _ := json.Marshal(diagnostics[0])
+				if string(got) != string(expect) {
+					t.Fatalf("native diagnostic changed: %s", got)
+				}
+			}
+			fixture.expectCalls(t, tc.calls...)
+		})
+	}
+}
+
+func TestTypeScriptSelectedLaunchReusesTheFullAuthoredModel(t *testing.T) {
+	fixture := startTypeScriptEvidenceFixture(t, "version: 2\n")
+	fixture.response(t, "model", evidenceModel("[]"))
+	t.Setenv("GROOT_TEST_EVIDENCE_TYPECHECK_FAIL", "1")
+	_, err := runEvidenceCommand(t, "run", "--transport", "mcp")
+	if err == nil || !strings.Contains(err.Error(), "requested transport is missing") {
+		t.Fatalf("unexpected launch result: %v", err)
+	}
+	fixture.expectCalls(t, "config", "model")
+	fixture.resetCalls(t)
+	_, err = runEvidenceCommand(t, "run", "--transport", "http")
+	if err == nil || !strings.Contains(err.Error(), "groot checks failed") {
+		t.Fatalf("native typecheck did not gate launch: %v", err)
+	}
+	fixture.expectCalls(t, "config", "model", "check", "check-wire", "typecheck")
+}
+
+func TestTypeScriptCheckKeepsTheTrackedContractGate(t *testing.T) {
+	fixture := startTypeScriptEvidenceFixture(t, "version: 2\n")
+	fixture.response(t, "model", evidenceModel("[]"))
+	fixture.response(t, "contracts", `{"openapi":{"openapi":"3.1.0","paths":{}},"tools":{"tools":[]}}`)
+	writeDevFixture(t, ".", "api/openapi.json", "{}")
+	output, err := runEvidenceCommand(t, "check", "--json")
+	if err == nil || !strings.Contains(err.Error(), "api/openapi.json is missing or stale") ||
+		!strings.Contains(string(output), `"rule": "GRT401"`) {
+		t.Fatalf("tracked contracts did not gate the check: %v (%s)", err, output)
+	}
+	fixture.expectCalls(t, "config", "model", "contracts")
+}
+
+func TestTypeScriptStdioDevReadsFreshEvidenceAfterWiring(t *testing.T) {
+	fixture := startTypeScriptEvidenceFixture(t, "version: 2\n")
+	fixture.response(t, "model", evidenceModel("[]"))
+	fixture.response(t, "model-wired", evidenceModel(evidenceGraphError))
+	_, err := runEvidenceCommand(t, "dev")
+	if err == nil || !strings.Contains(err.Error(), "groot checks failed") {
+		t.Fatalf("fresh post-wire graph error did not gate startup: %v", err)
+	}
+	fixture.expectCalls(t, "config", "model", "wire", "check-wire", "config", "model", "check", "model")
+}
+
+func TestTypeScriptWireCanRepairBeforeValidatingAuthoredFacts(t *testing.T) {
+	fixture := startTypeScriptEvidenceFixture(t, "version: 2\n")
+	// There is no native operation inventory until after settings wiring.
+	fixture.response(t, "model", `{"modules":"missing generated composition"}`)
+	fixture.response(t, "model-wired", evidenceModel("[]"))
+	_, err := runEvidenceCommand(t, "wire")
+	if err != nil {
+		t.Fatalf("pre-repair model blocked wiring: %v", err)
+	}
+	fixture.expectCalls(t, "wire", "check-wire", "config", "model")
+}
+
+func TestTypeScriptDoctorReadsFreshAuthoredFactsAfterTypecheck(t *testing.T) {
+	fixture := startTypeScriptEvidenceFixture(t, "version: 2\n")
+	fixture.response(t, "model", evidenceModel("[]"))
+	t.Setenv("GROOT_TEST_EVIDENCE_TYPECHECK_WRITE", "1")
+	writeDevFixture(t, filepath.Join(fixture.dir, "framework"), "runtimes/typescript/dist/index.js", "export {};")
+	writeDevFixture(t, ".", "node_modules/@groot/typescript-runtime/dist/index.js", "export {};")
+	writeDevFixture(t, ".", "node_modules/@groot/typescript-runtime/package.json", `{"version":"test"}`)
+	_, err := runEvidenceCommand(t, "doctor", "--json")
+	if err == nil || !strings.Contains(err.Error(), "authored model version must be 2") {
+		t.Fatalf("doctor failed to validate the updated authored model: %v", err)
+	}
+	fixture.expectCalls(t, "check", "model", "check-wire", "typecheck", "config", "model")
+}
+
+const evidenceGraphError = `[{"rule":"groot.binding.unresolved","severity":"error","entityId":"port:shop/outbound/Store","message":"Missing port","source":{"file":"src/modules/shop/module.ts","line":4,"column":2}}]`
+
+func evidenceModel(diagnostics string) string {
+	return `{"modules":[{"id":"module:shop","imports":[],"exports":[],"evidence":"native"}],"hosts":[{"id":"host:http","transport":"http","enabled":true}],"diagnostics":` + diagnostics + "}"
+}
+
+type typeScriptEvidenceFixture struct{ dir, trace string }
+
+func startTypeScriptEvidenceFixture(t *testing.T, authored string) typeScriptEvidenceFixture {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixtures")
+	}
+	t.Setenv("GROOT_MCP_STDIO", "true")
+	t.Setenv("GROOT_HTTP_ENABLED", "true")
+	t.Setenv("GROOT_MCP_ENABLED", "true")
+	t.Setenv("GROOT_TEST_EVIDENCE_TYPECHECK_FAIL", "")
+	t.Setenv("GROOT_TEST_EVIDENCE_TYPECHECK_WRITE", "")
+	dir := t.TempDir()
+	project := filepath.Join(dir, "project")
+	framework := filepath.Join(dir, "framework")
+	bin := filepath.Join(dir, "bin")
+	writeDevFixture(t, framework, "backends/typescript/src/scaffold.ts", "")
+	writeDevFixture(t, project, "groot.yaml", "version: 1\nname: shop\nlanguage: typescript\n")
+	writeDevFixture(t, project, "package.json", "{}\n")
+	if authored != "" {
+		writeDevFixture(t, project, "src/modules/shop/groot.model.yaml", authored)
+	}
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	fixture := typeScriptEvidenceFixture{dir, filepath.Join(dir, "calls")}
+	t.Setenv("GROOT_FRAMEWORK", framework)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GROOT_TEST_EVIDENCE", dir)
+	for name, data := range map[string]string{
+		"node": `#!/bin/sh
+set -eu
+case "$2" in
+  handshake)
+    echo '{"protocolVersion":1,"backend":"typescript","backendVersion":"test","runtimeVersion":"test","nodeVersion":"22.19.0","irVersions":["1.0","2.0"],"operations":["model","check","config","contracts"]}' ;;
+  request)
+    printf '%s\n' "$3" >> "$GROOT_TEST_EVIDENCE/calls"
+    if [ "$3" = model ] && [ -f "$4/.groot.json" ]; then
+      cat "$GROOT_TEST_EVIDENCE/model-wired.json"
+    else
+      cat "$GROOT_TEST_EVIDENCE/$3.json"
+    fi ;;
+  wire)
+    echo wire >> "$GROOT_TEST_EVIDENCE/calls"
+    echo '[]' > .groot.json ;;
+  check-wire) echo check-wire >> "$GROOT_TEST_EVIDENCE/calls" ;;
+  *) exit 99 ;;
+esac
+`,
+		"npm": `#!/bin/sh
+set -eu
+[ "$1 $2 $3" = "run --silent typecheck" ]
+echo typecheck >> "$GROOT_TEST_EVIDENCE/calls"
+if [ "$GROOT_TEST_EVIDENCE_TYPECHECK_WRITE" = 1 ]; then
+  echo 'version: 1' > src/modules/shop/groot.model.yaml
+fi
+if [ "$GROOT_TEST_EVIDENCE_TYPECHECK_FAIL" = 1 ]; then
+  echo 'src/index.ts(1,2): error TS2322: failure'
+  exit 1
+fi
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(project)
+	fixture.response(t, "config", "[]")
+	fixture.response(t, "check", "[]")
+	return fixture
+}
+
+func (fixture typeScriptEvidenceFixture) response(t *testing.T, name, payload string) {
+	t.Helper()
+	operation := strings.TrimSuffix(name, "-wired")
+	data, err := json.Marshal(map[string]any{"protocolVersion": 1, "operation": operation, "payload": payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDevFixture(t, fixture.dir, name+".json", string(data))
+}
+
+func (fixture typeScriptEvidenceFixture) expectCalls(t *testing.T, want ...string) {
+	t.Helper()
+	raw, err := os.ReadFile(fixture.trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := strings.Fields(string(raw)); !slices.Equal(calls, want) {
+		t.Fatalf("native calls: got %v, want %v", calls, want)
+	}
+}
+
+func (fixture typeScriptEvidenceFixture) resetCalls(t *testing.T) {
+	t.Helper()
+	if err := os.Remove(fixture.trace); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runEvidenceCommand(t *testing.T, args ...string) ([]byte, error) {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "stdout-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	stdout := os.Stdout
+	os.Stdout = file
+	defer func() { os.Stdout = stdout }()
+	commandErr := Run(args)
+	output, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return output, commandErr
+}

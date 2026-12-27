@@ -96,8 +96,9 @@ func prepareTemplate(parent, framework string, app planning.Application, forPlan
 		}
 	} else {
 		// npm converts the checkout's file dependencies to links into this
-		// project's bundle while retaining the ordinary dependency lock.
-		if err := run("npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
+		// project's bundle while retaining the ordinary dependency lock. The
+		// installer has usually just cached these packages. Permit cache misses.
+		if err := run("npm", "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
 			return err
 		}
 	}

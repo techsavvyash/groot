@@ -112,8 +112,9 @@ func inspectTypeScript() (ir.Application, error) {
 	return app, nil
 }
 
-func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch launchOptions) error {
+func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch launchOptions, native map[string]any) error {
 	if action == "wire" || action == "dev" {
+		native = nil // Wiring can change facts used by the graph check.
 		root, err := typeScriptFramework("")
 		if err != nil {
 			return err
@@ -122,7 +123,7 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch
 			return err
 		}
 	}
-	if err := checkTypeScript(asJSON); err != nil {
+	if err := checkTypeScript(asJSON, native); err != nil {
 		return err
 	}
 	if action == "check" {
@@ -154,7 +155,7 @@ type typeScriptDiagnostic struct {
 	Remediation string   `json:"remediation"`
 }
 
-func checkTypeScript(asJSON bool) error {
+func checkTypeScript(asJSON bool, native map[string]any) error {
 	diagnostics := []typeScriptDiagnostic{}
 	root, err := typeScriptFramework("")
 	if err != nil {
@@ -168,11 +169,14 @@ func checkTypeScript(asJSON bool) error {
 		return fmt.Errorf("decode TypeScript diagnostics: %w", err)
 	}
 	if len(diagnostics) == 0 {
-		model, err := inspectTypeScriptModel(".")
+		var err error
+		if native == nil {
+			native, err = inspectTypeScriptModel(".")
+		}
 		if err != nil {
 			diagnostics = append(diagnostics, typeScriptContractDiagnostic(err))
 		} else {
-			diagnostics = append(diagnostics, typeScriptGraphDiagnostics(model)...)
+			diagnostics = append(diagnostics, typeScriptGraphDiagnostics(native)...)
 		}
 	}
 	if len(diagnostics) == 0 {
