@@ -20,9 +20,18 @@ import (
 
 func (runner *planRunner) ValidateIntent(dir string, steps []planning.Step) (string, error) {
 	// Run in a child to preserve the staging working directory and Go workspace.
-	output, err := runner.call(dir, "inspect", "--full")
-	if err != nil {
-		return "", err
+	// The stage is private to this plan. Reuse the native model only if no
+	// generator has run, and always re-check every requested declaration.
+	output := runner.pristineIR
+	if steps == nil || dir != runner.pristineDir || output == nil {
+		var err error
+		output, err = runner.call(dir, "inspect", "--full")
+		if err != nil {
+			return "", err
+		}
+		if steps == nil {
+			runner.pristineDir, runner.pristineIR = dir, output
+		}
 	}
 	var model modelquery.Record
 	if err := json.Unmarshal(output, &model); err != nil {

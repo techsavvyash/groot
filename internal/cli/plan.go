@@ -263,9 +263,11 @@ func (options planOptions) applyCommand(id string) string {
 }
 
 type planRunner struct {
-	executable string
-	language   string
-	declared   func(planning.Step) bool
+	executable  string
+	language    string
+	declared    func(planning.Step) bool
+	pristineDir string
+	pristineIR  []byte
 }
 
 func (runner planRunner) call(dir string, args ...string) ([]byte, error) {
@@ -293,7 +295,8 @@ func (runner planRunner) Inspect(dir string) (ir.Application, error) {
 	return app, app.Validate()
 }
 
-func (runner planRunner) Generate(dir string, step planning.Step) error {
+func (runner *planRunner) Generate(dir string, step planning.Step) error {
+	runner.pristineDir, runner.pristineIR = "", nil
 	_, err := runner.call(dir, nativeGenerationArgs(step)...)
 	return err
 }

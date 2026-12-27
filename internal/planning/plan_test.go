@@ -11,6 +11,49 @@ import (
 
 type testRunner struct{}
 
+type replayRunner struct {
+	testRunner
+	inspections, checks int
+}
+
+func (runner *replayRunner) Inspect(string) (ir.Application, error) {
+	runner.inspections++
+	return ir.Application{Version: ir.Version, Language: "typescript", Modules: []ir.Module{}}, nil
+}
+
+func (runner *replayRunner) Exists(dir string, _ Step) (bool, error) {
+	_, err := os.Stat(filepath.Join(dir, "src/modules/invoices/adapters/outbound/postgres.ts"))
+	return err == nil, err
+}
+
+func (runner *replayRunner) ValidateIntent(_ string, steps []Step) (string, error) {
+	if len(steps) > 0 {
+		runner.checks++
+	}
+	return "unchanged", nil
+}
+
+func TestReplayReadsInstalledDriverOnceWithoutNPM(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", t.TempDir()) // any attempt to launch npm would fail
+	if err := os.MkdirAll(filepath.Join(dir, "node_modules/@groot/typescript-storage"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	adapter := filepath.Join(dir, "src/modules/invoices/adapters/outbound/postgres.ts")
+	if err := os.MkdirAll(filepath.Dir(adapter), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adapter, []byte("export const Postgres = {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &replayRunner{}
+	steps := []Step{{Kind: "adapter", Target: "invoices/postgres", Args: []string{"outbound", "--implements", "Store", "--bind", "--driver", "postgres"}}}
+	result, err := Prepare(dir, project.Default("demo", "typescript"), steps, runner, false, "")
+	if err != nil || len(result.Files) != 0 || runner.inspections != 1 || runner.checks != 1 || result.BeforeFacts != result.AfterFacts {
+		t.Fatalf("unexpected replay: checks=%d inspections=%d files=%v err=%v", runner.checks, runner.inspections, result.Files, err)
+	}
+}
+
 func TestPlanPreservesNarrowPortsAndRequiresAnExplicitExtension(t *testing.T) {
 	for _, language := range []string{"go", "typescript"} {
 		t.Run(language, func(t *testing.T) {

@@ -94,9 +94,24 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 			return plan, err
 		}
 	}
-	storageDependency := manifest.Language == "typescript" && slices.ContainsFunc(steps, func(step Step) bool {
-		return step.Kind == "adapter" && slices.Contains(step.Args, "--driver")
-	})
+	storageDependency := false
+	if manifest.Language == "typescript" {
+		for _, step := range steps {
+			if step.Kind != "adapter" || !slices.Contains(step.Args, "--driver") {
+				continue
+			}
+			// A replay against an installed, existing driver only reads
+			// dependencies. Avoid reinstalling them on every offline plan.
+			exists, err := runner.Exists(stageDir, step)
+			if err != nil {
+				return plan, err
+			}
+			if info, err := root.Lstat("node_modules"); !exists || err != nil || !info.IsDir() {
+				storageDependency = true
+				break
+			}
+		}
+	}
 	if storageDependency {
 		// npm can replace package directories in place. A dependency-changing
 		// generator needs its own installation so a plan cannot mutate the app.
@@ -161,9 +176,12 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 			return plan, err
 		}
 	}
-	plan.After, err = runner.Inspect(stageDir)
-	if err != nil {
-		return plan, err
+	plan.After = plan.Before
+	if changed {
+		plan.After, err = runner.Inspect(stageDir)
+		if err != nil {
+			return plan, err
+		}
 	}
 	if err := preserveGraph(plan.Before, plan.After, steps); err != nil {
 		return plan, err
