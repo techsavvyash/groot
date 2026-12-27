@@ -20,6 +20,7 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [IR stability and fuzz testing](https://github.com/techsavvyash/groot/issues/12)
 - [Heimdall authentication and authorization](https://github.com/techsavvyash/groot/issues/13) and [scoped Effect integration](https://github.com/techsavvyash/groot/issues/14)
 - [Standalone CLI, Go install and binary distribution](https://github.com/techsavvyash/groot/issues/15)
+- [Upgrade the running Groot CLI](https://github.com/techsavvyash/groot/issues/16)
 
 ## Verify a standalone release
 
@@ -35,6 +36,19 @@ python3 tests/delivery/standalone.py --cli "$work/bin/groot" --peer "$work/go/gr
 ```
 
 For a specific source revision, contributors can still run `./scripts/install.sh --prefix "$HOME/.local" --revision HEAD` from a checkout with Git, Go, Node.js, npm and tar. That installer keeps `bin/groot` and its matching `lib/groot` tree together under the prefix.
+
+### Verify CLI upgrades
+
+The [upgrade command](quickstart.md#upgrade-the-cli) reads a small [release manifest](https://groot-docs.vercel.app/cli/latest.json) generated from the curl installer's stable tag and four SHA-256 checksums. The CLI constructs the GitHub release URL for its own platform. It verifies the downloaded file, checks the version in a separate process, rechecks the original file and publishes the replacement with a rename in the installation directory. The installers share a lock. Comparing CLI version tags allows an upgrade even when two releases bundle the same toolkit.
+
+Run the offline tests with `go test -race ./internal/upgrade`, `node --test site/release-manifest.test.mjs` and `python3 tests/delivery/install_binary.py`. After publishing, test the live channel with an older upgrade-capable CLI. The example uses the first revision with the command. Use the previous stable release for later releases.
+
+```sh
+GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@2d11a93
+python3 tests/delivery/cli_upgrade.py --cli "$work/previous/groot" --release "$work/bin/groot"
+```
+
+The [live upgrade test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/cli_upgrade.py) works on a disposable copy. It checks both preview flags and then upgrades through a symlink with a different executable on PATH. It compares the result with the published binary, verifies a second upgrade leaves it in place and checks that the service and other installation are unchanged.
 
 ## Which design applies?
 

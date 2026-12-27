@@ -26,7 +26,7 @@ With Go 1.25 or newer, run the following command.
 go install github.com/techsavvyash/groot/cmd/groot@latest
 ```
 
-For a repeatable install, replace `@latest` with a release tag such as `@v0.1.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
+For a repeatable install, replace `@latest` with a release tag such as `@v0.2.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
 
 ### Check your installation
 
@@ -40,9 +40,23 @@ Use Go 1.25+ for Go services or Node.js 22.19+ and npm for Effect TypeScript. Th
 
 On Apple silicon, use a native `linux/arm64` container for Docker. We saw intermittent startup failures when forcing a Linux x86-64 binary through emulation. The Go project tracks [similar failures under Docker on ARM Macs](https://github.com/golang/go/issues/76985).
 
-To upgrade the CLI, repeat your chosen install command. Existing services keep their pinned runtime until you [update it](#upgrade-a-pinned-runtime).
-
 If you already know the required ports, adapters, HTTP routes and MCP tools, [create the service from one reviewed application.yaml](planning.md). The walkthrough below shows how to add them individually.
+
+## Upgrade the CLI
+
+Run this from any directory on macOS or Linux (arm64 or x86-64), whether you used curl, `go install`, a GitHub download or the source installer.
+
+```sh
+groot upgrade
+```
+
+To preview the update, run `groot upgrade --check`. It fetches the [release metadata](https://groot-docs.vercel.app/cli/latest.json) and shows your version, the latest stable version and the resolved executable path. `--dry-run` is an alias for `--check`. For scripts, use `groot upgrade --check --json` and read `status` (`available`, `current` or `ahead`). After a successful update, `groot upgrade --json` reports `upgraded` with the previous and current versions.
+
+Groot downloads the standalone binary, checks its SHA-256 and runs its version command before replacing the executable. You need write access to the installation directory and ownership of the executable. Symlinks keep pointing at the same path. If you have several installations, run each by its full path. A current or newer version stays in place.
+
+Upgrading a Go or source build switches that executable to the standalone release. The upgrade needs no Go, Node.js or Git installation. Any older `lib/groot` source trees remain on disk. Each service keeps its own runtime until you [update it separately](#upgrade-a-pinned-runtime).
+
+**Coming from v0.1.0?** That version predates the command. Repeat the [curl or Go installation](#install-groot) once, using the same installation directory. For a manually downloaded v0.1.0 release named `groot`, set `GROOT_INSTALL_DIR` to its directory when running the installer. For an older source build, rerun the source installer from an updated checkout. Confirm the active copy with `command -v groot` and `groot version`.
 
 ## Run a complete example
 

@@ -2,12 +2,12 @@
 set -eu
 
 main() {
-version=v0.1.0
+version=v0.2.0
 case "$(uname -s):$(uname -m)" in
-    Darwin:arm64|Darwin:aarch64) platform=darwin-arm64; expected='28998d2c09f3bc3c5f34984511e0dd14f4a5bff982212fa138b57543e89810a0' ;;
-    Darwin:x86_64|Darwin:amd64) platform=darwin-amd64; expected='79a82ca555c298bb7a095abad9f4a5bbff2682d1d96737a93fedcf72955ccc8b' ;;
-    Linux:aarch64|Linux:arm64) platform=linux-arm64; expected='338921d4d14595f6d0b9fadb09da1f5e0dd2d5062983dc15c46107be62d4da74' ;;
-    Linux:x86_64|Linux:amd64) platform=linux-amd64; expected='aae6a9e2456256e8b9e1ef217b65ecdd64d36346a3821298ce7380b2fab565a2' ;;
+    Darwin:arm64|Darwin:aarch64) platform=darwin-arm64; expected='e2d7405428f9bd83ef9e4b994b1df766e075e9a7f97f0855c89b9311c151d199' ;;
+    Darwin:x86_64|Darwin:amd64) platform=darwin-amd64; expected='a8a5b5a6b1dafb4a55c486d459fbce8a7c7bfff72205cd0a7e39e8257172bd2d' ;;
+    Linux:aarch64|Linux:arm64) platform=linux-arm64; expected='e5f2a4cad0126448654b401ab848a46204b4bef3d535fcc8b90809870f90c175' ;;
+    Linux:x86_64|Linux:amd64) platform=linux-amd64; expected='3f2d17238b3ceca5f83ae59b0ec07532edc888ee90fc98de8ac938e241064c7a' ;;
     *) printf '%s\n' 'Unsupported operating system or architecture.' >&2; exit 1 ;;
 esac
 case "$expected" in *[!0-9a-f]*|'') printf '%s\n' 'Installer checksum is unavailable.' >&2; exit 1 ;; esac
@@ -57,6 +57,13 @@ if [ -e "$binary" ] || [ -L "$binary" ]; then
     if [ ! -f "$binary" ] || [ -L "$binary" ]; then printf 'Refusing to replace an unrelated file: %s\n' "$binary" >&2; exit 1; fi
     managed=false
     if [ -f "$receipt" ] && [ "$(cat "$receipt")" = "$(digest "$binary")" ]; then managed=true; fi
+    # Original v0.1.0 standalone release assets predate installer receipts.
+    # These historical hashes are intentionally independent of the current release pins.
+    if [ ! -e "$receipt" ]; then
+        case "$(digest "$binary")" in
+            28998d2c09f3bc3c5f34984511e0dd14f4a5bff982212fa138b57543e89810a0|79a82ca555c298bb7a095abad9f4a5bbff2682d1d96737a93fedcf72955ccc8b|338921d4d14595f6d0b9fadb09da1f5e0dd2d5062983dc15c46107be62d4da74|aae6a9e2456256e8b9e1ef217b65ecdd64d36346a3821298ce7380b2fab565a2) managed=true ;;
+        esac
+    fi
     marker=$target/../lib/groot/INSTALLATION
     if [ ! -e "$receipt" ] && [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = 'Groot toolkit installation v1' ]; then managed=true; fi
     if [ "$managed" != true ]; then printf 'Refusing to replace an unrelated file: %s\n' "$binary" >&2; exit 1; fi

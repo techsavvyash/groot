@@ -20,6 +20,16 @@ go install github.com/techsavvyash/groot/cmd/groot@latest
 
 Run `groot version` to check your installation. Both methods install one binary with the starters included. Go projects need Go 1.25+. Effect TypeScript projects need Node.js 22.19+ and npm. See the [installation guide](docs/quickstart.md#install-groot) for PATH setup and version pinning.
 
+## Upgrade Groot
+
+From any directory, run the same command for curl, `go install`, downloaded binaries and source installs.
+
+```sh
+groot upgrade
+```
+
+Use `groot upgrade --check` to preview the version and executable path. Groot installs the verified standalone release at that path. Each service keeps its pinned runtime. If you have v0.1.0, [repeat your original install once](docs/quickstart.md#upgrade-the-cli) to get the command.
+
 ## Compare a working service in two languages
 
 [Books Preview](docs/books-preview.md) calculates invoice totals and splits them into instalments. After installing Groot, run this from the Groot checkout with Python 3.9+. It scaffolds two temporary projects, builds them, compares their HTTP and MCP results and cleans up on exit.
@@ -119,12 +129,13 @@ If the Go runtime changed, publish its nested module tag (`runtimes/go/vX.Y.Z`) 
 ```sh
 go run ./internal/toolkit/cmd/pack
 go test ./internal/toolkit/...
-GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.1.0 dist/v0.1.0 --update-installer
+GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.2.0 dist/v0.2.0 --update-installer
 python3 tests/delivery/install_binary.py
+node --test site/release-manifest.test.mjs
 ./site/build.sh
 ```
 
-Use the intended tag and a new output directory. The build produces four binaries and `SHA256SUMS`. Omit `--update-installer` to compare a rebuild with the committed checksums. Commit the archive and installer pins with the release, tag that commit, then upload the files to its GitHub release. Verify the assets before deploying the site. Run the [standalone checks](docs/implementation.md#verify-a-standalone-release) after deployment.
+Use the intended tag and a new output directory. The build produces four binaries and `SHA256SUMS`. Omit `--update-installer` to compare a rebuild with the committed checksums. Commit the archive and installer pins with the release, tag that commit, then upload the files to its GitHub release. Verify the assets before deploying the site. The site publishes the same pins to `/install.sh` and `/cli/latest.json`. Run the [standalone and upgrade checks](docs/implementation.md#verify-a-standalone-release) after deployment.
 
 ## Commands and checks
 
@@ -161,6 +172,7 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot run` | Build and serve only when existing wiring passes checks. |
 | `groot build` | Create `dist/app`, `dist/contracts` and `dist/groot`. Run from `dist/app` with `./service` or `node index.js`. |
 | `groot version`, `groot doctor` | Review backend versions, verify compatibility and detect stale or edited artifacts. |
+| `groot upgrade [--check] [--json]` | Update this CLI to the latest stable version. Use `--check` to preview the change. |
 | `groot runtime update --dry-run --json` | Preview changes to a pinned runtime. Apply the reviewed plan with `groot runtime update --expect ID`. |
 
 Use `GROOT_ADDR` to change the default listener at `127.0.0.1:8080`. For Go, set `GROOT_NAME` for the service title. Set `GROOT_ENV=production` to disable `/docs` and `/openapi.json`. Check `/healthz` for liveness and `/readyz` for dependency readiness. Set `GROOT_MCP_STDIO=true` to use MCP over standard input and output without an HTTP listener. Send logs to stderr.

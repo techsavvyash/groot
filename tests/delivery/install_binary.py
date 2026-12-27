@@ -110,6 +110,30 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(self.run_installer().returncode, 0)
         self.assertEqual(binary.read_bytes(), PAYLOAD)
 
+    def test_original_standalone_adoption(self):
+        # Stub only the historical binary's digest; downloaded bytes are hashed normally.
+        original = self.bin / "groot"
+        original.write_text("historical test asset")
+        sha = self.tools / "sha256sum"
+        sha.write_text('#!/bin/sh\nif [ "$1" = "$TEST_OLD_BINARY" ]; then\n'
+                       '  printf "%s  %s\\n" "$TEST_OLD_HASH" "$1"\n'
+                       'else PATH=/usr/bin:/bin; if command -v sha256sum >/dev/null; then '
+                       'exec sha256sum "$@"; else exec shasum -a 256 "$@"; fi; fi\n')
+        sha.chmod(0o755)
+        self.env.update(TEST_OLD_BINARY=str(original.resolve()), TEST_OLD_HASH=(
+            "aae6a9e2456256e8b9e1ef217b65ecdd64d36346a3821298ce7380b2fab565a2"))
+        self.assertEqual(self.run_installer().returncode, 0)
+        self.assertEqual(original.read_bytes(), PAYLOAD)
+        self.assertEqual((self.bin / ".groot-binary.sha256").read_text().strip(), HASH)
+        # A receipt forbids re-adoption, even if the supplied digest is historical.
+        original.write_text("edited")
+        self.assertNotEqual(self.run_installer().returncode, 0)
+        self.assertEqual(original.read_text(), "edited")
+        (self.bin / ".groot-binary.sha256").unlink()
+        self.env["TEST_OLD_HASH"] = "0" * 64
+        self.assertNotEqual(self.run_installer().returncode, 0)
+        self.assertEqual(original.read_text(), "edited")
+
     def test_source_install_upgrade_and_lock(self):
         marker = self.root / "lib/groot/INSTALLATION"
         marker.parent.mkdir(parents=True)
