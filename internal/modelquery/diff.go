@@ -135,9 +135,14 @@ func compare(base, current Record, incoming []Record) Diff {
 			if next["when"] != nil && needsValue(next) && (!needsValue(old) || old["when"] != nil) && (!needsValue(old) || !conditionDefaults(before, old)) && conditionDefaults(after, next) {
 				add("configuration", node.ID, "selector default now requires this key", true)
 			}
-			for _, key := range []string{"type", "required", "sensitive", "lifecycle", "default", "min", "max", "when", "values", "aliases"} {
+			for _, key := range []string{"type", "required", "sensitive", "lifecycle", "default", "min", "max", "when"} {
 				if !reflect.DeepEqual(old[key], next[key]) {
 					add("configuration", node.ID, "changed "+key, required && slices.Contains([]string{"required", "default", "when"}, key) || breakingConfigChange(key, old, next))
+				}
+			}
+			for _, key := range []string{"values", "aliases"} {
+				if !equalStringSet(old, next, key) {
+					add("configuration", node.ID, "changed "+key, breakingConfigChange(key, old, next))
 				}
 			}
 		case "storage":
@@ -209,10 +214,13 @@ func compare(base, current Record, incoming []Record) Diff {
 					add("links", node.ID, "removed declared link", true)
 					continue
 				}
-				for _, key := range []string{"fromId", "toService", "toId", "transport", "queue", "contractVersion", "accepts"} {
+				for _, key := range []string{"fromId", "toService", "toId", "transport", "queue", "contractVersion"} {
 					if !reflect.DeepEqual(old[key], next[key]) {
 						add("links", node.ID, "changed "+key, true)
 					}
+				}
+				if !equalScalarSet(old["accepts"], next["accepts"]) {
+					add("links", node.ID, "changed accepts", true)
 				}
 			}
 			if next != nil && !reflect.DeepEqual(retryPolicies(old), retryPolicies(next)) {
@@ -259,6 +267,36 @@ func equalStringSet(old, next Record, key string) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(a, b)
+}
+
+// Preserve scalar types and the distinction between an omitted declaration
+// and an explicit list. The IR schema requires unique scalar members.
+func equalScalarSet(left, right any) bool {
+	a, aok := left.([]any)
+	b, bok := right.([]any)
+	if !aok || !bok {
+		return reflect.DeepEqual(left, right)
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	counts := make(map[any]int, len(a))
+	for _, value := range a {
+		if !reflect.ValueOf(value).Comparable() {
+			return reflect.DeepEqual(left, right)
+		}
+		counts[value]++
+	}
+	for _, value := range b {
+		if !reflect.ValueOf(value).Comparable() {
+			return reflect.DeepEqual(left, right)
+		}
+		if counts[value] == 0 {
+			return false
+		}
+		counts[value]--
+	}
+	return true
 }
 
 type typePair struct{ old, next string }

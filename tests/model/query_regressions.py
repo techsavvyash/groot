@@ -186,6 +186,23 @@ export const Settings = Config.group("shop", {
         before["types"][0]["fields"][0]["constraints"]["minLength"] = 1
         self.assertTrue(self.diff(before, fail=True)["breaking"])
 
+    def test_link_acceptance_is_an_unordered_set_of_typed_values(self):
+        current = model()
+        accepted = ["1", 1, True, False, "paid"]
+        current["links"] = [{"id": "link:shop/charge", "fromId": OPERATION, "toService": "checkout",
+                             "toId": "operation:checkout/charge", "transport": "http", "accepts": accepted}]
+        author(self.app, current)
+        before = self.snapshot()
+        accepted.reverse()
+        author(self.app, current)
+        self.assertEqual(self.diff(before), {"breaking": False, "changes": []})
+        accepted.pop()  # The string "1" and integer 1 are distinct.
+        author(self.app, current)
+        diff = self.diff(before, fail=True)
+        self.assertTrue(diff["breaking"])
+        self.assertTrue(any(c["section"] == "links" and c["change"] == "changed accepts"
+                            and c["breaking"] for c in diff["changes"]))
+
     def test_workspace_uses_service_qualified_targets(self):
         other = app(self.root, "checkout")
         remote = model()

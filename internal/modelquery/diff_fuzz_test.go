@@ -188,3 +188,67 @@ func checkListCompatibility(t *testing.T, old, next byte, request bool) {
 		t.Fatalf("storage shapes for %08b -> %08b disagree with list domains %b and %b", old, next, from, to)
 	}
 }
+
+// Exercise each set independently, keeping numbers, strings and booleans
+// distinct. Ordered middleware and storage keys are deliberately not shuffled.
+func FuzzLinkAcceptancePermutations(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7})
+	f.Add([]byte{255, 13, 93, 0, 12})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 512 {
+			return
+		}
+		pos := 0
+		next := func() byte {
+			if len(data) == 0 {
+				return 0
+			}
+			value := data[pos%len(data)]
+			pos++
+			return value
+		}
+		permute := func(values []any) {
+			for i := len(values) - 1; i > 0; i-- {
+				j := int(next()) % (i + 1)
+				values[i], values[j] = values[j], values[i]
+			}
+		}
+		build := func() Record {
+			return Record{
+				"links":         []any{Record{"id": "link:shop/save", "fromId": "operation:shop/pay", "toId": "operation:remote/save", "toService": "remote", "transport": "http", "accepts": []any{"1", int64(1), true, false, int64(-1)}}},
+				"operations":    []any{Record{"id": "operation:shop/pay", "portIds": []any{"port:shop/inbound/A", "port:shop/inbound/B", "port:shop/inbound/C"}, "permissions": []any{"read", "write", "review"}, "errorIds": []any{"error:shop/one", "error:shop/two"}, "middleware": []any{"first", "second"}}},
+				"events":        []any{Record{"id": "event:shop/change", "consumers": []any{"operation:shop/a", "operation:shop/b", "operation:shop/c"}}},
+				"telemetry":     []any{Record{"id": "telemetry:shop/duration", "attributes": []any{"one", "two", "three"}, "operationIds": []any{"operation:shop/a", "operation:shop/b"}}},
+				"configuration": []any{Record{"key": "shop.backend", "type": "provider", "lifecycle": "startup", "values": []any{"memory", "postgres", "other"}, "aliases": []any{"shop.old", "GROOT_LEGACY", "shop.previous"}}},
+				"storage":       []any{Record{"id": "storage:shop/orders", "key": []any{"tenant", "order"}}},
+			}
+		}
+		before, after := build(), build()
+		link := Rows(after, "links")[0]
+		permute(link["accepts"].([]any))
+		operation := Rows(after, "operations")[0]
+		for _, key := range []string{"portIds", "permissions", "errorIds"} {
+			permute(operation[key].([]any))
+		}
+		permute(Rows(after, "events")[0]["consumers"].([]any))
+		telemetry := Rows(after, "telemetry")[0]
+		for _, key := range []string{"attributes", "operationIds"} {
+			permute(telemetry[key].([]any))
+		}
+		configuration := Rows(after, "configuration")[0]
+		for _, key := range []string{"values", "aliases"} {
+			permute(configuration[key].([]any))
+		}
+		if diff := Compare(before, after); diff.Breaking || len(diff.Changes) != 0 {
+			t.Fatalf("set reorder reported change: %+v", diff)
+		}
+		values := link["accepts"].([]any)
+		remove := int(next()) % len(values)
+		link["accepts"] = append(values[:remove:remove], values[remove+1:]...)
+		if diff := Compare(before, after); !diff.Breaking || !slices.ContainsFunc(diff.Changes, func(change Difference) bool {
+			return change.Section == "links" && change.Change == "changed accepts" && change.Breaking
+		}) {
+			t.Fatalf("removed typed value was not breaking: %+v", diff)
+		}
+	})
+}

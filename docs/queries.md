@@ -71,6 +71,7 @@ A local file takes precedence over a Git reference with the same name. `REF:path
 | Operation kind, ports or physical schema version change | Review the declaration and its consumers. These changes alone are advisory. |
 | A response field disappears | Clients may require it, even if the request is unchanged. |
 | A new response enum value appears | A linked consumer that declares a closed accepted set must include the new value. |
+| A link's `accepts` list changes | Reordering the same values is compatible. Changing membership triggers the breaking-change gate. The string `"1"`, integer `1` and boolean `true` are distinct. |
 | A required configuration key applies more broadly | Removing its condition or selecting its provider by default can require a new deployment value. |
 | An event channel or version changes, or an enabled host is withdrawn | Review published links and consumer rollout before deployment. |
 | A required key loses its default | Recheck deployments that rely on the old default. |
@@ -80,6 +81,8 @@ A local file takes precedence over a Git reference with the same name. `REF:path
 | A span or a health check changes | Check dashboards and probes. This appears under operational changes. |
 
 Inspect the `section` of each change in JSON output. A breaking `analysis` result means the comparison lost evidence. A breaking `wire` result identifies a contract change. An unchanged partial model still compares equal to itself, so review `incomplete` in both snapshots. Repeated references to a shared type report the changed definition at the first deterministic path for each contract and direction.
+
+Groot also treats configuration aliases and allowed values as sets. Reordering them leaves the report unchanged. Order still matters for middleware, tuple members and composite storage keys.
 
 Use `groot storage check` to validate the logical record, port, scope, key fields, physical representation, indexes and migration references when declared. Use a storage ID or its outbound port ID to check a specific store. Unknown IDs, ambiguous matches and an empty incomplete inventory fail the check. An explicitly complete empty inventory is valid. This is a structural check. A real storage adapter still needs contract tests, concurrent writes and recovery exercises.
 
