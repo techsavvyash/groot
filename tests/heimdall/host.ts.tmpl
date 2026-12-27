@@ -1,0 +1,24 @@
+// Test adapter policy for a web app on a second origin.
+import { Effect } from "effect"
+import { HttpMiddleware, HttpServerResponse } from "effect/http"
+
+export const cors = {
+  allowedOrigins: ["https://books.example.test"],
+  allowedMethods: ["GET", "POST"],
+  exposedHeaders: ["WWW-Authenticate", "X-Books-Host"],
+  allowCredentials: true,
+  maxAgeSeconds: 600,
+}
+
+export const httpMiddleware = [
+  HttpMiddleware.make(app => Effect.map(app, response => HttpServerResponse.setHeader(
+    HttpServerResponse.setHeader(response, "x-books-host", "active"), "vary", "Accept-Encoding",
+  ))),
+]
+
+export const limits = {
+  concurrent: 1, bodyBytes: 8192, requestTimeoutMs: 5_000,
+  httpRoutes: {
+    "POST /v1/invoices/preview": { bodyBytes: 2 << 20, requestTimeoutMs: 15_000 },
+  },
+}

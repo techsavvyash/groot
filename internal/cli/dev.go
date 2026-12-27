@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -28,13 +29,14 @@ import (
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/internal/toolkit"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 const devPoll = 400 * time.Millisecond
 
 type devRevision struct {
 	dir          string
-	target       *url.URL
+	target       http.Handler
 	command      *exec.Cmd
 	done         chan struct{}
 	failure      error
@@ -112,7 +114,7 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 	defer listener.Close()
 	terminalProgress("Preparing %s development revision…", manifest.Name)
 
-	var target atomic.Pointer[url.URL]
+	var target atomic.Pointer[devRevision]
 	server, frontErrors := startDevProxy(listener, &target)
 	defer server.Close()
 
@@ -170,7 +172,7 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 	writeLive()
 	nextLive := time.Now().Add(time.Second)
 
-	target.Store(active.target)
+	target.Store(active)
 	fmt.Fprintf(os.Stderr, "groot dev listening on %s\n", listener.Addr())
 
 	type candidate struct {
@@ -248,7 +250,7 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 			previous := active
 			active = result.revision
 			activate(active)
-			target.Store(result.revision.target)
+			target.Store(active)
 			writeLive()
 			workers.Add(1)
 			go func() { defer workers.Done(); previous.stop() }()
@@ -412,7 +414,10 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	_ = port.Close()
 	command := exec.Command(program, arguments...)
 	command.Dir = dir
-	command.Env = append(launch.environment(manifest), "GROOT_ADDR="+address)
+	// Only this revision's readiness check may announce browser origins.
+	// Older hosts and applications without CORS keep same-origin admission.
+	probe := rand.Text()
+	command.Env = append(launch.environment(manifest), "GROOT_ADDR="+address, "GROOT_DEV_CORS_PROBE="+probe)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	reader, writer, err := attachDevLive(command)
 	if err != nil {
@@ -430,7 +435,6 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	}
 	revision.command, revision.done = command, make(chan struct{})
 	go func() { revision.failure = command.Wait(); close(revision.done) }()
-	revision.target = &url.URL{Scheme: "http", Host: address}
 	readyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	// Liveness alone does not mean this revision can serve requests. Use the
@@ -453,6 +457,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 			return fail(fmt.Errorf("candidate exited before becoming ready: %w", revision.failure))
 		case <-ticker.C:
 			request, _ := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+address+"/readyz", nil)
+			request.Header.Set("X-Groot-Dev-Probe", probe)
 			response, err := client.Do(request)
 			if err != nil {
 				continue
@@ -464,6 +469,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 				case <-revision.done:
 					return fail(errors.New("candidate exited after its readiness response"))
 				default:
+					revision.target = devRevisionProxy(address, response.Header.Get("X-Groot-Dev-Origins"))
 					return revision, nil
 				}
 			}
@@ -708,27 +714,48 @@ func liveCatalog(model modelquery.Record) live.Catalog {
 	return catalog
 }
 
-func startDevProxy(listener net.Listener, target *atomic.Pointer[url.URL]) (*http.Server, <-chan error) {
-	proxy := &httputil.ReverseProxy{
+// Keep the selected backend and its origin allowlist together across reloads.
+func devRevisionProxy(address, allowed string) http.Handler {
+	target := &url.URL{Scheme: "http", Host: address}
+	origins := make(map[string]bool)
+	for _, origin := range strings.Split(allowed, ",") {
+		if strings.HasPrefix(origin, "https://") || strings.HasPrefix(origin, "http://") {
+			origins[origin] = true
+		}
+	}
+	return devProxyAdmission(&httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
-			request.SetURL(target.Load())
+			request.SetURL(target)
 			request.Out.Host = request.In.Host
+			request.Out.Header.Del("X-Groot-Dev-Probe")
+			request.Out.Header.Del("X-Groot-Dev-Origins")
+		},
+		ModifyResponse: func(response *http.Response) error {
+			response.Header.Del("X-Groot-Dev-Origins")
+			return nil
 		},
 		FlushInterval: -1,
-	}
-	server := &http.Server{Handler: devProxyAdmission(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if target.Load() == nil {
-			http.Error(w, "Development revision is preparing", http.StatusServiceUnavailable)
+	}, origins)
+}
+
+func startDevProxy(listener net.Listener, target *atomic.Pointer[devRevision]) (*http.Server, <-chan error) {
+	preparing := devProxyAdmission(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Development revision is preparing", http.StatusServiceUnavailable)
+	}), nil)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		active := target.Load()
+		if active == nil {
+			preparing.ServeHTTP(w, r)
 			return
 		}
-		proxy.ServeHTTP(w, r)
-	})), ReadHeaderTimeout: 5 * time.Second}
+		active.target.ServeHTTP(w, r)
+	}), ReadHeaderTimeout: 5 * time.Second}
 	results := make(chan error, 1)
 	go func() { results <- server.Serve(listener) }()
 	return server, results
 }
 
-func devProxyAdmission(next http.Handler) http.Handler {
+func devProxyAdmission(next http.Handler, origins map[string]bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer, _, err := net.SplitHostPort(r.RemoteAddr)
 		address := net.ParseIP(peer)
@@ -738,7 +765,10 @@ func devProxyAdmission(next http.Handler) http.Handler {
 		}
 		host = strings.Trim(host, "[]")
 		localHost := strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
-		if err != nil || !address.IsLoopback() || !localHost || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		origin := r.Header.Get("Origin")
+		browser := origins[origin] && !transport.ReservedPath(r.URL.Path)
+		if err != nil || !address.IsLoopback() || !localHost || len(r.Header.Values("Origin")) > 1 ||
+			(!browser && strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site")) {
 			http.Error(w, "Authentication required", http.StatusUnauthorized)
 			return
 		}
@@ -749,7 +779,7 @@ func devProxyAdmission(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if origin := r.Header.Get("Origin"); origin != "" {
+		if !browser && origin != "" {
 			parsed, err := url.Parse(origin)
 			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || !strings.EqualFold(parsed.Host, r.Host) {
 				http.Error(w, "Authentication required", http.StatusUnauthorized)

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -179,6 +180,112 @@ def introspection_server():
                     raise
 
 
+def verify_browser_host(addr, invoice):
+    """Use raw HTTP for both preflights and errors created before the adapter runs."""
+    def call(method, path, body=None, **headers):
+        conn = HTTPConnection(addr, timeout=10)
+        try:
+            conn.request(method, path, body=body, headers={"Origin": BOOKS_ORIGIN, **headers})
+            with conn.getresponse() as res:
+                return res.status, res.headers, res.read()
+        finally:
+            conn.close()
+
+    def values(headers, key):
+        return {part.strip().lower() for line in headers.get_all(key, ()) for part in line.split(",")}
+
+    def check_cors(headers, *, preflight=False):
+        assert headers.get_all("Access-Control-Allow-Origin") == [BOOKS_ORIGIN], headers
+        assert headers.get_all("Access-Control-Allow-Credentials") == ["true"], headers
+        vary = values(headers, "Vary")
+        assert "origin" in vary, headers
+        if preflight:
+            assert {"access-control-request-method", "access-control-request-headers"} <= vary, headers
+            assert "post" in values(headers, "Access-Control-Allow-Methods"), headers
+            assert {"content-type", "authorization", "x-groot-workspace"} <= values(headers, "Access-Control-Allow-Headers"), headers
+            assert headers["Access-Control-Max-Age"] == "600", headers
+        else:
+            assert "accept-encoding" in vary, headers
+            assert headers["X-Books-Host"] == "active", headers
+            assert {"www-authenticate", "x-books-host"} <= values(headers, "Access-Control-Expose-Headers"), headers
+
+    preflight = {"Access-Control-Request-Method": "POST",
+                 "Access-Control-Request-Headers": "Content-Type, authorization, X-Groot-Workspace"}
+    status, headers, data = call("OPTIONS", PREVIEW, **preflight)
+    assert status == 204 and not data, (status, data[:160])
+    check_cors(headers, preflight=True)
+    for invalid in ({"Origin": "https://untrusted.example.test"},
+                    {"Access-Control-Request-Method": "DELETE"},
+                    {"Access-Control-Request-Headers": "X-Unlisted"}):
+        status, headers, _ = call("OPTIONS", PREVIEW, **{**preflight, **invalid})
+        assert status == 403 and "Access-Control-Allow-Origin" not in headers, (status, headers)
+    for path in ("/mcp", "/healthz", "/readyz"):
+        _, headers, _ = call("OPTIONS", path, **preflight)
+        assert "Access-Control-Allow-Origin" not in headers, (path, headers)
+    # Metadata keeps its own public, credential-free discovery policy.
+    status, headers, _ = call("OPTIONS", MCP_RESOURCE_PATH, **preflight)
+    assert status == 204 and headers.get_all("Access-Control-Allow-Origin") == ["*"], headers
+    assert "Access-Control-Allow-Credentials" not in headers
+    assert values(headers, "Access-Control-Allow-Methods") == {"get", "options"}
+
+    status, headers, data = call("GET", PLANS)
+    assert status == 401 and headers["WWW-Authenticate"] == "Bearer", (status, headers)
+    assert json.loads(data)["code"] == "groot.unauthenticated"
+    check_cors(headers)
+    status, headers, data = call("GET", PLANS, Cookie="__Host-books=owner", **{"Sec-Fetch-Site": "same-site"})
+    assert status == 200 and json.loads(data)["counts"] == [1, 3]
+    check_cors(headers)
+
+    # A valid padded body crosses both the ordinary JSON budget and Huma's
+    # default 1 MiB cutoff. Query parameters must not change route selection.
+    payload = json.dumps(invoice).encode()
+    content = {"Content-Type": "application/json"}
+    status, headers, data = call("POST", PREVIEW + "?source=web", payload.ljust(2 << 20), **content)
+    assert status == 200 and json.loads(data)["total_paise"] == 101, (status, data[:128])
+    check_cors(headers)
+    for method, path, size in (("POST", PREVIEW, (2 << 20) + 1), ("GET", PLANS, 8193)):
+        # An early 413 can close the socket while a client is still writing.
+        # Let the server inspect the advertised size before transmitting bytes.
+        status, headers, _ = call(method, path, **content, **{"Content-Length": str(size),
+                                      "Expect": "100-continue", "Connection": "close"})
+        assert status == 413, (method, path, status)
+        check_cors(headers)
+
+    # Hold the only admission slot with an unfinished body. Wait for the
+    # host's 100 Continue handshake instead of sleeping for an assumed delay.
+    pending = HTTPConnection(addr, timeout=10)
+    try:
+        pending.putrequest("POST", PREVIEW)
+        pending.putheader("Content-Type", "application/json")
+        pending.putheader("Content-Length", str(len(payload)))
+        pending.putheader("Expect", "100-continue")
+        pending.endheaders()
+        interim = b""
+        while not interim.endswith(b"\r\n\r\n"):
+            chunk = pending.sock.recv(1024)
+            assert chunk and len(interim) < 16384
+            interim += chunk
+        assert interim.startswith(b"HTTP/1.1 100 "), interim[:120]
+        pending.send(payload[:1])
+        deadline = monotonic() + 3
+        while True:
+            status, headers, data = call("GET", PLANS)
+            if status == 429:
+                break
+            assert status == 401 and monotonic() < deadline, (status, data[:128])
+            sleep(0.02)
+        assert json.loads(data)["code"] == "groot.busy"
+        check_cors(headers)
+        status, headers, _ = call("OPTIONS", PREVIEW, **preflight)
+        assert status == 204
+        check_cors(headers, preflight=True)
+        pending.send(payload[1:])
+        with pending.getresponse() as response:
+            assert response.status == 200 and json.loads(response.read())["total_paise"] == 101
+    finally:
+        pending.close()
+
+
 def verify_transport_host(command, tools, language):
     resource = TRANSPORT_OPTIONS["mcpResource"]
     challenge = f'Bearer resource_metadata="{BOOKS_ORIGIN}{MCP_RESOURCE_PATH}"'
@@ -189,6 +296,7 @@ def verify_transport_host(command, tools, language):
     invoice = {"quantity": 1, "unit_price_paise": 101}
     list_tools = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
     with introspection_server() as (issuer, revoked), scoped_host(command, language, issuer) as addr:
+        verify_browser_host(addr, invoice)
         assert request(addr, PREVIEW, 200, body=invoice)["total_paise"] == 101
         assert request(addr, PREVIEW, 200, body=invoice, headers=[stale_cookie, origin])["total_paise"] == 101
         assert request(addr, PREVIEW, 403, body=invoice, headers=[owner_cookie])["code"] == "groot.forbidden"
@@ -370,8 +478,16 @@ def verify_transport_options(run, root, project, language, mapping):
     bootstrap = mapping.parent
     (bootstrap / "heimdall.transport.json").write_text(json.dumps(TRANSPORT_OPTIONS))
     (bootstrap / f"access.{suffix}").write_text(policy_source(suffix, with_transport_options=True))
+    shutil.copyfile(HERE / f"host.{suffix}.tmpl", bootstrap / f"host.{suffix}")
+    app = bootstrap / f"application.{suffix}"
+    if language == "go":
+        app.write_text(app.read_text().replace("groot.Application{", "groot.Application{\n\tHTTPMiddleware: httpMiddleware, CORS: browserCORS, Limits: limits,"))
+    else:
+        app.write_text('import { cors, httpMiddleware, limits } from "./host.js"\n' +
+                       app.read_text().replace("Groot.application({", "Groot.application({ cors, httpMiddleware, limits,"))
     permissions = {**PERMISSIONS, **{f"operation:invoices/{name}": "@public" for name in PUBLIC_OPERATIONS}}
     mapping.write_text(json.dumps(permissions))
+    run("wire")
     report = json.loads(run("access", "heimdall", "--check", mapping, "--manifest", HERE / "manifest.json", "--json"))
     assert report["valid"] and not report.get("undeclared") and report["staleCount"] == 0, report
     run("contracts", "export")
@@ -392,7 +508,7 @@ def verify_transport_options(run, root, project, language, mapping):
     assert access["discovery"] == "authorized", access
     command = build_detached(run, root, project, language, spec, tools, "detached-transports")
     verify_transport_host(command, tools, language)
-    print(f"Books {language} passed @public, cookies, workspace selection and MCP resource checks", flush=True)
+    print(f"Books {language} passed CORS, middleware, route limits, @public, cookies, workspace selection and MCP resource checks", flush=True)
 
 
 def verify(cli, root, language, installed, postgres, transport_options=False):
@@ -469,7 +585,7 @@ def main():
     parser.add_argument("--installed", action="store_true", help="Use the installed toolkit instead of this checkout")
     parser.add_argument("--postgres", action="store_true", help="Also test access during a disposable PostgreSQL outage")
     parser.add_argument("--transport-options", action="store_true",
-                        help="Also test public operations, cookie sessions, workspace selection and MCP OAuth metadata")
+                        help="Also test browser CORS, host middleware, route budgets, cookie sessions, workspaces and MCP OAuth metadata")
     parser.add_argument("--language", choices=["go", "typescript", "both"], default="both")
     args = parser.parse_args()
     for language in (["go", "typescript"] if args.language == "both" else [args.language]):

@@ -1,0 +1,34 @@
+// Test adapter policy for a web app on a second origin.
+package bootstrap
+
+import (
+	"net/http"
+	"time"
+
+	groot "github.com/techsavvyash/groot/runtimes/go"
+)
+
+var browserCORS = &groot.CORS{
+	AllowedOrigins:   []string{"https://books.example.test"},
+	AllowedMethods:   []string{"GET", "POST"},
+	ExposedHeaders:   []string{"WWW-Authenticate", "X-Books-Host"},
+	AllowCredentials: true,
+	MaxAge:           10 * time.Minute,
+}
+
+var httpMiddleware = []func(http.Handler) http.Handler{
+	func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Books-Host", "active")
+			w.Header().Set("Vary", "Accept-Encoding")
+			next.ServeHTTP(w, r)
+		})
+	},
+}
+
+var limits = groot.Limits{
+	Concurrent: 1, BodyBytes: 8192, RequestTimeout: 5 * time.Second,
+	HTTPRoutes: map[string]groot.RequestLimits{
+		"POST /v1/invoices/preview": {BodyBytes: 2 << 20, RequestTimeout: 15 * time.Second},
+	},
+}
