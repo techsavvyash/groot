@@ -1,0 +1,8 @@
+.env
+/config/local.yaml
+/dist/
+/.groot/*
+!/.groot/runtime/
+!/.groot/runtime/typescript/dist/
+!/.groot/runtime/typescript/dist/**
+/service

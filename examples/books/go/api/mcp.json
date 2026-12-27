@@ -1,0 +1,85 @@
+{
+  "tools": [
+    {
+      "_meta": {
+        "groot.dev/errors": [
+          {
+            "code": "invoices.invalid_line",
+            "kind": "invalid",
+            "message": "Invalid quantity or unit price",
+            "status": 400
+          },
+          {
+            "code": "invoices.plan_store_unavailable",
+            "kind": "unavailable",
+            "message": "Payment plans temporarily unavailable",
+            "status": 503
+          },
+          {
+            "code": "invoices.plan_unavailable",
+            "kind": "invalid",
+            "message": "Payment plan unavailable",
+            "status": 400
+          }
+        ],
+        "groot.dev/operationId": "operation:invoices/preview-plan",
+        "groot.dev/uses": [
+          "operation:invoices/preview",
+          "operation:invoices/plan-splitter"
+        ]
+      },
+      "annotations": {
+        "idempotentHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Preview an invoice in INR paise and split the discounted total into payments. No invoice is issued.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "payments": {
+            "description": "Requested payment count under the current store policy",
+            "type": "integer"
+          },
+          "price_paise": {
+            "description": "Unit price in INR paise from 1 to 1000000000",
+            "type": "integer"
+          },
+          "units": {
+            "description": "Number of units from 1 to 100000",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "units",
+          "price_paise",
+          "payments"
+        ],
+        "type": "object"
+      },
+      "name": "preview_payment_plan",
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "instalments_paise": {
+            "description": "Individual payments in INR paise",
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 120,
+            "minItems": 1,
+            "type": "array"
+          },
+          "total_paise": {
+            "description": "Discounted total in INR paise",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_paise",
+          "instalments_paise"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

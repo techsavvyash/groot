@@ -1,0 +1,14 @@
+version: 1
+name: books
+language: go
+transports:
+    http:
+        enabled: true
+    mcp:
+        enabled: true
+generators:
+    module:
+        layout: split
+config:
+    directory: config
+    format: yaml

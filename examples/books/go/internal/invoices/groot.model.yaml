@@ -1,0 +1,88 @@
+version: 2
+# The module performs no writes, publishes no events and calls no remote services.
+# The hosts supply Groot's standard duration metric and operation span.
+events: []
+links: []
+telemetry: []
+types:
+  - id: type:invoices/PaymentCount
+    moduleId: module:invoices
+    space: domain
+    kind: scalar
+    representation: int64
+  - id: type:invoices/PlanRow
+    moduleId: module:invoices
+    space: storage
+    kind: record
+    fields:
+      - {name: payments, typeId: type:invoices/PaymentCount, optional: false, nullable: false}
+storage:
+  - id: storage:invoices/plans
+    moduleId: module:invoices
+    portId: port:invoices/outbound/PlanStore
+    recordTypeId: type:invoices/PaymentCount
+    guarantees: [read-only, unique-key, sorted-ascending]
+    consistency: snapshot
+    implementations:
+      - providerId: provider:invoices/catalog/memory
+        engine: memory
+      - providerId: provider:invoices/catalog/postgres
+        engine: postgres
+        object: invoices_payment_plans
+        recordTypeId: type:invoices/PlanRow
+        indexes:
+          - {name: invoices_payment_plans_pkey, fields: [payments], unique: true}
+        migrations:
+          - id: migrations/001_invoices_payment_plans
+            source: {file: migrations/001_invoices_payment_plans.sql, line: 1}
+            destructive: false
+            reversible: false
+workflows:
+  - id: workflow:invoices/preview
+    moduleId: module:invoices
+    operationId: operation:invoices/preview
+    complete: true
+    steps:
+      - {id: step:preview/price, kind: invoke, targetId: port:invoices/inbound/Preview}
+      - {id: step:preview/totals, kind: end}
+      - {id: step:preview/invalid, kind: end}
+    edges:
+      - {from: step:preview/price, to: step:preview/totals, on: success}
+      - {from: step:preview/price, to: step:preview/invalid, on: failure}
+  - id: workflow:invoices/list-plans
+    moduleId: module:invoices
+    operationId: operation:invoices/list-plans
+    complete: true
+    steps:
+      - {id: step:list-plans/list, kind: invoke, targetId: port:invoices/inbound/PlanLister}
+      - {id: step:list-plans/read, kind: read, targetId: storage:invoices/plans}
+      - {id: step:list-plans/counts, kind: end}
+      - {id: step:list-plans/unavailable, kind: end}
+    edges:
+      - {from: step:list-plans/list, to: step:list-plans/read, on: success}
+      - {from: step:list-plans/read, to: step:list-plans/counts, on: success}
+      - {from: step:list-plans/read, to: step:list-plans/unavailable, on: failure}
+  - id: workflow:invoices/preview-plan
+    moduleId: module:invoices
+    operationId: operation:invoices/preview-plan
+    complete: true
+    steps:
+      - {id: step:preview-plan/price, kind: invoke, targetId: port:invoices/inbound/Preview}
+      - {id: step:preview-plan/split, kind: invoke, targetId: port:invoices/inbound/PlanSplitter}
+      - {id: step:preview-plan/validate-count, kind: validate}
+      - {id: step:preview-plan/read, kind: read, targetId: storage:invoices/plans}
+      - {id: step:preview-plan/check-availability, kind: validate}
+      - {id: step:preview-plan/instalments, kind: end}
+      - {id: step:preview-plan/invalid-line, kind: end}
+      - {id: step:preview-plan/unsupported, kind: end}
+      - {id: step:preview-plan/unavailable, kind: end}
+    edges:
+      - {from: step:preview-plan/price, to: step:preview-plan/invalid-line, on: failure}
+      - {from: step:preview-plan/price, to: step:preview-plan/split, on: success}
+      - {from: step:preview-plan/split, to: step:preview-plan/validate-count, on: success}
+      - {from: step:preview-plan/validate-count, to: step:preview-plan/unsupported, on: failure}
+      - {from: step:preview-plan/validate-count, to: step:preview-plan/read, on: success}
+      - {from: step:preview-plan/read, to: step:preview-plan/unavailable, on: failure}
+      - {from: step:preview-plan/read, to: step:preview-plan/check-availability, on: success}
+      - {from: step:preview-plan/check-availability, to: step:preview-plan/unsupported, on: failure}
+      - {from: step:preview-plan/check-availability, to: step:preview-plan/instalments, on: success}

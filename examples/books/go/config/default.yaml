@@ -1,0 +1,2 @@
+# Shared non-secret configuration defaults.
+{invoices: {catalog: {provider: memory}}}
