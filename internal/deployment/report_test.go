@@ -32,6 +32,7 @@ func TestBuildResolvesStartupRoutesAndRedactsSecrets(t *testing.T) {
 		}},
 	}
 	manifest := project.Default("shop", "go")
+	manifest.Transports.MCP.Enabled = false
 	report, err := Build(dir, "production", manifest, row)
 	if err != nil || len(report.Routes) != 1 || report.Routes[0].Path != "/api/things/{thing}" {
 		t.Fatalf("report: %+v, %v", report, err)
@@ -78,8 +79,38 @@ func TestDeploymentIsRestrictedToRegisteredTransports(t *testing.T) {
 	}
 	t.Setenv("GROOT_MCP_STDIO", "0")
 	t.Setenv("GROOT_MCP_TRANSPORT", "stdio")
+	if _, err := Build(dir, "test", manifest, row); err == nil || !strings.Contains(err.Error(), "enables mcp") {
+		t.Fatalf("accepted deployment with an undeclared MCP host: %v", err)
+	}
+	t.Setenv("GROOT_MCP_ENABLED", "false")
 	report, err = Build(dir, "test", manifest, row)
 	if err != nil || len(report.Routes) != 1 || len(report.Tools) != 0 {
 		t.Fatalf("explicit flag must win without adding an absent host: %+v, %v", report, err)
+	}
+}
+
+func TestDeploymentRejectsBlockedPathsAndUndeclaredHTTP(t *testing.T) {
+	t.Setenv("GROOT_MCP_STDIO", "false")
+	t.Setenv("GROOT_HTTP_ENABLED", "true")
+	t.Setenv("GROOT_MCP_ENABLED", "false")
+	model := modelquery.Record{"configuration": []config.Definition{}, "hosts": []any{}}
+	manifest := project.Default("shop", "typescript")
+	if _, err := Build(t.TempDir(), "test", manifest, model); err == nil || !strings.Contains(err.Error(), "enables http") {
+		t.Fatalf("accepted undeclared HTTP host: %v", err)
+	}
+	model["hosts"] = []any{modelquery.Record{"id": "host:http", "transport": "http"}}
+	model["configuration"] = []config.Definition{{Key: "shop.route", Type: "string", Lifecycle: "startup"}}
+	model["routes"] = []any{modelquery.Record{
+		"id": "route:shop/send", "hostId": "host:http", "method": "POST", "path": modelquery.Record{"kind": "config", "key": "shop.route"},
+	}}
+	for _, path := range []string{"/mcp", "/%6dcp/messages", "/docs/tools", "/healthz", "/readyz", "/openapi.json"} {
+		t.Setenv("GROOT_SHOP__ROUTE", path)
+		if _, err := Build(t.TempDir(), "test", manifest, model); err == nil || !strings.Contains(err.Error(), "invalid route path") {
+			t.Errorf("reserved %s, got %v", path, err)
+		}
+	}
+	t.Setenv("GROOT_SHOP__ROUTE", "/docs-export")
+	if _, err := Build(t.TempDir(), "test", manifest, model); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -227,6 +228,9 @@ func (r *analyzer) nativeRegistration(pkg *packages.Package, call *ast.CallExpr,
 		path, err := r.nativeAddress(pkg, address)
 		if err != nil {
 			return 0, err
+		}
+		if transport.ReservedPath(path) {
+			return 0, r.fail(pkg, call, "business route uses a reserved management path")
 		}
 		identity, valid := resolvedRouteIdentity(path)
 		if !slices.Contains([]string{"GET", "PUT", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}, method) || !valid {

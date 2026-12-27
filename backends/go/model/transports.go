@@ -53,7 +53,7 @@ func (r *reader) hosts() {
 
 }
 
-func (r *reader) discoverTransports(pkg *packages.Package) {
+func (r *reader) discoverTransports(pkg *packages.Package, profile *project.Transports) {
 	module, _ := featureOf(pkg.PkgPath)
 	if module == "" || !strings.Contains(pkg.PkgPath, "/adapters/inbound/") {
 		return
@@ -73,9 +73,11 @@ func (r *reader) discoverTransports(pkg *packages.Package) {
 				}
 				switch callee.Pkg().Path() {
 				case humaPackage:
-					r.route(pkg, module, named, call, callee.Name())
+					if profile == nil || profile.HTTP.Enabled {
+						r.route(pkg, module, named, call, callee.Name())
+					}
 				case mcpPackage:
-					if callee.Name() == "AddTool" {
+					if callee.Name() == "AddTool" && (profile == nil || profile.MCP.Enabled) {
 						r.tool(pkg, module, named, call)
 					}
 				}

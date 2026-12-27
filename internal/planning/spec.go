@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 	appspec "github.com/techsavvyash/groot/spec/application/v1"
 	"golang.org/x/mod/module"
 	"gopkg.in/yaml.v3"
@@ -61,12 +62,16 @@ type serviceSpec struct {
 
 var slug = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$`)
 
+func validSlug(s string) bool {
+	return len(s) <= 64 && slug.MatchString(s)
+}
+
 // ValidateStep accepts only named generators and arguments intended for that generator.
 func ValidateStep(step Step) error {
 	args := step.Args
 	switch step.Kind {
 	case "module", "config", "errors":
-		if !slug.MatchString(step.Target) {
+		if !validSlug(step.Target) {
 			return errors.New("expected a lowercase feature slug")
 		}
 		if len(args) == 0 || step.Kind == "module" && validLayout(args) {
@@ -75,7 +80,7 @@ func ValidateStep(step Step) error {
 		return fmt.Errorf("invalid flags for %s", step.Kind)
 	}
 	module, operation, ok := strings.Cut(step.Target, "/")
-	if !ok || !slug.MatchString(module) || !slug.MatchString(operation) {
+	if !ok || !validSlug(module) || !validSlug(operation) {
 		return errors.New("expected feature/name using lowercase slugs")
 	}
 	switch step.Kind {
@@ -130,11 +135,11 @@ func validAdapterFlags(args []string) bool {
 		seen[flag] = true
 		switch flag {
 		case "--implements", "--family":
-			if len(args) < 2 {
+			if len(args) < 2 || flag == "--family" && !validSlug(args[1]) {
 				return false
 			}
 			for _, value := range strings.Split(args[1], ",") {
-				if !validPort(value) || flag == "--family" && !slug.MatchString(value) {
+				if !validPort(value) {
 					return false
 				}
 			}
@@ -149,7 +154,7 @@ func validAdapterFlags(args []string) bool {
 			return false
 		}
 	}
-	return (seen["--implements"] || seen["--family"]) && (!seen["--default"] || seen["--family"])
+	return (seen["--implements"] || seen["--family"]) && (!seen["--default"] || seen["--family"]) && !(seen["--family"] && seen["--bind"])
 }
 
 var requiredPort = regexp.MustCompile(`^[A-Z][a-zA-Z0-9_]*$`)
@@ -172,7 +177,7 @@ func validPath(value string) bool {
 	if value == "/" {
 		return true
 	}
-	if !strings.HasPrefix(value, "/") || len(value) > 512 {
+	if !strings.HasPrefix(value, "/") || len(value) > 512 || transport.ReservedPath(value) {
 		return false
 	}
 	for _, part := range strings.Split(value[1:], "/") {
@@ -251,7 +256,7 @@ func ParseApplication(data []byte) (Spec, error) {
 	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
 		return Spec{}, errors.New("application.yaml must contain a single document")
 	}
-	if app := spec.Application; app != nil && (!slug.MatchString(app.Name) ||
+	if app := spec.Application; app != nil && (!validSlug(app.Name) ||
 		(app.Language != "go" && app.Language != "typescript") || app.Module != "" &&
 		(app.Language != "go" || module.CheckImportPath(app.Module) != nil || strings.HasPrefix(app.Module, "-"))) {
 		return Spec{}, errors.New("application requires a valid project name and language, with an optional Go module path")
@@ -268,7 +273,7 @@ func (spec applicationSpec) steps() ([]Step, error) {
 	steps := []Step{}
 	modules := map[string]bool{}
 	for _, module := range spec.Modules {
-		if !slug.MatchString(module.Name) || modules[module.Name] || len(module.Services) == 0 {
+		if !validSlug(module.Name) || modules[module.Name] || len(module.Services) == 0 {
 			return nil, errors.New("application.yaml requires unique module names and nonempty services")
 		}
 		modules[module.Name] = true
@@ -276,7 +281,7 @@ func (spec applicationSpec) steps() ([]Step, error) {
 		steps = append(steps, module.dependencies()...)
 		services := map[string]bool{}
 		for _, service := range module.Services {
-			if !slug.MatchString(service.Name) || services[service.Name] {
+			if !validSlug(service.Name) || services[service.Name] {
 				return nil, errors.New("application.yaml requires unique service names within each module")
 			}
 			services[service.Name] = true

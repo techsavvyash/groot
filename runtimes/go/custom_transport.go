@@ -5,13 +5,38 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
+	"sync/atomic"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/techsavvyash/groot/runtimes/go/access"
 	"github.com/techsavvyash/groot/runtimes/go/telemetry"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 var transportKind = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$`)
+
+var errReservedRoute = errors.New("business routes cannot use reserved management paths")
+
+type businessAPI struct {
+	huma.API
+	adapter huma.Adapter
+}
+
+func (api businessAPI) Adapter() huma.Adapter { return api.adapter }
+
+type businessAdapter struct {
+	huma.Adapter
+	rejected *atomic.Bool
+}
+
+func (adapter businessAdapter) Handle(op *huma.Operation, handler func(huma.Context)) {
+	if transport.ReservedPath(op.Path) {
+		adapter.rejected.Store(true)
+		return
+	}
+	adapter.Adapter.Handle(op, handler)
+}
 
 type extensionHost struct {
 	runtime *Runtime
@@ -21,6 +46,19 @@ type extensionHost struct {
 func (host extensionHost) Handle(pattern, operation string, handler http.Handler) (err error) {
 	if pattern == "" || handler == nil || !operationIDPattern.MatchString(operation) {
 		return errors.New("custom transport requires a native route, handler and stable operation ID")
+	}
+	path := pattern
+	if _, address, found := strings.Cut(path, " "); found {
+		path = strings.TrimSpace(address)
+	}
+	if !strings.HasPrefix(path, "/") {
+		if _, route, found := strings.Cut(path, "/"); found {
+			path = "/" + route
+		}
+	}
+	if transport.ReservedPath(path) {
+		host.runtime.rejectedRoute.Store(true)
+		return errReservedRoute
 	}
 	defer func() {
 		if recover() != nil {

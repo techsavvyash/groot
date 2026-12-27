@@ -13,6 +13,7 @@ import (
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	gosource "github.com/techsavvyash/groot/backends/go/source"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 type transportOptions struct {
@@ -24,7 +25,7 @@ var generatedRouteSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]*$`)
 var generatedToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 func validGeneratedRoute(path string) bool {
-	if len(path) > 512 || !strings.HasPrefix(path, "/") || strings.Contains(path, "//") {
+	if transport.ReservedPath(path) || len(path) > 512 || !strings.HasPrefix(path, "/") || strings.Contains(path, "//") {
 		return false
 	}
 	for _, part := range strings.Split(path, "/") {

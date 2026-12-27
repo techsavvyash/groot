@@ -19,6 +19,7 @@ import (
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	gomodel "github.com/techsavvyash/groot/backends/go/model"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 )
 
 type documents struct {
@@ -52,11 +53,28 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 	if err != nil {
 		return nil, nil, err
 	}
+	if environment != "" {
+		profile, err := transport.ResolveProfile(manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled)
+		if err != nil {
+			return nil, nil, err
+		}
+		if app.Explicit {
+			for _, host := range []struct {
+				name    string
+				enabled bool
+			}{{"http", profile.HTTP}, {"mcp", profile.MCP}} {
+				if host.enabled && !slices.Contains(app.Hosts, host.name) {
+					return nil, nil, fmt.Errorf("deployment enables %s but the application does not declare that host", host.name)
+				}
+			}
+		}
+		manifest.Transports.HTTP.Enabled, manifest.Transports.MCP.Enabled = profile.HTTP, profile.MCP
+	}
 	plan, err := inspect(root, manifest, environment)
 	if err != nil {
 		return nil, nil, err
 	}
-	failures, err := gomodel.ErrorContracts(root)
+	failures, err := gomodel.ErrorContractsForTransports(root, manifest.Transports)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,6 +111,17 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil || len(result.OpenAPI) == 0 || len(result.Tools) == 0 {
 		return nil, nil, errors.New("native contract exporter returned invalid output")
+	}
+	var openapi map[string]json.RawMessage
+	if err := json.Unmarshal(result.OpenAPI, &openapi); err != nil || openapi == nil {
+		return nil, nil, errors.New("native contract exporter returned invalid OpenAPI")
+	}
+	if _, ok := openapi["paths"]; !ok {
+		openapi["paths"] = json.RawMessage("{}")
+		result.OpenAPI, err = json.Marshal(openapi)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	return result.OpenAPI, result.Tools, nil
 }

@@ -188,6 +188,17 @@ var Config=config.Group("payments",httpapi.Prefix,mch.ToolName,Secret)
 			t.Fatalf("symbolic export for %q failed: %v\n%s\n%s", sample.env, err, api, tools)
 		}
 	}
+	t.Setenv("GROOT_HTTP_ENABLED", "false")
+	t.Setenv("GROOT_PAYMENTS__PREFIX", "/mcp")
+	api, tools, err := contracts.ExportForEnvironment(root, "test")
+	if err != nil || !strings.Contains(string(api), `"paths":{}`) || !strings.Contains(string(tools), "yaml_quote") {
+		t.Fatalf("disabled HTTP branch leaked into deployment contracts: %s %s %v", api, tools, err)
+	}
+	t.Setenv("GROOT_HTTP_ENABLED", "true")
+	if _, _, err := contracts.ExportForEnvironment(root, "test"); err == nil || !strings.Contains(err.Error(), "reserved management path") {
+		t.Fatalf("startup reserved path accepted: %v", err)
+	}
+
 	write(httpPath, strings.Replace(route, "Prefix.Get(settings)", "Prefix.Get(alternate(settings))", 1)+
 		"\nfunc alternate(config.Snapshot) config.Snapshot { panic(\"must not execute\") }\n")
 	if _, _, err := contracts.Export(root); err == nil || !strings.Contains(err.Error(), "snapshot parameter") {

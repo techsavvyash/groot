@@ -3,6 +3,7 @@ package model
 
 import (
 	"fmt"
+	"github.com/techsavvyash/groot/internal/project"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -50,7 +51,7 @@ type reader struct {
 // Inspect extracts validated native declarations and annotates unsupported
 // evidence. Configuration and application metadata are supplied by the caller.
 func Inspect(root string) (map[string]any, error) {
-	reader, err := inspect(root)
+	reader, err := inspect(root, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -59,14 +60,23 @@ func Inspect(root string) (map[string]any, error) {
 
 // ErrorContracts returns public declarations for native HTTP and MCP responses.
 func ErrorContracts(root string) ([]fault.OperationContract, error) {
-	reader, err := inspect(root)
+	reader, err := inspect(root, nil)
 	if err != nil {
 		return nil, err
 	}
 	return reader.errorContracts, nil
 }
 
-func inspect(root string) (*reader, error) {
+// ErrorContractsForTransports projects public failures for enabled native hosts.
+func ErrorContractsForTransports(root string, profile project.Transports) ([]fault.OperationContract, error) {
+	reader, err := inspect(root, &profile)
+	if err != nil {
+		return nil, err
+	}
+	return reader.errorContracts, nil
+}
+
+func inspect(root string, profile *project.Transports) (*reader, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -138,7 +148,7 @@ func inspect(root string) (*reader, error) {
 		r.discoverFaults(pkg)
 	}
 	for _, pkg := range pkgs {
-		r.discoverTransports(pkg)
+		r.discoverTransports(pkg, profile)
 	}
 	if len(r.contractErrors) > 0 {
 		return nil, r.contractErrors[0]

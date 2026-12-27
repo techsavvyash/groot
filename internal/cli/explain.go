@@ -28,6 +28,7 @@ var ruleGuidance = map[string][2]string{
 	"GRT303": {"Duplicate MCP registration", "Give each tool a unique public name."},
 	"GRT304": {"Unlisted transport registration", "Add the native handler to its module's transport registration list or remove the unused handler."},
 	"GRT305": {"Incomplete protected operation authorization", "Declare a canonical operation ID and an inline groot.dev/uses list for composed operations."},
+	"GRT306": {"Reserved HTTP path", "Choose a path outside /healthz, /readyz, /docs, /openapi.json and /mcp, including their subpaths."},
 	"GRT401": {"Stale or unsupported transport contract", "Fix declarations and run groot contracts export. Commit the refreshed documents when tracking them."},
 	"GRT402": {"Unresolved transport expression", "Express the registration using literals and declared non-sensitive startup configuration keys."},
 	"GRT403": {"Duplicate transport registration", "Remove the competing registration or assign it a distinct route or tool name."},

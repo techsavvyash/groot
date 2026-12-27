@@ -49,18 +49,19 @@ type Config struct {
 }
 
 type Runtime struct {
-	HTTP       huma.API
-	MCP        *mcp.Server
-	mux        *http.ServeMux
-	faults     *fault.Registry
-	settings   *config.Store
-	telemetry  *telemetry.Recorder
-	access     *access.Policy
-	limits     Limits
-	readiness  []ReadyCheck
-	inflight   chan struct{}
-	draining   atomic.Bool
-	transports []transport.Declaration
+	HTTP          huma.API
+	MCP           *mcp.Server
+	mux           *http.ServeMux
+	faults        *fault.Registry
+	settings      *config.Store
+	telemetry     *telemetry.Recorder
+	access        *access.Policy
+	limits        Limits
+	readiness     []ReadyCheck
+	inflight      chan struct{}
+	draining      atomic.Bool
+	rejectedRoute atomic.Bool
+	transports    []transport.Declaration
 }
 
 func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
@@ -138,6 +139,7 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 		HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings, telemetry: recorder,
 		access: policy, limits: limits, readiness: append([]ReadyCheck(nil), config.Readiness...), inflight: make(chan struct{}, limits.Concurrent),
 	}
+	rt.HTTP = businessAPI{API: api, adapter: businessAdapter{Adapter: api.Adapter(), rejected: &rt.rejectedRoute}}
 	mux.HandleFunc("GET /readyz", rt.ready)
 	if policy != nil {
 		AnnotateAccess(rt)
@@ -146,6 +148,10 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 }
 
 func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if rt.rejectedRoute.Load() {
+		writePublic(w, http.StatusServiceUnavailable, "groot.internal", "Service unavailable")
+		return
+	}
 	if r.Method == "GET" && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
 		rt.mux.ServeHTTP(w, r)
 		return
@@ -206,6 +212,9 @@ func Run(build func(Config) (*Runtime, func(), error)) error {
 	if rt == nil {
 		return errors.New("application builder returned no runtime")
 	}
+	if rt.rejectedRoute.Load() {
+		return errReservedRoute
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -256,6 +265,10 @@ func reportConfigurationErrors(errors <-chan error) {
 // Serve closes the listener on cancellation and allows in-flight requests
 // up to ten seconds to finish before releasing application dependencies.
 func (rt *Runtime) Serve(ctx context.Context, listener net.Listener) error {
+	if rt.rejectedRoute.Load() {
+		_ = listener.Close()
+		return errReservedRoute
+	}
 	if address, ok := listener.Addr().(*net.TCPAddr); ok && !address.IP.IsLoopback() && rt.access == nil {
 		_ = listener.Close()
 		return errors.New("an explicit access policy is required for non-loopback HTTP listeners")

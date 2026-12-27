@@ -85,12 +85,13 @@ func Build(root, environment string, manifest project.Manifest, model modelquery
 		settings[definition.Key] = definition
 	}
 	hosts := map[string]Host{}
-	hasMCP := false
+	hasHTTP, hasMCP := false, false
 	for _, item := range modelquery.Rows(model, "hosts") {
 		host := Host{ID: modelquery.Text(item, "id"), Transport: modelquery.Text(item, "transport"), Profile: environment}
 		host.Enabled, _ = item["enabled"].(bool)
 		switch host.Transport {
 		case "http":
+			hasHTTP = true
 			host.Enabled = selected.HTTP
 		case "mcp":
 			hasMCP = true
@@ -102,8 +103,11 @@ func Build(root, environment string, manifest project.Manifest, model modelquery
 		report.Hosts = append(report.Hosts, host)
 		hosts[host.ID] = host
 	}
-	if selected.Stdio && !hasMCP {
-		return report, errors.New("MCP stdio requires a registered MCP host")
+	if selected.HTTP && !hasHTTP {
+		return report, errors.New("deployment enables http but the application does not declare that host")
+	}
+	if selected.MCP && !hasMCP {
+		return report, errors.New("deployment enables mcp but the application does not declare that host")
 	}
 
 	seen := map[string]string{}
@@ -204,7 +208,7 @@ var toolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 var parameter = regexp.MustCompile(`^\{[A-Za-z_][A-Za-z0-9_]*(\.\.\.)?\}$`)
 
 func routeIdentity(path string) (string, bool) {
-	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#\\") || strings.Contains(path, "//") {
+	if transport.ReservedPath(path) || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#\\") || strings.Contains(path, "//") {
 		return "", false
 	}
 	parts := strings.Split(path, "/")

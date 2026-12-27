@@ -13,7 +13,7 @@ import (
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	"github.com/techsavvyash/groot/backends/go/source"
-
+	"github.com/techsavvyash/groot/runtimes/go/transport"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -150,6 +150,13 @@ func registrations(root string, graph map[string]pkg) ([]Diagnostic, error) {
 			}
 			if value == "" {
 				return
+			}
+			if rule == "GRT302" {
+				_, address, _ := strings.Cut(value, " ")
+				if transport.ReservedPath(address) {
+					result = append(result, Diagnostic{Rule: "GRT306", File: file, Line: pos.Line, Column: pos.Column, Remediation: "Choose a business route outside the reserved management paths."})
+					return
+				}
 			}
 			first, duplicate := seen[key]
 			if !duplicate {
