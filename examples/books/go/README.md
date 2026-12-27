@@ -57,3 +57,7 @@ Review `migrations/001_invoices_payment_plans.sql` and `groot migrate plan --sch
 Start the service with `GROOT_INVOICES__CATALOG__PROVIDER=postgres` and `GROOT_INVOICES__POSTGRES__DSN` carrying a separate read-only connection. The service reads `invoices_payment_plans` and never applies migrations. Keep migration credentials out of its environment.
 
 Run `groot test` for the default memory tests. Set `GROOT_TEST_POSTGRES` to a read-only connection to a disposable Books database with the migration applied and exactly `[1, 3]` in its catalog to include PostgreSQL. Use `groot test --provider invoices/catalog=memory` for memory alone or `groot test --provider invoices/catalog=postgres` for PostgreSQL alone. The latter and `groot test --all-providers` require the test credential. Neither uses deployment credentials.
+
+## Protect Books with Heimdall
+
+Run `groot access heimdall --json` to list five operation IDs. Review the mapping at `internal/bootstrap/heimdall.permissions.json` when you [connect a Heimdall client](https://groot-docs.vercel.app/heimdall). The payment-plan tool also needs the invoice preview and plan splitter permissions. Refresh the contracts after enabling access.

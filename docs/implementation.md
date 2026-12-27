@@ -18,6 +18,7 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [Storage, reliability and recovery](https://github.com/techsavvyash/groot/issues/10)
 - [Books developer experience and language parity](https://github.com/techsavvyash/groot/issues/11)
 - [IR stability and fuzz testing](https://github.com/techsavvyash/groot/issues/12)
+- [Heimdall authentication and authorization](https://github.com/techsavvyash/groot/issues/13)
 
 ## Which design applies?
 
@@ -30,7 +31,7 @@ The [compiler](compiler.md), [providers](providers.md), [configuration](configur
 
 ## Reproduce the checks
 
-Use Go 1.25+, Node.js 22.19+, npm, Git and Python 3.9+ on Linux or macOS. For database verification, put the PostgreSQL server tools on PATH or point `GROOT_PG_BINDIR` to their binary directory. The tests use disposable clusters with private sockets. Run them as an ordinary user.
+Use Go 1.25+, Node.js 24+, npm, Git and Python 3.9+ on Linux or macOS for the full suite. The CLI and services without the TypeScript Heimdall SDK support Node.js 22.19+. For database verification, put the PostgreSQL server tools on PATH or point `GROOT_PG_BINDIR` to their binary directory. The tests use disposable clusters with private sockets. Run them as an ordinary user.
 
 ```sh
 python3 -m venv /tmp/groot-test-env
@@ -40,6 +41,16 @@ GROOT_VERIFY_POSTGRES=1 ./scripts/verify.sh --published "$(git rev-parse HEAD)"
 ```
 
 The published check fetches a fresh GitHub clone, verifies the selected revision is on `main`, runs the native and integration suites and installs two revisions to test runtime upgrades and rollback. Use `./scripts/verify.sh --clean` to check a local working copy. A local run can skip database tests if server binaries are missing. Setting `GROOT_VERIFY_POSTGRES=1` makes missing server tools an error.
+
+## Check a protected service
+
+[Connect Heimdall](heimdall.md) and run the [paired Books test](https://github.com/techsavvyash/groot/blob/main/tests/heimdall/check.py) against a matching installed toolkit.
+
+```sh
+python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
+```
+
+The test maps five canonical operations to four product permissions. It checks that missing entries stop a build, an unauthorized dependency hides a tool, and provider outages surface as errors. It starts detached applications using the [Go](https://github.com/techsavvyash/groot/tree/main/runtimes/go/access/heimdall) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/heimdall-access.test.ts) adapters with the official SDK fixtures. The release suite also exercises session ownership, rotating stdio credentials and cancellation.
 
 ## Run IR fuzzing
 

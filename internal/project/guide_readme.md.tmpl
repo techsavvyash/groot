@@ -32,4 +32,6 @@ Use different names if `tracking` already exists. Add MCP registrations as neede
 
 Use `groot routes --json`, `groot openapi --json` and `groot mcp tools --json` to inspect public contracts. `groot contracts export` writes reviewable API documents. Choose transport profiles and access policies for deployment, use a non-local listener only with an access policy, and validate configuration before production. See `AGENTS.md` for the project agent guide.
 
+For [Heimdall access](https://groot-docs.vercel.app/heimdall), run `groot access heimdall --json` after wiring to see the permissions needed by HTTP routes, MCP tools and their dependencies.
+
 When this project contains `.groot/runtime`, that directory carries its pinned Groot runtime for portable builds. Local runtime dependencies require the referenced toolkit to remain available. Install application dependencies from the project manifests and lockfiles.

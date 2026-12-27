@@ -14,6 +14,7 @@ You can [create an entire project from a reviewed YAML file](planning.md) or gen
 
 - [Modules and providers](providers.md) explains how one instance can supply multiple ports and how a startup setting selects its implementation.
 - [Typed configuration](configuration.md) covers immutable snapshots, secrets and deployment overrides.
+- [Heimdall access](heimdall.md) protects HTTP and MCP with verified sessions, workspace permissions and checks on composed operations.
 - [The compiler](compiler.md) emits [IR 1.0](ir-v1.md) for provider exports and [IR 2.0](ir-v2.md) for the full application. Use [architecture queries](queries.md) for impact and compatibility.
 - [Verification and acceptance](implementation.md) links the implementation to reproducible integration tests.
 

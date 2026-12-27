@@ -17,6 +17,8 @@ groot run --transport mcp --mcp-mode stdio
 
 ## Access policies
 
+For first-party authentication and authorization, [connect Heimdall](heimdall.md). The paired Books walkthrough shows which operations need grants, how to bind a verified session and how to check the permission map before deploying. The callback API below also supports other identity providers.
+
 Without an access policy, the hosts accept direct loopback traffic under their local request checks. A wildcard or non-loopback listener requires a policy. Forwarding headers do not establish identity. An authenticator must verify the requested workspace before returning it as part of a principal. Authorizers receive stable IDs such as `operation:shipping/quote`.
 
 A composed handler needs permission for its own operation and for every service operation it uses. Suppose `shipping/preview` is another port implemented by `Quote`. A handler using `Preview` must still check `operation:shipping/quote`. An explicit alias such as `type Preview interface { Quote }` in Go follows the underlying operation. Two independently declared capabilities can have separate permissions even when one provider implements both. The generated registration deduplicates repeated checks. In Go, retain `groot.dev/operationId` and the inline `groot.dev/uses` list when editing protected registrations. `groot explain GRT305` describes a missing or unverifiable dependency. The [acceptance test](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/access_test.go) tries identities with different grants against the same handlers.

@@ -25,6 +25,12 @@ The installed CLI and language tools move together under the prefix. The source 
 python3 tests/books/parity.py --cli "$(command -v groot)"
 ```
 
+To compare [Heimdall authentication and authorization](docs/heimdall.md), run the protected example with Node.js 24+ and the current toolkit. It uses the official test SDKs and disposable projects.
+
+```sh
+python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
+```
+
 To keep editable projects, run these commands outside the checkout.
 
 ```sh
@@ -82,7 +88,7 @@ go build -o ./groot ./cmd/groot
 export PATH="$PWD:$PATH"
 ```
 
-For TypeScript development, use Node.js 22.19 or later and npm from the repository root.
+For framework development, use Node.js 24 or later and npm from the repository root. The official Heimdall SDK is a development dependency for the fixture tests. The default CLI installation omits it.
 
 ```sh
 npm ci
@@ -123,6 +129,8 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot test` | Run the native test suite. Add `--all-providers` to repeat it with each provider combination. |
 | `groot routes`, `groot openapi`, `groot mcp tools` | Review routes and native protocol contracts. |
 | `groot contracts export`, `groot contracts check` | Save and verify `api/openapi.json` and `api/mcp.json`. |
+| `groot access heimdall --json` | List the native HTTP and MCP operation IDs and their composed dependencies in an editable [permission map](docs/heimdall.md). |
+| `groot access heimdall --check FILE [--manifest FILE] [--json]` | Check operation coverage and optionally compare permission names with the Heimdall product manifest. |
 | `groot run --transport mcp --mcp-mode stdio` | Start a local MCP process with no HTTP listener. |
 | `groot migrate plan` | Review a [PostgreSQL migration](docs/migrations.md) before applying it. |
 | `groot graph`, `groot impact ID`, `groot context ID` | [Inspect dependencies](docs/queries.md), follow reverse references, and select nearby facts. |
