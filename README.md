@@ -41,7 +41,7 @@ python3 tests/books/parity.py --cli "$(command -v groot)"
 To compare [Heimdall authentication and authorization](docs/heimdall.md), run the protected example with Node.js 24+ and the current toolkit. It uses the official test SDKs and disposable projects.
 
 ```sh
-python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
+python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed --transport-options
 ```
 
 To keep editable projects, run these commands outside the checkout.
@@ -129,7 +129,7 @@ If the Go runtime changed, publish its nested module tag (`runtimes/go/vX.Y.Z`) 
 ```sh
 go run ./internal/toolkit/cmd/pack
 go test ./internal/toolkit/...
-GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.2.1 dist/v0.2.1 --update-installer
+GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.3.0 dist/v0.3.0 --update-installer
 python3 tests/delivery/install_binary.py
 node --test site/release-manifest.test.mjs
 ./site/build.sh
@@ -149,6 +149,7 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot generate adapter outbound shipping/memory --implements Rates` | Add an adapter for that port. |
 | `groot generate service feature/name` | Create an inbound port, service and provider declaration. Add `--requires RateStore` for an outbound dependency. |
 | `groot generate http feature/name` or `groot generate mcp feature/name` | Expose a service. Use `--uses Quote` for a separate handler, `--method` and `--path` for HTTP, or `--name` for MCP. |
+| `groot generate error invoices/discount-limit --kind invalid --detail limit:integer` | Define a [public error](docs/contracts.md#public-failures) with a typed limit. Use `not_found`, `conflict` and `precondition_failed` for 404, 409 and 412. |
 | `groot inspect [--json]` | Read explicit providers and ports from source without invoking constructors. |
 | `groot inspect --full --json` | [IR 2.0](docs/ir-v2.md) adds bindings, typed configuration, endpoints and authored semantic facts. |
 | `groot inspect service shipping/quote --live --json` | Inspect the latest minute of operation counts and latency from a reporting development host. |
@@ -157,7 +158,7 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot test` | Run the native test suite. Add `--all-providers` to repeat it with each provider combination. |
 | `groot routes`, `groot openapi`, `groot mcp tools` | Review routes and native protocol contracts. |
 | `groot contracts export`, `groot contracts check` | Save and verify `api/openapi.json` and `api/mcp.json`. |
-| `groot access heimdall --json` | List the native HTTP and MCP operation IDs and their composed dependencies in an editable [permission map](docs/heimdall.md). |
+| `groot access heimdall --json` | Map HTTP, MCP and custom routes and their dependencies to [Heimdall permissions](docs/heimdall.md) or an explicit `@public`. |
 | `groot access heimdall --check FILE [--manifest FILE] [--json]` | Check operation coverage and optionally compare permission names with the Heimdall product manifest. |
 | `groot run --transport mcp --mcp-mode stdio` | Start a local MCP process with no HTTP listener. |
 | `groot migrate plan` | Review a [PostgreSQL migration](docs/migrations.md) before applying it. |

@@ -2,12 +2,12 @@
 set -eu
 
 main() {
-version=v0.2.1
+version=v0.3.0
 case "$(uname -s):$(uname -m)" in
-    Darwin:arm64|Darwin:aarch64) platform=darwin-arm64; expected='ae050ad233cca020be8f3128306d8e2fbe3cac3a09aaced213aa2a2efa469704' ;;
-    Darwin:x86_64|Darwin:amd64) platform=darwin-amd64; expected='58b6fcea58706cad5e6b5bf58d124c9ba79dc7bfdacfb57f9ff6f7916a4c7256' ;;
-    Linux:aarch64|Linux:arm64) platform=linux-arm64; expected='61149e5b53b82fc0e009fff60c125028e3b98dba303006ca471057a31e9c9b66' ;;
-    Linux:x86_64|Linux:amd64) platform=linux-amd64; expected='cc26506d49048b522ee23c33ff8a4eb5c219ae5924ad65bb3bd326c3ac791102' ;;
+    Darwin:arm64|Darwin:aarch64) platform=darwin-arm64; expected='19d462c5cbde19da95b2b61ca6ae996ff02c019de6264ac39eea1e1b210405be' ;;
+    Darwin:x86_64|Darwin:amd64) platform=darwin-amd64; expected='6fb743b804c19911c8f6ee9dd3dfdd7fd0aa09d334d3c23d656b3c78e155c4d8' ;;
+    Linux:aarch64|Linux:arm64) platform=linux-arm64; expected='fb735f23ed78cd162fe2b810d8a33e359a259b8caac0268deff7191965629a0a' ;;
+    Linux:x86_64|Linux:amd64) platform=linux-amd64; expected='2df2995c6e508646f972af8656ea56b981aa9b75dadf7f8c086a7b5fa04e5012' ;;
     *) printf '%s\n' 'Unsupported operating system or architecture.' >&2; exit 1 ;;
 esac
 case "$expected" in *[!0-9a-f]*|'') printf '%s\n' 'Installer checksum is unavailable.' >&2; exit 1 ;; esac

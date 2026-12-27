@@ -26,7 +26,7 @@ With Go 1.25 or newer, run the following command.
 go install github.com/techsavvyash/groot/cmd/groot@latest
 ```
 
-For a repeatable install, replace `@latest` with a release tag such as `@v0.2.1`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
+For a repeatable install, replace `@latest` with a release tag such as `@v0.3.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
 
 ### Check your installation
 
@@ -144,7 +144,7 @@ The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/de
 
 ## Upgrade a pinned runtime
 
-Keep the last tested source revision, including the runtime manifest and lockfiles, in version control. Reinstall the desired Groot toolkit and run these commands inside the service.
+Keep the last tested source revision, including the runtime manifest and lockfiles, in version control. Run `groot upgrade` for the latest CLI or install a specific tag. Upgrading the CLI leaves the service’s pinned runtime alone. From the service directory, review and apply the runtime update separately.
 
 ```sh
 groot version --json
@@ -154,7 +154,7 @@ groot runtime update --expect ID
 
 Substitute the returned plan ID. An incompatible runtime interface version, edited pinned file or stale plan prevents the update. The preview stages the new runtime and checks a native build or typecheck before listing changes. A different toolkit revision with a compatible runtime interface can inspect the existing bundle. The toolkit revision records where the files came from.
 
-For TypeScript, reinstall the reviewed dependencies with `npm ci`. Run `groot wire`. For tracked APIs, run `groot contracts check`. If it reports drift, run `groot contracts export` and review `git diff -- api` before accepting the new contract. For example, the [Books preview](books-preview.md) now documents the 413 and 415 responses in both languages.
+For TypeScript, reinstall the reviewed dependencies with `npm ci`. Run `groot wire`. For tracked APIs, run `groot contracts check`. If it reports drift, run `groot contracts export` and review `git diff -- api` before accepting the new contract. For example, review the [validation fields and error detail schemas](contracts.md#public-failures) on an existing Books service. If you use [Heimdall](heimdall.md#upgrade-an-existing-application), check your permission map and the security requirements on each operation.
 
 Run `groot check`, `groot test`, `groot build` and `groot doctor`. Review the complete diff. To roll back, restore the tested application revision with its runtime files and dependency locks, select the earlier toolkit and repeat the checks. A runtime upgrade does not migrate a database.
 
