@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"os"
+	"sync/atomic"
 	"time"
 
 	heimdallaccess "github.com/techsavvyash/groot/runtimes/go/access/heimdall"
@@ -65,12 +66,22 @@ func booksFixture() heimdallaccess.Backend {
 			panic(err)
 		}
 	}
+	// The fixture's role table is immutable. Simulate the SDK revoking one
+	// permission after the first successful discovery on the same connection.
+	revoke := os.Getenv("BOOKS_TEST_REVOKE") == "1"
+	var listed atomic.Bool
 	return heimdallaccess.Backend{
 		Authenticate: func(ctx context.Context, credential heimdall.SessionCredential) (*heimdall.Principal, error) {
 			return client.Authenticate(ctx, credential.Handle)
 		},
 		Require: func(ctx context.Context, workspace string, actor *heimdall.Principal, permission string) error {
-			return client.Tenant(workspace).Require(ctx, actor, permission)
+			if err := client.Tenant(workspace).Require(ctx, actor, permission); err != nil {
+				return err
+			}
+			if revoke && permission == "plan.split" && listed.Swap(true) {
+				return heimdall.ErrForbidden
+			}
+			return nil
 		},
 	}
 }

@@ -75,6 +75,12 @@ def verify_host(command, tools, language):
                         [(key, value) for key, value in owner.headers.items() if key != "Authorization"])
         assert owner.rpc("tools/list")["tools"] == tools
         owner.plan(12, 10000, 3, [38000] * 3)
+    with host(command, {"BOOKS_TEST_REVOKE": "1"}) as addr:
+        client = MCP(addr, {"Authorization": "Bearer mcp-owner"})
+        assert client.rpc("tools/list")["tools"] == tools
+        denied = client.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
+        assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.forbidden", denied
+        assert client.rpc("tools/list")["tools"] == []
     with host(command, {"BOOKS_TEST_FAILURE": "audit"}) as addr:
         assert request(addr, PLANS, 503, "owner")["code"] == "groot.access_unavailable"
     with host(command, {"BOOKS_TEST_FAILURE": "authorization"}) as addr:

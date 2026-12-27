@@ -1,6 +1,7 @@
 // The official test SDK accepts labels in place of live session handles.
 // Use only inside a disposable test project.
 import { Access } from "@groot/typescript-runtime"
+import { HeimdallError } from "@techsavvyash/heimdall-sdk"
 import { createTestHeimdall } from "@techsavvyash/heimdall-sdk/testing"
 import { Effect } from "effect"
 import permissions from "./heimdall.permissions.json" with { type: "json" }
@@ -30,7 +31,21 @@ const fixture = createTestHeimdall(`__MANIFEST__`, {
 })
 const failure = process.env.BOOKS_TEST_FAILURE
 if (failure === "audit" || failure === "authorization") fixture.setFailure(failure, true)
-export const policy = Access.heimdallWithBackend(fixture, {
+// Simulate a changed SDK decision after the first successful discovery.
+let listed = false
+const backend: Access.HeimdallBackend<Awaited<ReturnType<typeof fixture.authenticate>>> = {
+  authenticate: (label, call) => fixture.authenticate(label, call),
+  tenant: workspace => ({
+    async require(actor, permission, call) {
+      await fixture.tenant(workspace).require(actor, permission, call)
+      if (process.env.BOOKS_TEST_REVOKE === "1" && permission === "plan.split") {
+        if (listed) throw new HeimdallError("forbidden")
+        listed = true
+      }
+    },
+  }),
+}
+export const policy = Access.heimdallWithBackend(backend, {
   clientId: "web", mcpClientId: "tools", workspace: "north", permissions,
   ...(process.env.BOOKS_TEST_STDIO ? {stdioSession: Effect.succeed(process.env.BOOKS_TEST_STDIO)} : {}),
 })
