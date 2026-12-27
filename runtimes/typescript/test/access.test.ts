@@ -51,6 +51,7 @@ test("policy authenticates HTTP and filters MCP discovery without leaking errors
   const request = (route: string, token = "", payload: unknown = {value:"x"}, headers: Record<string,string> = {}) => fetch(address + route, { method: "POST", headers: { "content-type":"application/json", ...(token ? {authorization:`Bearer ${token}`} : {}), ...headers }, body: JSON.stringify(payload) })
   assert.equal((await fetch(address + "/healthz")).status, 200)
   assert.equal((await fetch(address + "/readyz")).status, 200)
+  assert.equal((await fetch(address + "/openapi.json", { headers: { authorization: "Bearer reader" } })).status, 404)
   assert.notEqual((await request("/healthz")).status, 200)
   assert.notEqual((await request("/readyz")).status, 200)
   const missing = await request("/v1/shipping/quote")

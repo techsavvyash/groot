@@ -139,7 +139,9 @@ function businessAPI(protectedAccess: boolean, name = "Groot") {
 function httpRoutes(operations: readonly Operation[], policy?: Access.Policy, name?: string) {
   const exposed = operations.filter((operation) => operation.http)
   const api = businessAPI(Boolean(policy), name)
-  const options = process.env.GROOT_ENV === "production" ? {} : { openapiPath: "/openapi.json" as const }
+  // A session for one operation does not grant access to the full API
+  // inventory. Protected hosts publish their specification through the CLI.
+  const options = policy || process.env.GROOT_ENV === "production" ? {} : { openapiPath: "/openapi.json" as const }
   const [first, ...rest] = exposed
   if (!first) return HttpApiBuilder.layer(api, options)
 
