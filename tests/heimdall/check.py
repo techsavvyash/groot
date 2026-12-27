@@ -1,0 +1,197 @@
+"""Protect fresh Go and Effect Books scaffolds with the official Heimdall test SDKs."""
+import argparse
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent / "books"))
+sys.dont_write_bytecode = True
+from parity import host, MCP, PLANS, PREVIEW, TOOL
+
+PERMISSIONS = json.loads((HERE / "permissions.json").read_text())
+SDK = json.loads((ROOT / "package.json").read_text())["devDependencies"]["@techsavvyash/heimdall-sdk"]
+ARGUMENTS = {"units": 12, "price_paise": 10000, "payments": 3}
+
+
+def request(addr, path, expected, bearer=None, body=None, headers=()):
+    """Preserve duplicate field lines in tests for ambiguous caller credentials."""
+    conn = HTTPConnection(addr, timeout=10)
+    try:
+        data = None if body is None else json.dumps(body).encode()
+        conn.putrequest("GET" if data is None else "POST", path)
+        if data:
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(data)))
+        if bearer:
+            conn.putheader("Authorization", "Bearer " + bearer)
+        for name, value in headers:
+            conn.putheader(name, value)
+        conn.endheaders(data)
+        with conn.getresponse() as response:
+            payload = response.read()
+            assert response.status == expected, (path, expected, response.status, payload[:250])
+            if expected == 401:
+                assert response.getheader("WWW-Authenticate") == "Bearer"
+            if expected >= 400:
+                for private in (b"person-", b"north", b"other-session", b"private-value", b"identity.example"):
+                    assert private not in payload, payload[:250]
+            return json.loads(payload)
+    finally:
+        conn.close()
+
+
+def verify_host(command, tools, language):
+    with host(command, {}) as addr:
+        assert request(addr, PLANS, 401)["code"] == "groot.unauthenticated"
+        assert request(addr, PLANS, 401, "private-value")["code"] == "groot.unauthenticated"
+        assert request(addr, PLANS, 403, "wrong-client")["code"] == "groot.forbidden"
+        request(addr, PLANS, 401, "owner", headers=[("Authorization", "Bearer owner")])
+        for values in [["south"], [""], ["north", "north"], ["north,south"]]:
+            request(addr, PLANS, 403, "owner", headers=[("X-Groot-Workspace", value) for value in values])
+        assert request(addr, PREVIEW, 200, "reader", {"quantity": 1, "unit_price_paise": 101})["total_paise"] == 101
+        assert request(addr, PLANS, 403, "reader")["code"] == "groot.forbidden"
+        assert request(addr, PLANS, 200, "reviewer", headers=[("X-Groot-Workspace", "north")]) == {"counts": [1, 3]}
+        request(addr, "/mcp", 401, body={"jsonrpc": "2.0", "method": "tools/list", "id": 1})
+        reviewer = MCP(addr, {"Authorization": "Bearer reviewer"})
+        # The reviewer can preview invoices and plans, but cannot split a plan.
+        assert reviewer.rpc("tools/list")["tools"] == []
+        denied = reviewer.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
+        assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.forbidden", denied
+        owner = MCP(addr, {"Authorization": "Bearer owner"})
+        if language == "typescript":
+            assert "Mcp-Session-Id" in owner.headers, "expected stateful Effect session"
+            for other in ["reviewer", "other-session"]:
+                # Same user, different verified session must also re-initialize.
+                request(addr, "/mcp", 404, other, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                        [(key, value) for key, value in owner.headers.items() if key != "Authorization"])
+        assert owner.rpc("tools/list")["tools"] == tools
+        owner.plan(12, 10000, 3, [38000] * 3)
+    with host(command, {"BOOKS_TEST_FAILURE": "audit"}) as addr:
+        assert request(addr, PLANS, 503, "owner")["code"] == "groot.access_unavailable"
+    with host(command, {"BOOKS_TEST_FAILURE": "authorization"}) as addr:
+        assert request(addr, PLANS, 503, "owner")["code"] == "groot.access_unavailable"
+        client = MCP(addr, {"Authorization": "Bearer owner"})
+        assert client.exchange("tools/list")["error"]["code"] == -32603
+        failed = client.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
+        assert failed["isError"] and failed["_meta"]["groot.dev/code"] == "groot.access_unavailable", failed
+    with host(command, {}, stdio=True) as proc:
+        client = MCP(proc)
+        assert client.exchange("tools/list")["error"]["code"] == -32600
+        denied = client.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
+        assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.unauthenticated", denied
+    with host(command, {"BOOKS_TEST_STDIO": "owner"}, stdio=True) as proc:
+        client = MCP(proc)
+        assert client.rpc("tools/list")["tools"] == tools
+        client.plan(12, 10000, 3, [38000] * 3)
+
+
+def install_policy(project, language, env):
+    go = language == "go"
+    bootstrap = project / ("internal/bootstrap" if go else "src/bootstrap")
+    suffix = "go" if go else "ts"
+    source = (HERE / f"access.{suffix}.tmpl").read_text()
+    source = source.replace("__MANIFEST__", (HERE / "manifest.json").read_text().strip())
+    mapping = bootstrap / "heimdall.permissions.json"
+    shutil.copyfile(HERE / "permissions.json", mapping)
+    (bootstrap / f"access.{suffix}").write_text(source)
+    app = bootstrap / f"application.{suffix}"
+    text = app.read_text()
+    if go:
+        before, after = "groot.Application{", "groot.Application{\n\tAccess: policy,"
+        setup = ["go", "mod", "tidy"]
+    else:
+        config = project / "tsconfig.json"
+        settings = json.loads(config.read_text())
+        settings["compilerOptions"]["resolveJsonModule"] = True
+        config.write_text(json.dumps(settings))
+        text = 'import { policy } from "./access.js"\n' + text
+        before, after = "Groot.application({", "Groot.application({ access: policy,"
+        setup = ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", SDK]
+    assert text.count(before) == 1
+    app.write_text(text.replace(before, after))
+    subprocess.run(setup, cwd=project, env=env, check=True)
+    return mapping
+
+
+def verify(cli, root, language, installed):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "BOOKS_", "PG"))}
+    env.update(GOWORK="off", BOOKS_STATIC_ONLY="1")
+    if not installed:
+        env["GROOT_FRAMEWORK"] = str(ROOT)
+    subprocess.run([cli, "new", "books", "--template", "books", "--lang", language],
+                   cwd=root, env=env, check=True)
+    project = root / "books"
+
+    def run(*args):
+        return subprocess.check_output([cli, *args], cwd=project, env=env)
+
+    # Get the editable inventory before any identity setup or policy declaration.
+    template = json.loads(run("access", "heimdall", "--json"))
+    assert template == dict.fromkeys(PERMISSIONS, ""), template
+    mapping = install_policy(project, language, env)
+    run("wire")
+    # A syntactically valid new name still needs a corresponding product permission.
+    mapping.write_text(json.dumps({**PERMISSIONS, "operation:invoices/plan-splitter": "private.value"}))
+    drift = subprocess.run([cli, "access", "heimdall", "--check", mapping, "--manifest", HERE / "manifest.json",
+                            "--json"], cwd=project, env=env, capture_output=True)
+    assert drift.returncode != 0 and b"private.value" not in drift.stdout + drift.stderr
+    assert json.loads(drift.stdout)["undeclared"] == ["operation:invoices/plan-splitter"]
+    incomplete = dict(PERMISSIONS)
+    del incomplete["operation:invoices/plan-splitter"]
+    incomplete["private-value"] = "secret.value"
+    mapping.write_text(json.dumps(incomplete))
+    for action in (["check", "--json"], ["build"]):
+        failure = subprocess.run([cli, *action], cwd=project, env=env, capture_output=True)
+        assert failure.returncode != 0 and b"GRT307" in failure.stdout + failure.stderr, failure
+        assert b"private-value" not in failure.stdout + failure.stderr
+        if action[0] == "check":
+            assert json.loads(failure.stdout)[0]["rule"] == "GRT307"
+    shutil.copyfile(HERE / "permissions.json", mapping)
+    run("contracts", "export")
+    run("check")
+    assert json.loads(run("inspect", "--full", "--json"))["irVersion"] == "2.0"
+    report = json.loads(run("access", "heimdall", "--check", mapping, "--manifest", HERE / "manifest.json", "--json"))
+    assert report["valid"] and not report["missing"] and not report["invalid"] and report["staleCount"] == 0
+    spec = json.loads(run("openapi"))
+    tools = json.loads(run("mcp", "tools"))["tools"]
+    assert spec["security"] == [{"GrootBearer": []}]
+    for path, method in [(PLANS, "get"), (PREVIEW, "post")]:
+        assert {"401", "403", "503"} <= spec["paths"][path][method]["responses"].keys()
+    assert tools[0]["_meta"]["groot.dev/access"]["discovery"] == "authorized"
+    public = json.dumps([spec, tools])
+    for private in ["BOOKS_TEST_", "person-1", "identity.example.test", "plan.split", "other-session"]:
+        assert private not in public
+    run("build")
+    dist = project / "dist"
+    assert json.loads((dist / "contracts/openapi.json").read_text()) == spec
+    assert json.loads((dist / "contracts/mcp.json").read_text())["tools"] == tools
+    manifest = json.loads((dist / "groot/manifest.json").read_text())
+    detached = root / "detached"
+    (dist / "app").rename(detached)
+    command = [detached / Path(manifest["entrypoint"]).relative_to("dist/app")]
+    if language == "typescript":
+        command.insert(0, Path(shutil.which("node")).resolve())
+    verify_host(command, tools, language)
+    print(f"Books {language} passed Heimdall operation checks, static contracts, detached HTTP, MCP and stdio", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", type=Path, required=True)
+    parser.add_argument("--installed", action="store_true", help="Use the installed toolkit instead of this checkout")
+    parser.add_argument("--language", choices=["go", "typescript", "both"], default="both")
+    args = parser.parse_args()
+    for language in (["go", "typescript"] if args.language == "both" else [args.language]):
+        with TemporaryDirectory(prefix="groot-heimdall-") as scratch:
+            verify(args.cli.resolve(strict=True), Path(scratch), language, args.installed)
+
+
+if __name__ == "__main__":
+    main()

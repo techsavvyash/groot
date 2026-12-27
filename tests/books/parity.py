@@ -259,9 +259,9 @@ def verify_raw_requests(addr):
 
 class MCP:
     """One initialized client over either streamable HTTP or newline-delimited stdio."""
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, headers=None):
         self.endpoint = endpoint
-        self.headers = {"Accept": "application/json, text/event-stream"}
+        self.headers = {"Accept": "application/json, text/event-stream", **(headers or {})}
         self.sequence = 0
         info = self.rpc("initialize", protocolVersion="2025-06-18", capabilities={},
                         clientInfo={"name": "books-test", "version": "1"})

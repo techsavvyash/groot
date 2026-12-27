@@ -1,0 +1,7 @@
+{
+  "operation:invoices/list-plans": "plan.list",
+  "operation:invoices/plan-lister": "plan.list",
+  "operation:invoices/plan-splitter": "plan.split",
+  "operation:invoices/preview": "invoice.preview",
+  "operation:invoices/preview-plan": "plan.preview"
+}

@@ -1,0 +1,35 @@
+// The official test SDK accepts labels in place of live session handles.
+// Use only inside a disposable test project.
+import { Access } from "@groot/typescript-runtime"
+import { createTestHeimdall } from "@techsavvyash/heimdall-sdk/testing"
+import { Effect } from "effect"
+import permissions from "./heimdall.permissions.json" with { type: "json" }
+
+if (process.env.BOOKS_STATIC_ONLY) throw new Error("executed the Heimdall client during static inspection")
+const now = 1_800_000_000_000
+const fixture = createTestHeimdall(`__MANIFEST__`, {
+  issuer: "https://identity.example.test", environment: "test", policyVersion: "v1", clock: () => now,
+  clientPolicies: [
+    {clientId: "web", principals: ["human"], modes: ["independent"], allGranted: true},
+    {clientId: "other", principals: ["human"], modes: ["independent"], allGranted: true},
+  ],
+  identities: [
+    {label: "reader", subject: "person-1", clientId: "web", expiresAt: now + 60000},
+    {label: "reviewer", subject: "person-2", clientId: "web", expiresAt: now + 60000},
+    {label: "owner", subject: "person-3", clientId: "web", expiresAt: now + 60000},
+    {label: "other-session", subject: "person-3", clientId: "web", expiresAt: now + 60000},
+    {label: "wrong-client", subject: "person-3", clientId: "other", expiresAt: now + 60000},
+  ],
+  members: [
+    {workspaceId: "north", subject: "person-1", roles: ["reader"]},
+    {workspaceId: "north", subject: "person-2", roles: ["reviewer"]},
+    {workspaceId: "north", subject: "person-3", roles: ["owner"]},
+    {workspaceId: "south", subject: "person-1", roles: ["owner"]},
+  ],
+})
+const failure = process.env.BOOKS_TEST_FAILURE
+if (failure === "audit" || failure === "authorization") fixture.setFailure(failure, true)
+export const policy = Access.heimdallWithBackend(fixture, {
+  clientId: "web", workspace: "north", permissions,
+  ...(process.env.BOOKS_TEST_STDIO ? {stdioSession: Effect.succeed(process.env.BOOKS_TEST_STDIO)} : {}),
+})

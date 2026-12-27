@@ -69,6 +69,7 @@ python3 tests/delivery/upgrade.py
 node --test tests/storage/typescript/read.test.ts
 (cd tests/storage/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 go build -o "$scratch/groot" ./cmd/groot
+python3 tests/heimdall/check.py --cli "$scratch/groot"
 if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -v initdb >/dev/null; then
   python3 tests/storage/recovery.py
   python3 tests/storage/postgres.py -- go test -race -count=1 ./internal/migration

@@ -1,0 +1,75 @@
+// The official test SDK accepts labels in place of live session handles.
+// Use only inside a disposable test project.
+package bootstrap
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"os"
+	"time"
+
+	heimdallaccess "github.com/techsavvyash/groot/runtimes/go/access/heimdall"
+	heimdall "github.com/techsavvyash/heimdall/sdk/go"
+	"github.com/techsavvyash/heimdall/sdk/go/heimdalltest"
+)
+
+//go:embed heimdall.permissions.json
+var permissionsJSON []byte
+
+var policy = heimdallaccess.Must(heimdallaccess.NewWithBackend(booksFixture(), booksOptions()))
+
+func booksOptions() heimdallaccess.Options {
+	options := heimdallaccess.Options{ClientID: "web", Workspace: "north"}
+	if err := json.Unmarshal(permissionsJSON, &options.Permissions); err != nil {
+		panic(err)
+	}
+	if label := os.Getenv("BOOKS_TEST_STDIO"); label != "" {
+		options.StdioSession = func(context.Context) (string, error) { return label, nil }
+	}
+	return options
+}
+
+func booksFixture() heimdallaccess.Backend {
+	if os.Getenv("BOOKS_STATIC_ONLY") != "" {
+		panic("executed the Heimdall client during static inspection")
+	}
+	const now = 1800000000000
+	client, err := heimdalltest.New([]byte(`__MANIFEST__`), heimdalltest.Options{
+		Issuer: "https://identity.example.test", Environment: "test", PolicyVersion: "v1",
+		Clock: func() time.Time { return time.UnixMilli(now) },
+		ClientPolicies: []heimdall.ClientPolicy{
+			{ClientID: "web", Principals: []string{"human"}, Modes: []string{"independent"}, AllGranted: true},
+			{ClientID: "other", Principals: []string{"human"}, Modes: []string{"independent"}, AllGranted: true},
+		},
+		Identities: []heimdalltest.IdentityFixture{
+			{Label: "reader", Subject: "person-1", ClientID: "web", ExpiresAt: now + 60000},
+			{Label: "reviewer", Subject: "person-2", ClientID: "web", ExpiresAt: now + 60000},
+			{Label: "owner", Subject: "person-3", ClientID: "web", ExpiresAt: now + 60000},
+			{Label: "other-session", Subject: "person-3", ClientID: "web", ExpiresAt: now + 60000},
+			{Label: "wrong-client", Subject: "person-3", ClientID: "other", ExpiresAt: now + 60000},
+		},
+		Members: []heimdalltest.Membership{
+			{WorkspaceID: "north", Subject: "person-1", Roles: []string{"reader"}},
+			{WorkspaceID: "north", Subject: "person-2", Roles: []string{"reviewer"}},
+			{WorkspaceID: "north", Subject: "person-3", Roles: []string{"owner"}},
+			{WorkspaceID: "south", Subject: "person-1", Roles: []string{"owner"}},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	if failure := os.Getenv("BOOKS_TEST_FAILURE"); failure != "" {
+		if err := client.SetFailure(heimdalltest.Dependency(failure), true); err != nil {
+			panic(err)
+		}
+	}
+	return heimdallaccess.Backend{
+		Authenticate: func(ctx context.Context, credential heimdall.SessionCredential) (*heimdall.Principal, error) {
+			return client.Authenticate(ctx, credential.Handle)
+		},
+		Require: func(ctx context.Context, workspace string, actor *heimdall.Principal, permission string) error {
+			return client.Tenant(workspace).Require(ctx, actor, permission)
+		},
+	}
+}

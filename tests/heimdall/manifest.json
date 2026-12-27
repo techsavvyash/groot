@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "productId": "books",
+  "version": 1,
+  "clients": {"web": {"redirectUris": ["https://books.example.test/callback"]}},
+  "permissions": ["invoice.preview", "plan.list", "plan.preview", "plan.split"],
+  "roles": {
+    "reader": ["invoice.preview"],
+    "reviewer": ["invoice.preview", "plan.list", "plan.preview"],
+    "owner": ["invoice.preview", "plan.list", "plan.preview", "plan.split"]
+  },
+  "ownerRole": "owner",
+  "delegation": {"owner": ["reader", "reviewer"]}
+}

@@ -125,6 +125,9 @@ def main():
                 print(f"Testing installed Books {script}", flush=True)
                 print(run(work, published_env, sys.executable, ROOT / f"tests/books/{script}.py",
                           *cli_args, *extra, timeout=1500), end="", flush=True)
+            print("Testing Heimdall access with installed Books", flush=True)
+            print(run(work, published_env, sys.executable, ROOT / "tests/heimdall/check.py",
+                      *cli_args, "--installed", timeout=1500), end="", flush=True)
 
 
 if __name__ == "__main__":
