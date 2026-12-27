@@ -11,5 +11,6 @@ article td { vertical-align:top; }
 article pre { border:1px solid var(--lightgray); }
 article a.internal { background-color:transparent; text-decoration:underline; text-decoration-color:var(--lightgray); text-underline-offset:.18em; }
 .explorer-content a { line-height:1.6; font-size:.94rem; }
+@media (max-width:800px) { .explorer .explorer-content { width:100%; max-width:100%; } }
 article blockquote { margin:1.5rem 0; padding:.2rem 1rem; background:var(--highlight); border-left-color:var(--secondary); }
 @media (min-width:801px) { .page > #quartz-body .page-header { margin-top:3rem; } .page > #quartz-body .sidebar { padding-top:3rem; } }
