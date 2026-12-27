@@ -21,12 +21,22 @@ function emit(observation: Observation): void {
   } catch { disabled = true }
 }
 /** One bounded observation around the final result of an inbound operation. */
-export function observe<A, E, R>(operation: string, transport: Transport, effect: Effect.Effect<A, E, R>, classify: (cause: Cause.Cause<E>) => Fault.PublicFault): Effect.Effect<A, E, R> {
+export function observe<A, E, R>(
+  operation: string,
+  transport: Transport,
+  effect: Effect.Effect<A, E, R>,
+  classify: (cause: Cause.Cause<E>) => Fault.PublicFault,
+  classifyResult?: (value: A) => Fault.PublicFault | undefined
+): Effect.Effect<A, E, R> {
   return Effect.uninterruptibleMask(restore => Effect.gen(function* () {
     const started = performance.now()
     const span = yield* Effect.makeSpan(operationSpan, { attributes: { "operation.id": operation, transport } })
     const result = yield* Effect.exit(restore(Effect.interruptible(Effect.withParentSpan(effect, span))))
-    const fault = Exit.isFailure(result) ? Cause.hasInterruptsOnly(result.cause) ? { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const } : classify(result.cause) : undefined
+    // Both hosts can successfully encode a rejected or failed operation.
+    const fault = Exit.isSuccess(result) ? classifyResult?.(result.value)
+      : Cause.hasInterruptsOnly(result.cause)
+      ? { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const }
+      : classify(result.cause)
     const outcome = fault?.outcome ?? "success", seconds = Math.max(0, (performance.now() - started) / 1000)
     const observation: Observation = { operation, transport, outcome, ...(fault ? { code: fault.code } : {}), durationSeconds: seconds }
     const attributes: Record<string, string> = { "operation.id": operation, transport, outcome }

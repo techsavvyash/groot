@@ -1,7 +1,9 @@
 import { createServer } from "node:http"
 import { NodeHttpServer, NodeRuntime, NodeStdio } from "@effect/platform-node"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema, SchemaGetter } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema, SchemaGetter, Stdio } from "effect"
 import * as Fault from "./fault.ts"
+import { integerInput, mcpIntegerGuard } from "./json-integers.ts"
+import { guardMcpFrames } from "./mcp-frames.ts"
 import { documentAccess, operationAccess, publicErrors, toolContractMeta } from "./contract-public.ts"
 import * as Access from "./access.ts"
 import * as Config from "./config.ts"
@@ -10,7 +12,7 @@ import { observe, classifyCause, type Transport } from "./telemetry.ts"
 import type { Scope } from "effect"
 import type { CustomTransport } from "./transports.ts"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
-import { HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { FindMyWay, Headers, HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import * as ByteSize from "effect/ByteSize"
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 
@@ -37,8 +39,8 @@ const InvalidResponse = PublicBody.pipe(Schema.decodeTo(PublicInvalid, { decode:
 const UnavailableResponse = PublicBody.pipe(Schema.decodeTo(PublicUnavailable, { decode: SchemaGetter.transform(value => ({ ...value, _tag: "PublicUnavailable" as const })), encode: SchemaGetter.transform(({ code, message }) => ({ code, message })) }), HttpApiSchema.status(503))
 const InternalResponse = PublicBody.pipe(Schema.decodeTo(PublicInternal, { decode: SchemaGetter.transform(value => ({ ...value, _tag: "PublicInternal" as const })), encode: SchemaGetter.transform(({ code, message }) => ({ code, message })) }), HttpApiSchema.status(500))
 const PublicFailure = Schema.Union([Schema.Literal("Internal error"), Schema.Struct({ code: Schema.String, message: Schema.String })])
-class McpDecision extends Context.Service<McpDecision, Access.Decision>()("groot/McpDecision") {}
-class RequestMarker extends Context.Service<RequestMarker, { ran: boolean }>()("groot/RequestMarker") {}
+class McpAccess extends Context.Service<McpAccess, Effect.Effect<Access.Decision>>()("groot/McpAccess") {}
+class RequestMarker extends Context.Service<RequestMarker, { ran: boolean; fault?: Fault.PublicFault }>()("groot/RequestMarker") {}
 class RequestObservation extends HttpApiMiddleware.Service<RequestObservation, { provides: RequestMarker }>()("groot/RequestObservation") {}
 
 function operationName({ feature, name }: Operation): string {
@@ -46,21 +48,35 @@ function operationName({ feature, name }: Operation): string {
 }
 
 function execute<E>(operation: Operation, value: unknown, transport: Transport, failure: (fault: Fault.PublicFault) => E) {
-  let classified: Fault.PublicFault | undefined
-  const safe = Config.pinOperation(Effect.suspend(() => operation.execute(value))).pipe(
-    Effect.map(result => operation.contract ? result : ({ result })),
-    Effect.catchCause(cause => {
-      if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-      classified = classifyCause(cause, operation.faults ?? [], operation.declaredErrors ?? [])
-      if (transport === "mcp" && classified.code === "groot.internal") classified = { ...classified, code: "groot.tool_failed" }
-      return Effect.fail(failure(classified))
-    })
-  )
-  const marked = Effect.flatMap(Effect.serviceOption(RequestMarker), marker => {
+  return Effect.flatMap(Effect.serviceOption(RequestMarker), marker => {
     if (Option.isSome(marker)) marker.value.ran = true
-    return observe(`operation:${operation.feature}/${operation.name}`, transport, safe, () => classified ?? Fault.classify(undefined, [], []))
+    let classified: Fault.PublicFault | undefined
+    const safe = Config.pinOperation(Effect.suspend(() => operation.execute(value))).pipe(
+      Effect.map(result => operation.contract ? result : ({ result })),
+      Effect.catchCause(cause => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+        classified = classifyCause(cause, operation.faults ?? [], operation.declaredErrors ?? [])
+        if (transport === "mcp" && classified.code === "groot.internal") classified = { ...classified, code: "groot.tool_failed" }
+        if (Option.isSome(marker)) marker.value.fault = classified
+        return Effect.fail(failure(classified))
+      })
+    )
+    return Option.isSome(marker)
+      ? safe
+      : observe(`operation:${operation.feature}/${operation.name}`, transport, safe, () => classified ?? Fault.classify(undefined, [], []))
   })
-  return marked
+}
+
+function validationResponses(method: string) {
+  const statuses = method === "GET" || method === "DELETE" ? [422] : [400, 413, 415, 422]
+  const schema = {
+    type: "object", additionalProperties: false, required: ["code", "message"],
+    properties: { code: { type: "string" }, message: { type: "string" } }
+  }
+  return Object.fromEntries(statuses.map(status => [String(status), {
+    description: status === 413 ? "Request body too large" : "Invalid request",
+    content: { "application/json": { schema } }
+  }]))
 }
 
 function httpGroup(operation: Operation, protectedAccess: boolean) {
@@ -87,7 +103,9 @@ function httpGroup(operation: Operation, protectedAccess: boolean) {
     return {
       ...visible,
       ...(declared.length ? { "x-groot-errors": declared } : {}),
-      ...(operation.contract?.validationStatus === 422 ? { responses: { ...(visible.responses as Record<string, unknown>), "422": { description: "Invalid request", content: { "application/json": { schema: { type: "object", required: ["code", "message"], properties: { code: { type: "string" }, message: { type: "string" } } } } } } } } : {}),
+      ...(operation.contract?.validationStatus === 422 ? {
+        responses: { ...validationResponses(method), ...(visible.responses as Record<string, unknown>) }
+      } : {}),
     }
   })
   return HttpApiGroup.make(id).add(endpoint)
@@ -106,35 +124,71 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy, na
   if (!first) return HttpApiBuilder.layer(api, options)
 
   const exposedApi = api.add(httpGroup(first, Boolean(policy)), ...rest.map(operation => httpGroup(operation, Boolean(policy))))
+  const integerChecks = new Map(exposed.flatMap(entry => entry.contract?.validationStatus === 422
+    ? [[entry, integerInput(entry.contract.input)] as const] : []))
   const observation = Layer.succeed(RequestObservation, (effect, { group }) => {
     const operation = exposed.find(entry => operationName(entry) === group.identifier)
     return Effect.suspend(() => {
-      const marker = { ran: false }
+      const marker: RequestMarker["Service"] = { ran: false }
+      const reject = (status: 400 | 413 | 415 | 422) => {
+        const fault = { code: "groot.invalid_request", message: status === 413 ? "Request body too large" : "Invalid request", status, outcome: "rejected" as const }
+        marker.fault = fault
+        return Effect.succeed(HttpServerResponse.jsonUnsafe({ code: fault.code, message: fault.message }, { status }))
+      }
       const guarded = Effect.gen(function* () {
         if (operation && policy) {
           const principal = yield* Effect.serviceOption(Access.Current)
-          if (Option.isNone(principal)) return HttpServerResponse.jsonUnsafe({ code: "groot.unauthenticated", message: "Authentication required" }, { status: 401 })
+          if (Option.isNone(principal)) {
+            marker.fault = { code: "groot.unauthenticated", message: "Authentication required", status: 401, outcome: "rejected" }
+            return HttpServerResponse.jsonUnsafe({ code: marker.fault.code, message: marker.fault.message }, { status: 401 })
+          }
           const decision = yield* Access.authorize(policy, principal.value, [`operation:${operation.feature}/${operation.name}`, ...(operation.dependencies ?? [])])
           if (!decision.allowed) {
-            marker.ran = true
             const fault = { code: decision.code, message: decision.message, status: decision.status, outcome: decision.status === 503 ? "failed" as const : "rejected" as const }
-            yield* Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "http", Effect.fail(decision.code), () => fault))
+            marker.fault = fault
             return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
           }
+        }
+        if (operation?.contract?.validationStatus === 422 && !["GET", "DELETE"].includes(operation.contract.method ?? "POST")) {
+          const requestOption = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest)
+          if (Option.isNone(requestOption)) return yield* effect
+          const request = requestOption.value
+          const media = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase()
+          if (media && media !== "application/json" && !/^application\/[a-z0-9!#$%&'*+.^_`|~-]+\+json$/.test(media)) return yield* reject(415)
+          const read = yield* Effect.match(request.text, {
+            onFailure: error => ({ ok: false as const, tooLarge: error.reason._tag === "RequestParseError" && error.reason.reason === "BodyTooLarge" }),
+            onSuccess: body => ({ ok: true as const, body }),
+          })
+          if (!read.ok) return yield* reject(read.tooLarge ? 413 : 400)
+          const body = read.body
+          if (body.length === 0) return yield* reject(400)
+          if (integerChecks.get(operation)?.(body) === false) return yield* reject(422)
+          // Reuse the bounded body when Effect applies the native schema.
+          const normalized = request.modify({ headers: Headers.set(request.headers, "content-type", "application/json") })
+          const captured = new Proxy(normalized, { get(target, property) {
+            return property === "text" ? Effect.succeed(body) : Reflect.get(target, property, target)
+          } })
+          return yield* Effect.provideService(effect, HttpServerRequest.HttpServerRequest, captured)
         }
         return yield* effect
       })
       const validated = operation?.contract?.validationStatus === 422 ? Effect.catch(guarded, error => {
         if (!HttpApiError.HttpApiSchemaError.is(error)) return Effect.fail(error)
-        marker.ran = true
-        const fault = { code: "groot.invalid_request", message: "Invalid request", status: 422, outcome: "rejected" as const }
-        return Effect.as(Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "http", Effect.fail(fault.code), () => fault)), HttpServerResponse.jsonUnsafe({ code: fault.code, message: fault.message }, { status: 422 }))
+        if (error.kind === "Body" || error.kind === "ResponseHeaders") {
+          marker.fault = { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" }
+          return Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.internal", message: "Internal error" }, { status: 500 }))
+        }
+        const issue = error.cause.issue
+        const malformed = error.kind === "Payload" && issue._tag === "InvalidValue" && issue.annotations?.message === "Expected a valid JSON body"
+        return reject(malformed ? 400 : 422)
       }) : guarded
-      return Effect.onExit(Effect.provideService(validated, RequestMarker, marker), result => {
-      if (!operation || marker.ran || Exit.isSuccess(result)) return Effect.void
-      const fault = { code: "groot.invalid_request", message: "Invalid request", status: 400, outcome: "rejected" as const }
-      return Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "http", Effect.fail("groot.invalid_request"), () => fault))
-      })
+      const provided = Effect.provideService(validated, RequestMarker, marker)
+      if (!operation) return provided
+      return observe(`operation:${operation.feature}/${operation.name}`, "http", provided,
+        () => marker.fault ?? (marker.ran
+          ? { code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" as const }
+          : { code: "groot.invalid_request", message: "Invalid request", status: 400, outcome: "rejected" as const }),
+        () => marker.fault)
     })
   })
   const handle = (operation: Operation) =>
@@ -173,47 +227,59 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
     if (!policy) return Effect.succeed({ allowed: true, principal: { subject: "local", workspace: "" } } as Access.Decision)
     return Effect.flatMap(Effect.serviceOption(Access.Current), current => Option.isSome(current) ? Access.authorize(policy, current.value, required) : Access.check(policy, credentialsFromHeaders(transport === "mcp-stdio" ? {} : headers, transport, "", false), required))
   }
-  const observation = McpServer.middleware<{ provides: RequestMarker | McpDecision }>()((effect, { method, headers }) => Effect.suspend(() => {
-    const marker = { ran: false }
-    const annotated = Effect.map(effect, result => {
-      if (method !== "tools/call" || !result || typeof result !== "object" || !("isError" in result) || result.isError !== true || !("content" in result) || !Array.isArray(result.content)) return result
-      const text = result.content.find((entry: unknown) => !!entry && typeof entry === "object" && "type" in entry && entry.type === "text" && "text" in entry)
-      if (!text || typeof text.text !== "string") return result
-      try {
-        const value: unknown = JSON.parse(text.text)
-        const code = value === "Internal error" ? "groot.tool_failed" : value && typeof value === "object" && "code" in value && typeof value.code === "string" ? value.code : undefined
-        const allowed = new Set(["groot.tool_failed", "groot.unauthenticated", "groot.forbidden", "groot.access_unavailable", ...(operation.declaredErrors ?? [])])
-        if (!code || !allowed.has(code)) return result
-        const previous = "_meta" in result && result._meta && typeof result._meta === "object" ? result._meta : {}
-        return { ...result, _meta: { ...previous, "groot.dev/code": code } } as typeof result
-      } catch { return result }
+  // Middleware results are opaque. Adapt the typed registration instead so
+  // the SDK still owns discovery, decoding, output encoding and the protocol.
+  // Only evaluate this check when a tool is called. Discovery already has
+  // its own visibility check and must not authorize each listed tool twice.
+  const authorization = McpServer.middleware<{ provides: McpAccess }>()((effect, { headers }) =>
+    Effect.provideService(effect, McpAccess, decide(headers)))
+  const registration = Layer.updateService(McpServer.McpServer, server => ({
+    ...server,
+    addTool: entry => server.addTool({
+      ...entry,
+      handle: payload => Effect.suspend(() => {
+        const marker: RequestMarker["Service"] = { ran: false }
+        const failed: Fault.PublicFault = { code: "groot.tool_failed", message: "Internal error", status: 500, outcome: "failed" }
+        const reject = (fault: Fault.PublicFault) => {
+          marker.fault = fault
+          return Effect.succeed(new McpSchema.CallToolResult({
+            isError: true, _meta: { "groot.dev/code": fault.code },
+            content: [{ type: "text", text: fault.message }]
+          }))
+        }
+        const invoke = Effect.gen(function* () {
+          // Check access before decoding arguments, including malformed ones.
+          const check = yield* Effect.serviceOption(McpAccess)
+          if (Option.isNone(check)) {
+            return yield* reject({ status: 401, code: "groot.unauthenticated", message: "Authentication required", outcome: "rejected" })
+          }
+          const access = yield* check.value
+          if (!access.allowed) return yield* reject({ ...access, outcome: access.status === 503 ? "failed" : "rejected" })
+          const result = yield* entry.handle(payload).pipe(
+            Effect.provideService(Access.Current, access.principal),
+            Effect.provideService(RequestMarker, marker),
+            Effect.catchTag("InvalidParams", error => {
+              if (marker.ran) return Effect.fail(error)
+              return reject({ code: "groot.invalid_request", message: "Invalid request", status: 400, outcome: "rejected" })
+            })
+          )
+          if (!(result instanceof McpSchema.CallToolResult) || !result.isError) return result
+          // An encoder failure can turn a successful handler into a failed call.
+          if (!marker.fault) return yield* reject(failed)
+          return new McpSchema.CallToolResult({ ...result, _meta: { ...result._meta, "groot.dev/code": marker.fault.code } })
+        })
+        return observe(`operation:${operation.feature}/${operation.name}`, "mcp", invoke, () => failed, () => marker.fault)
+      })
     })
-    return Effect.flatMap(decide(headers), decision => Effect.onExit(Effect.provideService(Effect.provideService(annotated, RequestMarker, marker), McpDecision, decision), result => {
-      if (method !== "tools/call" || marker.ran || Exit.isSuccess(result)) return Effect.void
-      const fault = { code: "groot.invalid_request", message: "Invalid request", status: 400, outcome: "rejected" as const }
-      return Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "mcp", Effect.fail("groot.invalid_request"), () => fault))
-    }))
   }))
   const visibility = McpServer.visibility(({ headers, method }) => method === "tools/call" ? Effect.succeed(true) : Effect.flatMap(decide(headers), decision => transport === "mcp-stdio" && !decision.allowed && decision.status !== 403 ? Effect.fail(new McpSchema.InvalidRequest({ message: "Authentication required" })) : Effect.succeed(decision.allowed)))
   return McpServer.toolkit(toolkit).pipe(
+    registration,
     Layer.provide(visibility.layer),
-    Layer.provide(observation.layer),
+    Layer.provide(authorization.layer),
     Layer.provide(toolkit.toLayer({
-      [name]: (payload) => Effect.flatMap(Effect.serviceOption(McpDecision), decision => {
-        if (Option.isSome(decision) && !decision.value.allowed) {
-          const denied = decision.value
-          const fault = { code: denied.code, message: denied.message, status: denied.status, outcome: denied.status === 503 ? "failed" as const : "rejected" as const }
-          return Effect.gen(function* () {
-            const marker = yield* Effect.serviceOption(RequestMarker)
-            if (Option.isSome(marker)) marker.value.ran = true
-            yield* Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "mcp", Effect.fail(denied.code), () => fault))
-            return yield* Effect.fail({ code: denied.code, message: denied.message })
-          })
-        }
-        if (Option.isNone(decision) && policy) return Effect.fail({ code: "groot.unauthenticated", message: "Authentication required" })
-        const execution = execute(operation, operation.contract ? payload : (payload as { value: string }).value, "mcp", fault => fault.status === 500 ? "Internal error" as const : { code: fault.code, message: fault.message })
-        return Option.isSome(decision) && decision.value.allowed ? Effect.provideService(execution, Access.Current, decision.value.principal) : execution
-      })
+      [name]: payload => execute(operation, operation.contract ? payload : (payload as { value: string }).value,
+        "mcp", fault => fault.status === 500 ? "Internal error" as const : { code: fault.code, message: fault.message })
     }))
   )
 }
@@ -231,7 +297,9 @@ function localHost(host: string): boolean {
 }
 
 type RuntimeState = { inflight: number; draining: boolean; bodyBytes: number; concurrent: number; requestTimeoutMs: number; drainTimeoutMs: number; shutdown: Deferred.Deferred<void> }
-function admission(policy: Access.Policy | undefined, state: RuntimeState) {
+const mcpRoute = FindMyWay.make<boolean>()
+mcpRoute.on(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], "/mcp", true)
+function admission(policy: Access.Policy | undefined, state: RuntimeState, guard?: (text: string) => string) {
   return HttpRouter.middleware<{ provides: Access.Current }>()(effect => Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     // These reserved routes never consume Access.Current; no synthetic principal is installed.
@@ -250,13 +318,25 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState) {
       if (origin) { try { const parsed = new URL(origin); validOrigin &&= ["http:", "https:"].includes(parsed.protocol) && parsed.host.toLowerCase() === (headers.host ?? "").toLowerCase() } catch { validOrigin = false } }
       if (!localHost(peer) || !localHost(headers.host ?? "") || proxied || !validOrigin) return HttpServerResponse.jsonUnsafe({ code: "groot.unauthenticated", message: "Authentication required" }, { status: 401 })
     }
+    // Use the same URL normalization as Effect's router for both checks.
+    const isMcp = mcpRoute.find(request.method, request.url) !== undefined
     let principal: Access.Principal = { subject: "local", workspace: "" }
     if (policy) {
-      const decision = yield* Access.check(policy, credentialsFromHeaders(headers, request.url.startsWith("/mcp") ? "mcp" : "http", peer, proxied), [])
+      const decision = yield* Access.check(policy, credentialsFromHeaders(headers, isMcp ? "mcp" : "http", peer, proxied), [])
       if (!decision.allowed) return HttpServerResponse.jsonUnsafe({ code: decision.code, message: decision.message }, { status: decision.status })
       principal = decision.principal
     }
-    return yield* Effect.provideService(Effect.provideService(effect, HttpIncomingMessage.MaxBodySize, ByteSize.bytes(state.bodyBytes)), Access.Current, principal)
+    const handler = guard && request.method === "POST" && isMcp
+      ? Effect.provideService(effect, HttpServerRequest.HttpServerRequest, new Proxy(request, {
+        get(target, property) {
+          return property === "text" ? Effect.map(target.text, guard) : Reflect.get(target, property, target)
+        }
+      }))
+      : effect
+    return yield* handler.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(state.bodyBytes)),
+      Effect.provideService(Access.Current, principal)
+    )
     })
     const draining = Effect.as(Deferred.await(state.shutdown), HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 }))
     const timed = Effect.timeoutOrElse(Effect.raceFirst(Effect.interruptible(admitted), draining), { duration: state.requestTimeoutMs, orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })) })
@@ -299,10 +379,21 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       if (operation.http && operation.contract?.path && reserved(operation.contract.path)) throw new Error("reserved management path")
       Fault.declare(operation.faults ?? [], operation.declaredErrors ?? [])
     }
+    const enabledTools = entries.filter(operation => profile.mcp && operation.mcp)
+    const guard = mcpIntegerGuard(new Map(enabledTools.map(operation =>
+      [operation.contract?.toolName ?? operationName(operation), operation.contract?.input ?? Input])))
     if (stdio) {
       if (!profile.mcp) return yield* Effect.fail(new Error("MCP transport is disabled"))
-      const registrations = Layer.mergeAll(Layer.empty, ...entries.filter(operation => operation.mcp).map(operation => mcpTool(operation, options.access, "mcp-stdio")))
-      return yield* Layer.launch(McpServer.layerStdio({ name: "Groot", version: "1.0.0", protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26], registrations, onStdinEnd: "drain", maxBufferSize: state.bodyBytes }).pipe(Layer.provide(NodeStdio.layer)))
+      const registrations = Layer.mergeAll(Layer.empty, ...enabledTools.map(operation => mcpTool(operation, options.access, "mcp-stdio")))
+      const server = McpServer.layerStdio({
+        name: "Groot", version: "1.0.0",
+        protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
+        registrations, onStdinEnd: "drain", maxBufferSize: state.bodyBytes
+      })
+      const incoming = guard ? Layer.updateService(server, Stdio.Stdio, io => ({
+        ...io, stdin: guardMcpFrames(io.stdin, state.bodyBytes, guard)
+      })) : server
+      return yield* Layer.launch(incoming.pipe(Layer.provide(NodeStdio.layer)))
     }
     const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.jsonUnsafe({ status: "ok" }))
     const notReady = HttpServerResponse.jsonUnsafe({ code: "groot.not_ready", message: "Not ready" }, { status: 503 })
@@ -311,7 +402,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       const checks = Effect.as(Effect.all(options.readiness ?? []), HttpServerResponse.jsonUnsafe({ status: "ready" })).pipe(Effect.catch(() => Effect.succeed(notReady)))
       return Effect.timeoutOrElse(checks, { duration: readyTimeoutMs, orElse: () => Effect.succeed(notReady) })
     }))
-    const tools = entries.filter((operation) => operation.mcp).map(operation => mcpTool(operation, options.access))
+    const tools = enabledTools.map(operation => mcpTool(operation, options.access))
     const mcp = McpServer.layerHttp({
       name: "Groot",
       version: "1.0.0",
@@ -342,7 +433,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     process.once("SIGINT", beginDrain)
     yield* Effect.addFinalizer(() => Effect.sync(() => { process.off("SIGTERM", beginDrain); process.off("SIGINT", beginDrain); if (drainTimer) clearTimeout(drainTimer) }))
     const server = HttpRouter.serve(
-      Layer.mergeAll(health, ready, admission(options.access, state), profile.http ? httpRoutes(entries, options.access, options.name) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
+      Layer.mergeAll(health, ready, admission(options.access, state, guard), profile.http ? httpRoutes(entries, options.access, options.name) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
       { disableLogger: true }
     ).pipe(Layer.provide(NodeHttpServer.layer(() => nativeServer, { ...address, disablePreemptiveShutdown: true })))
     yield* Layer.build(server)

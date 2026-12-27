@@ -40,10 +40,21 @@ test("policy authenticates HTTP and filters MCP discovery without leaking errors
   assert.equal(permitted.result.structuredContent.result, "reader:verified")
   const denied = await (await request("/mcp", "reader", {jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"shipping_compare",arguments:{value:"x"}}}, headers)).json() as {result?:{isError?:boolean};error?:unknown}
   assert.equal(denied.result?.isError, true, JSON.stringify(denied))
+  const callWithBadArguments = async (name: string, id: number) => (await request("/mcp", "reader", {
+    jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: { value: { private_field: "secret" } } },
+  }, headers)).json()
+  const deniedBadInput = await callWithBadArguments("shipping_compare", 5)
+  const permittedBadInput = await callWithBadArguments("shipping_quote", 6)
+  assert.deepEqual(deniedBadInput.result, denied.result, "denied callers must not receive validation feedback")
+  assert.equal(permittedBadInput.result?._meta?.["groot.dev/code"], "groot.invalid_request")
+  assert.doesNotMatch(JSON.stringify([deniedBadInput, permittedBadInput]), /private_field|secret/)
 
   child.kill("SIGTERM"); assert.deepEqual(await exit, [0, null])
-  const deniedEvents = events.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(event => event.code === "groot.forbidden")
-  assert.equal(deniedEvents.length, 2, events); assert.deepEqual(deniedEvents.map(event => event.transport).sort(), ["http", "mcp"])
+  const recorded = events.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+  const deniedEvents = recorded.filter(event => event.code === "groot.forbidden")
+  assert.deepEqual(deniedEvents.map(event => event.transport).sort(), ["http", "mcp", "mcp"], events)
+  assert.equal(recorded.filter(event => event.transport === "mcp" && event.code === "groot.invalid_request").length, 1, events)
+  assert.doesNotMatch(events, /private_field|secret/)
   assert.doesNotMatch(output + events, /private-auth-diagnostic/)
 })
 

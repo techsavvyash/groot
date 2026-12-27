@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
+import { request as httpRequest } from "node:http"
 import { once } from "node:events"
 import test from "node:test"
 import { setTimeout } from "node:timers/promises"
@@ -113,9 +114,14 @@ test("hosts HTTP and MCP with a shared scope and redacted errors", { timeout: 15
   const call = async (value: string) =>
     (await rpc("tools/call", { name: "book_shop_quote", arguments: { value } })).json()
   assert.deepEqual((await call("mcp")).result.structuredContent, { result: "mcp:2" })
-  const malformedTool = await rpc("tools/call", { name: "book_shop_quote", arguments: { value: 123 } })
+  const malformedTool = await rpc("tools/call", { name: "book_shop_quote", arguments: { value: { private_field: "secret" } } })
   const malformedBody = await malformedTool.json()
-  assert.ok(malformedBody.error || malformedBody.result?.isError, JSON.stringify(malformedBody))
+  assert.deepEqual(malformedBody.result, {
+    isError: true, _meta: { "groot.dev/code": "groot.invalid_request" },
+    content: [{ type: "text", text: "Invalid request" }]
+  })
+  const badEnvelope = await (await rpc("tools/call", { name: "book_shop_quote", arguments: [] })).json()
+  assert.equal(badEnvelope.error?.code, -32602)
 
   const unknownTool = await (await rpc("tools/call", { name: "untrusted_private_tool", arguments: { value: "private_input" } })).json()
   assert.ok(unknownTool.error || unknownTool.result?.isError)
@@ -149,29 +155,78 @@ test("custom Effect schemas drive HTTP and MCP contracts and payloads", { timeou
   const hostModule = new URL("../src/host.ts", import.meta.url).href
   const child = spawn(process.execPath, ["--input-type=module", "--eval", `
     import { Effect, Schema } from "effect"; import { run } from ${JSON.stringify(hostModule)};
-    run([{feature:"shipping",name:"estimate",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),output:Schema.Struct({total:Schema.Number}),method:"POST",path:"/custom-estimate",toolName:"estimate_custom",summary:"Estimate shipping",operationId:"estimateShipping",readOnly:true,strictInput:true,validationStatus:422},execute: input => Effect.succeed({total: input.units * 2})}])
-  `], { env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] })
+    run([{feature:"shipping",name:"estimate",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),output:Schema.Struct({total:Schema.Number}),method:"POST",path:"/custom-estimate",toolName:"estimate_custom",summary:"Estimate shipping",operationId:"estimateShipping",readOnly:true,strictInput:true,validationStatus:422},execute: input => Effect.succeed({total: input.units * 2})}, {feature:"shipping",name:"bad-output",http:true,mcp:true,contract:{input:Schema.Struct({units:Schema.Number}),toolName:"invalid_output",output:Schema.Struct({total:Schema.Int}),validationStatus:422},execute: () => Effect.succeed({total:1.5})}], { limits: { bodyBytes: 512 } })
+  `], { env: { ...process.env, GROOT_ADDR: "127.0.0.1:0", GROOT_LIVE_FD: "3", GROOT_ENV: "development", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe", "pipe"] })
   const exit = once(child, "exit")
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exit })
-  let output = ""; child.stdout.on("data", chunk => { output += chunk }); child.stderr.on("data", chunk => { output += chunk })
+  let output = ""; child.stdout!.on("data", chunk => { output += chunk }); child.stderr!.on("data", chunk => { output += chunk })
+  let live = ""; child.stdio[3]!.on("data", chunk => { live += chunk })
   let address: string | undefined
   for (let i = 0; i < 80; i++) { address = /Listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1]; if (address) break; await setTimeout(50) }
   assert.ok(address, output)
   const response = await fetch(address + "/custom-estimate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ units: 3 }) })
   assert.deepEqual(await response.json(), { total: 6 })
   const invalid = await fetch(address + "/custom-estimate", { method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({units:3, extra:true}) }); assert.equal(invalid.status,422)
+  const invalidBody = { code: "groot.invalid_request", message: "Invalid request" }
+  for (const [body, contentType, status] of [
+    ["", "application/json", 400],
+    ["{", "application/json", 400],
+    [JSON.stringify({ units: "wrong" }), "application/json", 422],
+    [JSON.stringify({ units: 3 }), "text/plain", 415],
+  ] as const) {
+    const rejected: Response = await fetch(address + "/custom-estimate", { method: "POST", headers: { "content-type": contentType }, body })
+    assert.equal(rejected.status, status)
+    assert.deepEqual(await rejected.json(), invalidBody)
+  }
+  for (const contentType of ["Application/JSON; charset=utf-8", "application/vnd.books+json; charset=utf-8"]) {
+    const accepted: Response = await fetch(address + "/custom-estimate", { method: "POST", headers: { "content-type": contentType }, body: JSON.stringify({ units: 3 }) })
+    assert.equal(accepted.status, 200)
+    assert.deepEqual(await accepted.json(), { total: 6 })
+  }
+  const noContentType = await fetch(address + "/custom-estimate", { method: "POST", body: new TextEncoder().encode(JSON.stringify({ units: 3 })) })
+  assert.equal(noContentType.status, 200)
+  const oversized = await new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+    const request = httpRequest(address + "/custom-estimate", { method: "POST", headers: { "content-type": "application/json", "transfer-encoding": "chunked" } }, response => {
+      let body = ""
+      response.setEncoding("utf8").on("data", chunk => { body += chunk }).on("end", () => resolve({ status: response.statusCode, body }))
+    })
+    request.on("error", reject)
+    request.write(" ".repeat(600))
+    request.end()
+  })
+  assert.equal(oversized.status, 413)
+  assert.deepEqual(JSON.parse(oversized.body), { code: "groot.invalid_request", message: "Request body too large" })
+  const badOutput: Response = await fetch(address + "/v1/shipping/bad-output", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ units: 3 }) })
+  assert.equal(badOutput.status, 500)
+  assert.deepEqual(await badOutput.json(), { code: "groot.internal", message: "Internal error" })
   const openapi = await (await fetch(address + "/openapi.json")).json() as {paths: Record<string, unknown>}
   assert.ok(openapi.paths["/custom-estimate"])
   const post = (openapi.paths["/custom-estimate"] as {post:{operationId:string;responses:Record<string,unknown>}}).post
-  assert.equal(post.operationId,"estimateShipping"); assert.ok(post.responses["422"])
+  assert.equal(post.operationId,"estimateShipping"); for (const status of ["400", "413", "415", "422"]) assert.ok(post.responses[status])
   const init = await fetch(address + "/mcp", { method: "POST", headers: {"content-type": "application/json", accept: "application/json, text/event-stream"}, body: JSON.stringify({jsonrpc:"2.0", id:1, method:"initialize", params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}}) })
   const session = init.headers.get("mcp-session-id"); assert.ok(session)
   const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": session, "mcp-protocol-version": "2025-11-25" }
   await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})})
   const tools = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list",params:{}})})).json() as {result:{tools:{name:string;annotations:{readOnlyHint:boolean}}[]}}
-  assert.equal(tools.result.tools[0]?.name, "estimate_custom"); assert.equal(tools.result.tools[0]?.annotations.readOnlyHint,true)
+  assert.equal(tools.result.tools.find(tool => tool.name === "estimate_custom")?.annotations.readOnlyHint, true)
   const result = await (await fetch(address + "/mcp", {method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"estimate_custom",arguments:{units:4}}})})).json() as {result:{structuredContent:unknown}}
   assert.deepEqual(result.result.structuredContent, {total:8})
+  const badTool = await (await fetch(address + "/mcp", {
+    method: "POST", headers,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "invalid_output", arguments: { units: 4 } } }),
+  })).json()
+  assert.equal(badTool.result?.isError, true, JSON.stringify(badTool))
+  assert.equal(badTool.result?._meta?.["groot.dev/code"], "groot.tool_failed")
+  assert.doesNotMatch(JSON.stringify(badTool), /1\.5|SchemaError/)
+
+  child.kill("SIGTERM")
+  await exit
+  const events = live.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(events.filter(event => event.transport === "http" && event.code === "groot.invalid_request").length, 6)
+  assert.deepEqual(events.filter(event => event.operation === "operation:shipping/bad-output")
+    .map(event => [event.transport, event.outcome, event.code]), [
+      ["http", "failed", "groot.internal"], ["mcp", "failed", "groot.tool_failed"],
+    ])
 })
 
 test("readiness, admission limits and a scoped custom transport share one host", { timeout: 15000 }, async (t) => {

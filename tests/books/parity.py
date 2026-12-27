@@ -87,8 +87,8 @@ def check_contracts(spec, tools):
     get = spec["paths"][PLANS]["get"]
     assert post["operationId"] == "previewInvoice" and get["operationId"] == "listPaymentPlans"
     assert not get.get("parameters") and "requestBody" not in get
-    assert "422" in post["responses"] and "503" in get["responses"]
-    for error in (schema(post["responses"]["422"]), schema(get["responses"]["503"])):
+    rejected = ["400", "413", "415", "422"]
+    for error in [schema(post["responses"][status]) for status in rejected] + [schema(get["responses"]["503"])]:
         assert set(error["required"]) == set(error["properties"]) == {"code", "message"}, error
     check_errors(post["x-groot-errors"], [INVALID])
     check_errors(get["x-groot-errors"], [STORE])
@@ -143,10 +143,10 @@ def host(command, env, stdio=False):
                 raise
 
 
-def http(addr, path, body=None, status=200, headers=None):
+def http(addr, path, body=None, status=200, headers=None, encoded=None):
     conn = HTTPConnection(addr, timeout=10)
     try:
-        data = json.dumps(body) if body is not None else None
+        data = encoded if encoded is not None else json.dumps(body) if body is not None else None
         conn.request("GET" if data is None else "POST", path, data,
                      {"Content-Type": "application/json", **(headers or {})})
         with conn.getresponse() as response:
@@ -169,6 +169,42 @@ def http(addr, path, body=None, status=200, headers=None):
         conn.close()
 
 
+def verify_raw_requests(addr):
+    """Send the bytes that a normal JSON client would reserialize or discard."""
+    body = b'{"quantity":12,"unit_price_paise":10000}'
+    valid = {"subtotal_paise": 120000, "discount_paise": 6000, "total_paise": 114000}
+    invalid = {"code": "groot.invalid_request", "message": "Invalid request"}
+
+    def post(data, status, content_type="application/json", extra=None):
+        conn = HTTPConnection(addr, timeout=10)
+        try:
+            headers = {"Content-Type": content_type} if content_type else {}
+            conn.request("POST", PREVIEW, data, {**headers, **(extra or {})})
+            with conn.getresponse() as response:
+                assert response.status == status, (content_type, status, response.status)
+                expected = valid if status == 200 else invalid
+                if status == 413:
+                    expected = {**invalid, "message": "Request body too large"}
+                assert json.load(response) == expected, (content_type, status)
+        finally:
+            conn.close()
+
+    for media in (None, "application/json; charset=utf-8", "Application/Vnd.Books+JSON"):
+        post(body, 200, media)
+    for literal in (b"12.0", b"1.2e1", b"1200e-2"):
+        post(body.replace(b"12", literal), 200)
+    for malformed in (b"", b"  ", b'{"quantity":', body + b"{}"):
+        post(malformed, 400)
+    post(body, 415, "text/plain")
+    # The listener can reject from the headers before reading a single byte.
+    post(None, 413, extra={"Content-Length": str((1 << 20) + 1), "Expect": "100-continue"})
+    for wrong_shape in (b"null", b"[]", body.replace(b"quantity", b"Quantity"),
+                        body.replace(b"12", b"12.00000000000000001"),
+                        body.replace(b"10000", b"10000.00000000000001"),
+                        body.replace(b"12", b'"12"'), body.replace(b"12", b'12,"Quantity":3')):
+        post(wrong_shape, 422)
+
+
 class MCP:
     """One initialized client over either streamable HTTP or newline-delimited stdio."""
     def __init__(self, endpoint):
@@ -181,15 +217,25 @@ class MCP:
         self.rpc("notifications/initialized")
 
     def rpc(self, method, **params):
+        reply = self.exchange(method, **params)
+        if reply is not None:
+            assert "result" in reply, (method, reply)
+            return reply["result"]
+
+    def exchange(self, method, *, unit_token=None, **params):
         message = {"jsonrpc": "2.0", "method": method, "params": params}
         if not method.startswith("notifications/"):
             self.sequence += 1
             message["id"] = self.sequence
+        encoded = json.dumps(message)
+        if unit_token is not None:
+            assert encoded.count('"UNIT_TOKEN"') == 1
+            encoded = encoded.replace('"UNIT_TOKEN"', unit_token)
         if isinstance(self.endpoint, str):
-            reply = http(self.endpoint, "/mcp", message, headers=self.headers)
+            reply = http(self.endpoint, "/mcp", message, headers=self.headers, encoded=encoded)
         else:
             proc = self.endpoint
-            proc.stdin.write(json.dumps(message).encode() + b"\n")
+            proc.stdin.write(encoded.encode() + b"\n")
             proc.stdin.flush()
             if "id" not in message:
                 return
@@ -197,8 +243,27 @@ class MCP:
                 raise AssertionError(f"stdio timeout on {method}")
             reply = json.loads(proc.stdout.readline())
         if "id" in message:
-            assert reply["id"] == message["id"] and "result" in reply, (method, reply)
-            return reply["result"]
+            assert reply["id"] == message["id"], (method, reply)
+            return reply
+
+    def invalid_arguments(self):
+        valid = {"units": 12, "price_paise": 10000, "payments": 3}
+        invalid = {
+            "isError": True, "_meta": {"groot.dev/code": "groot.invalid_request"},
+            "content": [{"type": "text", "text": "Invalid request"}],
+        }
+        for bad in ({"units": 12}, {**valid, "units": 1.5}, {**valid, "units": None},
+                    {**valid, "units": "12"}, {**valid, "private_field": "do not echo"}):
+            result = self.rpc("tools/call", name=TOOL, arguments=bad)
+            assert result == invalid, result
+        for token in ("12.00000000000000001", "1e-500", "0.999999999999999999", "1e500"):
+            result = self.rpc("tools/call", name=TOOL, arguments={**valid, "units": "UNIT_TOKEN"}, unit_token=token)
+            assert result == invalid, (token, result)
+        exact = self.rpc("tools/call", name=TOOL, arguments={**valid, "units": "UNIT_TOKEN"}, unit_token="1.2e1")
+        assert exact["structuredContent"] == {"total_paise": 114000, "instalments_paise": [38000] * 3}
+        # A non-object arguments envelope is a JSON-RPC protocol failure.
+        reply = self.exchange("tools/call", name=TOOL, arguments=[])
+        assert "result" not in reply and reply["error"]["code"] == -32602, reply
 
     def plan(self, units, price, payments, expected):
         result = self.rpc("tools/call", name=TOOL, arguments={
@@ -223,6 +288,7 @@ def verify_memory(command, contracts):
     with host(command, {}) as addr:
         assert http(addr, "/openapi.json") == spec
         assert http(addr, PLANS) == {"counts": [1, 3]}
+        verify_raw_requests(addr)
         # Include a fractional discount and the highest permitted subtotal.
         for units, price, discount in [(1, 1, 0), (9, 10000, 0), (10, 10000, 5000),
                                        (11, 101, 55), (12, 10000, 6000), (100000, 10**9, 5 * 10**12)]:
@@ -238,8 +304,13 @@ def verify_memory(command, contracts):
         with host(command, {}, stdio=True) as proc:
             for client in (MCP(addr), MCP(proc)):
                 assert client.rpc("tools/list")["tools"] == tools
+                client.invalid_arguments()
+                client.plan(12.0, 10000, 3, [38000] * 3)
                 client.plan(12, 10000, 3, [38000] * 3)
+                client.plan(9, 101, 3, [303, 303, 303])
+                client.plan(10, 101, 3, [320, 320, 320])
                 client.plan(11, 101, 1, [1056])
+                client.plan(100_000, 10**9, 3, [31_666_666_666_668, 31_666_666_666_666, 31_666_666_666_666])
                 client.plan(1, 101, 3, [35, 33, 33])
                 client.plan(1, 3, 3, [1, 1, 1])
                 client.plan(1, 2, 3, UNAVAILABLE)

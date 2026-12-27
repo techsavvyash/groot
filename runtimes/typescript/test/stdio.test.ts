@@ -12,6 +12,7 @@ test("MCP stdio serves newline JSON-RPC and keeps logs off stdout", { timeout: 1
     {jsonrpc:"2.0",method:"notifications/initialized"},
     {jsonrpc:"2.0",id:2,method:"tools/list",params:{}},
     {jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"shipping_quote",arguments:{value:"parcel"}}},
+    {jsonrpc:"2.0",id:4,method:"tools/call",params:{name:"shipping_quote",arguments:{value:{private_field:"secret"}}}},
   ]
   child.stdin.end(messages.map(message => JSON.stringify(message)).join("\n") + "\n")
   const [code] = await once(child, "exit")
@@ -19,6 +20,11 @@ test("MCP stdio serves newline JSON-RPC and keeps logs off stdout", { timeout: 1
   const lines = stdout.trim().split("\n").map(line => JSON.parse(line))
   assert.ok(lines.some(line => line.id === 2 && line.result.tools.some((tool: {name:string}) => tool.name === "shipping_quote")))
   assert.ok(lines.some(line => line.id === 3 && line.result.structuredContent.result === "parcel"))
+  assert.deepEqual(lines.find(line => line.id === 4)?.result, {
+    isError: true, _meta: { "groot.dev/code": "groot.invalid_request" },
+    content: [{ type: "text", text: "Invalid request" }],
+  })
+  assert.doesNotMatch(stdout + stderr, /private_field|secret/)
   assert.doesNotMatch(stdout, /application-log/)
   assert.match(stderr, /application-log/)
 })
