@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import ts from "typescript"
+import { StaticTransportReader } from "../src/transport-schema.ts"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -127,4 +129,35 @@ test("projects port methods, module links and actual generated wire payload shap
     assert.equal(result.routes.length,1)
     assert.equal(result.tools.length,1)
   } finally {fs.rmSync(root,{recursive:true,force:true})}
+})
+
+test("shares the canonical project program with contract projection through a root alias", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-model-program-"))
+  const alias = root + "-alias"
+  try {
+    fs.mkdirSync(path.join(root, "src/modules"), { recursive: true })
+    fs.writeFileSync(path.join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { module: "NodeNext", target: "ESNext" }, include: ["src"] }))
+    fs.writeFileSync(path.join(root, "src/index.ts"), "export {}\n")
+    const handler = path.join(root, "src/modules/shipping/adapters/inbound/http/quote.ts")
+    fs.mkdirSync(path.dirname(handler), { recursive: true })
+    fs.writeFileSync(handler, `import { Schema } from "effect"
+export const Input = Schema.String
+export const Output = Schema.String
+export const Metadata = { path: "/quote" } as const
+export const handle = () => undefined
+`)
+    fs.symlinkSync(root, alias, "dir")
+    const canonical = fs.realpathSync(root)
+    const config = ts.readConfigFile(path.join(canonical, "tsconfig.json"), ts.sys.readFile)
+    const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, canonical)
+    const program = ts.createProgram(parsed.fileNames, { ...parsed.options, noEmit: true })
+    const reader = new StaticTransportReader(alias)
+    model(alias, program, reader)
+    assert.equal((reader as unknown as { program: ts.Program }).program, program)
+    assert.equal(reader.read("shipping", "quote", "http")?.metadata.path, "/quote")
+    assert.equal((reader as unknown as { program: ts.Program }).program, program)
+  } finally {
+    fs.rmSync(alias, { force: true })
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

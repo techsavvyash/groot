@@ -551,7 +551,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
         const config = ts.parseJsonConfigFileContent(
           project.config,
           ts.sys,
-          root,
+          fs.realpathSync(root),
         )
         const program = ts.createProgram(config.fileNames, {
           ...config.options,
@@ -564,7 +564,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
             // During repair this file still contains the temporary graph. The
             // subsequent check-wire validates the regenerated program in full.
             const composition = nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts"
-            return diagnostic.file.fileName !== path.join(root, composition)
+            return diagnostic.file.fileName !== path.join(fs.realpathSync(root), composition)
           })
         if (compilerErrors.length) {
           const diagnostic = compilerErrors[0]!
@@ -577,7 +577,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
           throw new Error(`${location}TypeScript TS${diagnostic.code}; run npm run typecheck for details`)
         }
         {
-          const projection = model(root),
+          const projection = model(root, program),
             imports = new Map<string, string>()
           const diagnostics = projection.diagnostics.filter(d => d.severity === "error")
           if (diagnostics.length) throw new Error(diagnostics.map(d => d.message).join("\n"))

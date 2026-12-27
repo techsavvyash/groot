@@ -76,7 +76,8 @@ export async function contracts(root: string, environment = "") {
   }
   const normalized = [...registrations.values()].filter(item => item.http || item.mcp)
 
-  const projected = model(root)
+  const reader = new StaticTransportReader(root)
+  const projected = model(root, undefined, reader)
   const operationIds = new Set(projected.operations.map((op) => op.id))
   const routes = new Set(projected.routes.map((route) => route.id)),
     tools = new Set(projected.tools.map((tool) => tool.id))
@@ -123,7 +124,6 @@ export async function contracts(root: string, environment = "") {
       host.set(id, profile[transport])
     }
   }
-  const reader = new StaticTransportReader(root)
   const catalogs = new Map(normalized.map(({ feature }) => [feature, readFaultCatalog(root, feature).map(entry => entry.definition)]))
   const active = normalized.flatMap(item => (["http", "mcp"] as const).flatMap(transport => {
     if (!item[transport] || host.get("host:" + transport) !== true) return []

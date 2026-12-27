@@ -1,3 +1,4 @@
+import type ts from "typescript"
 import { publicStartupKeys } from "./startup-address.ts"
 import { StaticTransportReader, type HandlerSchema, type SchemaNode, type StartupString } from "./transport-schema.ts"
 
@@ -13,8 +14,11 @@ export function projectTransportSchemas(
   root: string, routes: Row[], tools: Row[], operations: Row[], errors: Row[], types: Row[],
   nativeHandlerContracts?: ReadonlySet<string>,
   typedHandlerContracts?: ReadonlySet<string>,
+  program?: ts.Program,
+  sharedReader?: StaticTransportReader,
 ) {
-  const reader = new StaticTransportReader(root)
+  const reader = sharedReader ?? new StaticTransportReader(root, program)
+  if (sharedReader && program) reader.useProgram(program)
   const registrations = new Set<string>()
   const citedAddresses: StartupString[] = []
   const project = (row: Row, transport: "http" | "mcp") => {

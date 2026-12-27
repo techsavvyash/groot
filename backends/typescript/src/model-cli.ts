@@ -8,6 +8,7 @@ import { parseDocument } from "yaml"
 import { inspect } from "./inspect.ts"
 import { nativeTypes, standardWireTypes } from "./model-types.ts"
 import { projectTransportSchemas } from "./schema-projection.ts"
+import { StaticTransportReader } from "./transport-schema.ts"
 import { checkUncatalogedTaggedFailures, readFaultCatalog } from "./fault-catalog.ts"
 
 // The generated bootstrap can remain on disk after a developer replaced or
@@ -29,8 +30,8 @@ function loadsComposition(source: ts.SourceFile | undefined): boolean {
 }
 
 /** Project only source evidence into IR 2 sections. Unsupported analyses stay explicit. */
-export function model(root: string) {
-  root = path.resolve(root)
+export function model(root: string, sharedProgram?: ts.Program, reader?: StaticTransportReader) {
+  root = fs.realpathSync(root)
   const graph = inspect(root, { allowAmbiguousPorts: true })
   const modules = graph.modules.map((m) => ({
     id: m.id,
@@ -592,16 +593,23 @@ export function model(root: string) {
   let knownPortShapes = false
   let checkedEntry = false
   let checkedProviders = 0
+  let projectionProgram: ts.Program | undefined
   if (fs.existsSync(configFile)) {
     const read = ts.readConfigFile(configFile, ts.sys.readFile)
     if (read.error) throw new Error("invalid TypeScript project configuration")
     const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, root)
     if (parsed.errors.length)
       throw new Error("invalid TypeScript project configuration")
-    const program = ts.createProgram(parsed.fileNames, {
-      ...parsed.options,
-      noEmit: true,
-    })
+    // Reuse only the same project roots from this invocation. A caller that
+    // changes the source set must create a fresh program.
+    const roots = parsed.fileNames.map(file => path.resolve(file)).sort()
+    const sharedRoots = sharedProgram?.getRootFileNames().map(file => path.resolve(file)).sort()
+    const program = sharedProgram && sharedRoots?.length === roots.length &&
+      roots.every((file, index) => file === sharedRoots[index]) &&
+      JSON.stringify(sharedProgram.getCompilerOptions()) === JSON.stringify({ ...parsed.options, noEmit: true })
+      ? sharedProgram
+      : ts.createProgram(parsed.fileNames, { ...parsed.options, noEmit: true })
+    projectionProgram = program
     checkUncatalogedTaggedFailures(root, program, catalogTags)
     // A removed adapter can still be imported by the previous composition.
     // Syntax checks alone cannot detect dangling imports or invalid bindings.
@@ -803,7 +811,7 @@ export function model(root: string) {
         : 0
   requirements.sort(sortById)
   bindings.sort(sortById)
-  projectTransportSchemas(root,routes,tools,operations,errors,types,nativeHandlerContracts,typedHandlerContracts)
+  projectTransportSchemas(root,routes,tools,operations,errors,types,nativeHandlerContracts,typedHandlerContracts, projectionProgram, reader)
   // Native discovery can certify an inventory only when the application and
   // generated host agree. A missing declaration is not an empty declaration.
   const knownHosts = checkedEntry && declarations !== undefined

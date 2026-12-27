@@ -3,6 +3,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import ts from "typescript"
 import { StaticTransportReader } from "../src/transport-schema.ts"
 import { projectTransportSchemas } from "../src/schema-projection.ts"
 
@@ -105,4 +106,31 @@ test("projects array length constraints into wire types", () => fixture((root,pu
   assert.equal(result.output?.kind,"record")
   if (result.output?.kind !== "record") throw new Error("expected record")
   assert.deepEqual(result.output.fields[0]?.node.checks,{minLength:1,maxLength:120})
+}))
+
+test("reuses a phase-local program and falls back for omitted sources", () => fixture((root, put) => {
+  const source = (pathValue: string) => `
+import { Schema } from "effect"
+export const Input = Schema.Struct({ value: Schema.String })
+export const Output = Schema.String
+export const Metadata = { path: "${pathValue}" } as const
+export const handle = () => undefined
+`
+  put("tsconfig.json", JSON.stringify({ compilerOptions: { module: "NodeNext", target: "ESNext" }, include: ["src"] }))
+  const relative = "src/modules/shipping/adapters/inbound/http/quote.ts"
+  put(relative, source("/first"))
+  const file = path.join(fs.realpathSync(root), relative)
+  const program = ts.createProgram([file], { module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ESNext, noEmit: true })
+  const reader = new StaticTransportReader(root, program)
+  assert.equal(reader.read("shipping", "quote", "http")?.metadata.path, "/first")
+  assert.equal((reader as unknown as { program: ts.Program }).program, program)
+
+  put(relative, source("/second"))
+  const fresh = new StaticTransportReader(root)
+  assert.equal(fresh.read("shipping", "quote", "http")?.metadata.path, "/second")
+
+  const omitted = ts.createProgram([], { noEmit: true })
+  const fallback = new StaticTransportReader(root, omitted)
+  assert.equal(fallback.read("shipping", "quote", "http")?.metadata.path, "/second")
+  assert.notEqual((fallback as unknown as { program: ts.Program }).program, omitted)
 }))

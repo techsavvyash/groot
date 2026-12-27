@@ -50,8 +50,17 @@ export class StaticTransportReader {
   private program?: ts.Program
   private checker?: ts.TypeChecker
   private defaults: ts.CompilerOptions = { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext }
-  constructor(root: string) {
+  constructor(root: string, program?: ts.Program) {
     this.root = fs.realpathSync(root)
+    if (program) {
+      this.program = program
+      this.checker = program.getTypeChecker()
+    }
+  }
+
+  useProgram(program: ts.Program): void {
+    this.program = program
+    this.checker = program.getTypeChecker()
   }
 
   read(feature: string, name: string, transport: "http" | "mcp"): HandlerSchema | undefined {
