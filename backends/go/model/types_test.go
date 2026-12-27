@@ -56,3 +56,27 @@ func TestControlParametersAreExcludedFromDomainContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestHumaNumericBoundsPreserveDeclaredDecimals(t *testing.T) {
+	body := types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, nil, "Amount", types.Typ[types.Float64], false),
+		types.NewField(token.NoPos, nil, "Huge", types.Typ[types.Uint64], false),
+		types.NewField(token.NoPos, nil, "Bad", types.Typ[types.Float64], false),
+	}, []string{
+		`minimum:"-0.10000000000000001" maximum:"1.25e2"`,
+		`minimum:"-9223372036854775808" maximum:"18446744073709551615"`,
+		`minimum:"NaN" maximum:"not-a-number"`,
+	})
+	r := reader{types: map[string]row{}}
+	fields := r.fields("shop", "huma", body)
+	// These represent source declarations; Huma's runtime float64 can round them.
+	if got := fields[0]["constraints"].(row); got["min"] != "-0.10000000000000001" || got["max"] != "1.25e2" {
+		t.Fatalf("decimal constraints lost: %#v", got)
+	}
+	if got := fields[1]["constraints"].(row); got["min"] != int64(-9223372036854775808) || got["max"] != "18446744073709551615" {
+		t.Fatalf("wide integer constraints lost: %#v", got)
+	}
+	if fields[2]["constraints"] != nil {
+		t.Fatalf("malformed constraints projected: %#v", fields[2])
+	}
+}

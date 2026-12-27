@@ -2,6 +2,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
+import { portableNumberLiteral } from "./numeric-literal.ts"
 
 type Value =
   null | boolean | string | number | Value[] | { [key: string]: Value }
@@ -129,20 +130,18 @@ export function inspectConfig(root: string): Definition[] {
       expr = unwrap(expr)
       if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr))
         return expr.text
-      if (ts.isNumericLiteral(expr)) {
-        const n = Number(expr.text)
-        if (!Number.isSafeInteger(n))
+      const operand = ts.isPrefixUnaryExpression(expr) && expr.operator === ts.SyntaxKind.MinusToken
+        ? expr.operand
+        : undefined
+      const numeric = operand ?? expr
+      if (ts.isNumericLiteral(numeric)) {
+        const n = portableNumberLiteral(numeric.getText())
+        if (n === undefined || !Number.isSafeInteger(n))
           return fail(expr, "expected safe numeric literal")
-        return n
+        return operand ? -n : n
       }
       if (expr.kind === ts.SyntaxKind.TrueKeyword) return true
       if (expr.kind === ts.SyntaxKind.FalseKeyword) return false
-      if (
-        ts.isPrefixUnaryExpression(expr) &&
-        expr.operator === ts.SyntaxKind.MinusToken &&
-        ts.isNumericLiteral(expr.operand)
-      )
-        return -Number(expr.operand.text)
       if (ts.isIdentifier(expr)) {
         if (mutable.has(expr.text))
           return fail(expr, "configuration constants must be immutable")

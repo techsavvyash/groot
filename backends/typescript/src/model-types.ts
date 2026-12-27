@@ -33,7 +33,11 @@ export function nativeTypes(root: string, program: ts.Program, ports: Row[], mod
     const set = (kind: string, fields: Row = {}) => { delete row.reason; Object.assign(row, { kind }, fields) }
     const one = (value: unknown) => set("literal", { values: [value] })
     if ((type.flags & ts.TypeFlags.Null) !== 0) one(null)
-    else if (type.isStringLiteral() || type.isNumberLiteral()) one(type.value)
+    else if (type.isStringLiteral()) one(type.value)
+    else if (type.isNumberLiteral()) {
+      if (Number.isFinite(type.value) && (!Number.isInteger(type.value) || Number.isSafeInteger(type.value))) one(type.value)
+      else row.reason = "non-finite or unsafe numeric TypeScript literal"
+    }
     else if ((type.flags & ts.TypeFlags.BooleanLiteral) !== 0) one(rawName === "true")
     else if (rawName === "boolean" || (type.flags & (ts.TypeFlags.String | ts.TypeFlags.Number | ts.TypeFlags.BigInt | ts.TypeFlags.Boolean)) !== 0)
       set("scalar", { representation: rawName })

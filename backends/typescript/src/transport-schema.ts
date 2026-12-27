@@ -3,6 +3,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
 import ts from "typescript"
+import { portableNumberLiteral } from "./numeric-literal.ts"
 
 export type Checks = { min?: number; max?: number; minLength?: number; maxLength?: number; pattern?: string }
 export type Literal = string | number | boolean | null
@@ -256,9 +257,13 @@ class Parser {
       const binding = this.checker.getSymbolAtLocation(node)
       if (!binding) return this.fail(node, "cannot resolve schema reference")
       const declaration = this.declaration(binding, node)
-      const text = (ts.isIdentifier(declaration.name) ? declaration.name.text : "schema").replace(/[^A-Za-z0-9_]+/g, "-") || "schema"
-      const identity = path.relative(this.root, declaration.getSourceFile().fileName).split(path.sep).join("/") + ":" + text
-      const name = text + "-" + createHash("sha256").update(identity).digest("hex").slice(0, 10)
+      const symbol = ts.isIdentifier(declaration.name) ? declaration.name.text : "schema"
+      const label = symbol.replace(/[^A-Za-z0-9_]+/g, "-") || "schema"
+      const source = declaration.getSourceFile()
+      const file = path.relative(this.root, source.fileName).split(path.sep).join("/")
+      const topLevel = ts.isVariableStatement(declaration.parent.parent) && declaration.parent.parent.parent === source
+      const identity = file + ":" + symbol + (topLevel ? "" : ":" + declaration.name.getStart(source))
+      const name = label + "-" + createHash("sha256").update(identity).digest("hex").slice(0, 10)
       if (this.active.has(name)) {
         if (suspensionDepth <= this.active.get(name)!) return this.fail(node, "recursive schemas must use Schema.suspend")
       } else if (!this.definitions[name]) {
@@ -354,10 +359,12 @@ class Parser {
     if (node.kind === ts.SyntaxKind.FalseKeyword) return false
     if (node.kind === ts.SyntaxKind.NullKeyword) return null
     let number: number | undefined
-    if (ts.isNumericLiteral(node)) number = Number(node.text)
-    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(node.operand))
-      number = -Number(node.operand.text)
-    if (number !== undefined && Number.isFinite(number) && (!Number.isInteger(number) || Number.isSafeInteger(number))) return number
+    if (ts.isNumericLiteral(node)) number = portableNumberLiteral(node.getText())
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(node.operand)) {
+      const magnitude = portableNumberLiteral(node.operand.getText())
+      if (magnitude !== undefined) number = -magnitude
+    }
+    if (number !== undefined) return number
     return this.fail(node, "schema value must be a portable literal")
   }
 

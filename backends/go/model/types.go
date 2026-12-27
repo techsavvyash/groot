@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/techsavvyash/groot/internal/irjson"
 )
 
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
@@ -195,7 +197,8 @@ func (r *reader) fields(module, space string, record *types.Struct) []row {
 		}
 		constraints := row{}
 		for _, key := range []string{"minimum", "maximum", "minLength", "maxLength"} {
-			if number, err := strconv.ParseInt(tag.Get(key), 10, 64); err == nil {
+			raw := tag.Get(key)
+			if number, err := strconv.ParseInt(raw, 10, 64); err == nil {
 				id := key
 				switch key {
 				case "minimum":
@@ -208,6 +211,16 @@ func (r *reader) fields(module, space string, record *types.Struct) []row {
 					}
 				}
 				constraints[id] = number
+			} else if key == "minimum" || key == "maximum" {
+				// Keep the authored decimal exactly. Huma represents its runtime
+				// schema bound as float64, which can round this declaration.
+				if irjson.IsDecimal(raw) {
+					id := "min"
+					if key == "maximum" {
+						id = "max"
+					}
+					constraints[id] = raw
+				}
 			}
 		}
 		if space == "huma" || space == "parameters" {
