@@ -191,11 +191,17 @@ func managedWire(dir string, update bool) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
+	if err := preserveStagedLegacyIdentity(stage, manifest); err != nil {
+		return err
+	}
 	next, err := regenerateOwnedWire(context.Background(), root.Name(), stage, files, ledger)
 	if err != nil {
 		return err
 	}
 	if err := checkAuthoredModelAt(stage, manifest.Language); err != nil {
+		return err
+	}
+	if err := project.RemoveVerifiedLegacyIdentity(stage, manifest); err != nil {
 		return err
 	}
 	var changes []filetree.Change
@@ -251,6 +257,18 @@ func committedWire(dir, path string, file filetree.File) bool {
 	cmd.Dir = dir
 	data, err := cmd.Output()
 	return err == nil && bytes.Equal(data, file.Data)
+}
+
+func preserveStagedLegacyIdentity(dir string, manifest project.Manifest) error {
+	if !manifest.Legacy || manifest.Language != "go" {
+		return nil
+	}
+	stage, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer stage.Close()
+	return project.PreserveLegacyIdentity(stage, manifest)
 }
 
 func stageProject(dir string, root *os.Root, configDirectory string, exclude ...func(string) bool) (string, map[string]filetree.File, error) {

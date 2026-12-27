@@ -96,6 +96,35 @@ def exercise(cli, tmp, language):
         original = inventory(app)
         run("apply", fail=True)
         assert original == inventory(app), "invalid spec changed project"
+    if language == "go":
+        # Legacy Go projects take their identity from the original directory.
+        # Staging must not substitute its own random name or publish a manifest.
+        (app / "groot.yaml").rename(tmp / "original-groot.yaml")
+        (app / "application.yaml").write_text(SPEC.rstrip() + "\n      - name: estimate\n")
+        # On a case-insensitive volume a nested Wire process sees this exact
+        # spelling when it inventories the temporary .groot directory.
+        notes = app / ".GROOT" / "notes"
+        if (app / ".groot").is_dir() and notes.parent.is_dir() and notes.parent.samefile(app / ".groot"):
+            (app / ".groot").rename(notes.parent)
+        else:
+            notes.parent.mkdir(exist_ok=True)
+        notes.write_text("leave this in place")
+        previous = inventory(app)
+        snapshot = json.loads(run("inspect", "--full", "--json"))
+        assert snapshot["name"] == app.name
+        legacy = json.loads(run("plan", "--json"))
+        assert legacy["project"] == app.name and legacy["files"], legacy
+        edited = {file["path"] for file in legacy["files"]}
+        assert "groot.yaml" not in edited
+        assert all(path.lower() != ".groot/staged-project-name" for path in edited)
+        assert json.loads(run("plan", "--json")) == legacy
+        assert previous == inventory(app), "legacy preview modified source"
+        assert json.loads(run("apply", "--expect", legacy["id"], "--json")) == legacy
+        assert json.loads(run("plan", "--json"))["files"] == []
+        assert json.loads(run("inspect", "--full", "--json"))["name"] == app.name
+        assert not (app / "groot.yaml").exists()
+        assert notes.read_text() == "leave this in place"
+        assert {path for path, state in inventory(app).items() if previous.get(path) != state} == edited
     assert not list(tmp.glob(".groot-plan-*"))
 
 

@@ -3,6 +3,7 @@ package planning
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/techsavvyash/groot/internal/ir"
@@ -159,5 +160,94 @@ func TestParseApplicationRejectsInvalidRequests(t *testing.T) {
 		if _, err := ParseSpec([]byte(input)); err == nil {
 			t.Errorf("accepted %s", input)
 		}
+	}
+}
+
+type legacyIdentityRunner struct {
+	testRunner
+	t      *testing.T
+	tamper bool
+}
+
+func (runner legacyIdentityRunner) Inspect(dir string) (ir.Application, error) {
+	manifest, err := project.Load(dir)
+	if err != nil || manifest.Name != "legacy-orders" || !manifest.Legacy {
+		runner.t.Fatalf("stage identity = %+v, %v", manifest, err)
+	}
+	// Nested Wire inventories the current directory while the hint is live.
+	runner.t.Run("nested inventory", func(t *testing.T) {
+		t.Chdir(dir)
+		root, err := os.OpenRoot(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		files, err := Inventory(root, manifest.Config.Directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(files[filepath.Join(".GROOT", "notes")].Data) != "keep me" {
+			t.Fatal("nested staging omitted an ordinary .GROOT file")
+		}
+		for path := range files {
+			if strings.EqualFold(filepath.ToSlash(path), ".groot/staged-project-name") {
+				t.Fatal("nested staging would copy the identity hint")
+			}
+		}
+	})
+	return runner.testRunner.Inspect(dir)
+}
+
+func (runner legacyIdentityRunner) ValidateIntent(dir string, steps []Step) (string, error) {
+	if runner.tamper && len(steps) > 0 {
+		return "", os.WriteFile(filepath.Join(dir, "groot.yaml"), []byte("version: 1\nname: legacy-orders\nlanguage: go\n"), 0644)
+	}
+	return "legacy-orders", nil
+}
+
+func TestPlanKeepsLegacyIdentityPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "legacy-orders")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/legacy\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(dir, ".GROOT", "notes")
+	if err := os.Mkdir(filepath.Dir(notes), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notes, []byte("keep me"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := project.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := []Step{{Kind: "service", Target: "shipping/quote"}}
+	runner := legacyIdentityRunner{t: t}
+	plan, err := Prepare(dir, manifest, steps, runner, false, "")
+	if err != nil || len(plan.Files) != 1 || plan.Files[0].Path != "quote.go" {
+		t.Fatalf("preview exposed staged metadata: %+v, %v", plan, err)
+	}
+	runner.tamper = true
+	if _, err := Prepare(dir, manifest, steps, runner, true, plan.ID); err == nil || err.Error() != "staged legacy project identity changed" {
+		t.Fatalf("expected changed stage identity error, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "quote.go")); !os.IsNotExist(err) {
+		t.Fatalf("failed apply wrote generated source: %v", err)
+	}
+	runner.tamper = false
+	applied, err := Prepare(dir, manifest, steps, runner, true, plan.ID)
+	if err != nil || applied.ID != plan.ID {
+		t.Fatalf("apply: %+v, %v", applied, err)
+	}
+	for _, name := range []string{"groot.yaml", ".groot/staged-project-name", ".GROOT/staged-project-name"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("apply published staging metadata %s: %v", name, err)
+		}
+	}
+	if got, err := os.ReadFile(notes); err != nil || string(got) != "keep me" {
+		t.Fatalf("apply modified .GROOT notes: %q, %v", got, err)
 	}
 }

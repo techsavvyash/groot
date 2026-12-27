@@ -138,6 +138,8 @@ Planning is additive. Removing a step leaves its code in place. Existing impleme
 
 Keep the parent writable for staging. Install native dependencies before planning inside an existing project. Planning invokes native build tools and may resolve packages. Use a trusted checkout and keep secrets out of source files. Store tooling preferences in `groot.yaml` and operator values in [deployment configuration](configuration.md).
 
+For older Go projects without `groot.yaml`, Groot uses the project directory name as the application name. Inspection, planning, Wire generation and development reloads keep that name across temporary copies. Applying a plan leaves the project manifest-free. To compare a change against a Git revision that lacks a manifest, [save an IR snapshot](queries.md) at the baseline revision.
+
 The [bootstrap tests](https://github.com/techsavvyash/groot/blob/main/tests/planning/bootstrap.py) exercise stale IDs, collisions and repeat application. The [declaration tests](https://github.com/techsavvyash/groot/blob/main/tests/planning/declarative.py) compare actual injection, contract output and conflict handling in both languages. The [editing tests](https://github.com/techsavvyash/groot/blob/main/tests/planning/intent.py) cover controller and provider changes.
 
 [Quickstart](quickstart.md) · [Generators](generation.md) · [Compiler](compiler.md)

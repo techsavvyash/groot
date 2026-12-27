@@ -348,6 +348,10 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 		if err != nil {
 			return fail(err)
 		}
+		if err := project.PreserveLegacyIdentity(staged, manifest); err != nil {
+			staged.Close()
+			return fail(err)
+		}
 		if err := toolkit.VerifyBundle(staged, manifest.Language); err != nil {
 			staged.Close()
 			return fail(err)

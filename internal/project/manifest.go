@@ -200,7 +200,14 @@ func inferLegacy(root string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	manifest := Default(filepath.Base(absolute), "go")
+	name, err := stagedLegacyName(absolute)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if name == "" {
+		name = filepath.Base(absolute)
+	}
+	manifest := Default(name, "go")
 	manifest.Legacy = true
 	return manifest, nil
 }

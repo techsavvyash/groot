@@ -94,6 +94,9 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 			return plan, err
 		}
 	}
+	if err := project.PreserveLegacyIdentity(stage, manifest); err != nil {
+		return plan, err
+	}
 	storageDependency := false
 	if manifest.Language == "typescript" {
 		for _, step := range steps {
@@ -193,6 +196,9 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 		}
 		plan.AfterFacts = hash
 	}
+	if err := project.RemoveVerifiedLegacyIdentity(stageDir, manifest); err != nil {
+		return plan, err
+	}
 	after, err := Inventory(stage, manifest.Config.Directory)
 	if err != nil {
 		return plan, err
@@ -263,6 +269,9 @@ func Inventory(root *os.Root, configDirectory string, exclude ...func(string) bo
 			return nil
 		}
 		name := entry.Name()
+		if project.IsStagedLegacyIdentity(root, path) {
+			return nil
+		}
 		if strings.HasPrefix(path, ".groot/") && path != ".groot/runtime" && !strings.HasPrefix(path, ".groot/runtime/") {
 			if entry.IsDir() {
 				return fs.SkipDir
