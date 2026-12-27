@@ -50,10 +50,26 @@ From the framework checkout, run a short campaign across all IR targets, or isol
 ./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility
 GROOT_FUZZ_WORKERS=1 ./scripts/fuzz-ir.sh 2m FuzzValidateFixture
 node --test backends/typescript/test/ir-mutations.test.ts
+GROOT_TS_FUZZ_SEED=31337 GROOT_TS_FUZZ_CASES=1024 node --test backends/typescript/test/ir-mutations.test.ts
 python3 tests/conformance/mutations.py --seed 247590
 ```
 
-The [schema mutation test](https://github.com/techsavvyash/groot/blob/main/tests/conformance/mutations.py) edits each location in the public examples. It verifies that the compiler accepts the original fixtures and rejects each edit that Python's independent JSON Schema validator rejects. Change the seed to explore another repeatable set.
+The Effect test generates 64 cases by default. Each case projects the same schema through HTTP and MCP in both declaration orders. The test name includes the seed and count. Set a decimal seed from 1 to 4294967295 and a count from 1 to 1024 to explore another repeatable set.
+
+The [schema mutation test](https://github.com/techsavvyash/groot/blob/main/tests/conformance/mutations.py) edits each location in the public examples. It verifies that the compiler accepts the original fixtures and rejects each edit that Python's independent JSON Schema validator rejects. To test your own snapshots, repeat `--snapshot PATH` for each file. Use the same seed and file order to reproduce a run.
+
+For example, run the following from the framework checkout after installing Groot and the [Books](books-preview.md) dependencies. The files stay local.
+
+```sh
+snapshots=$(mktemp -d)
+for language in go typescript; do
+  (cd "examples/books/$language" && groot inspect --ir-version 1.0 --json) > "$snapshots/$language-v1.json"
+  (cd "examples/books/$language" && groot inspect --ir-version 2.0 --json) > "$snapshots/$language-v2.json"
+done
+python3 tests/conformance/mutations.py --seed 20261227 \
+  --snapshot "$snapshots/go-v1.json" --snapshot "$snapshots/typescript-v1.json" \
+  --snapshot "$snapshots/go-v2.json" --snapshot "$snapshots/typescript-v2.json"
+```
 
 The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, model, query, CLI and Go projection packages. Go spends time shrinking inputs that reach new code, even when the check passes. The runner gives each reduction two seconds so short campaigns can keep exploring. Set `GROOT_FUZZ_MINIMIZE=60s` to allow more time for shrinking.
 
@@ -64,9 +80,9 @@ Each run stops on failure. Go prints the reproducer command and normally saves a
 | JSON, YAML and exact numbers | Reject ambiguous keys, malformed Unicode and appended documents. Mutate entire module declarations and check that enrichment preserves native ownership. Compare decimal bounds with an independent rational calculation. An accepted number must survive serialization without changing value. |
 | Provider and application snapshots | Mutate published Go and Effect examples. Require deterministic validation, stable repeated builds and unchanged inputs. Compare the public schema with compiler acceptance for both versions. |
 | Native compiler responses | Reject conflicting project headers, configuration and null inventories. Compare the TypeScript startup check against full validation so malformed diagnostics cannot hide errors. Check project identity before caching plans, reloading a service or comparing staged Git source. |
-| Native type extraction | Project recursive Go types and mutate 64 seeded TypeScript HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |
+| Native type extraction | Project recursive Go types and mutate paired Effect HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |
 | Workflows and graphs | Check transaction state on every generated path. Compare reverse impact against an independent transitive closure. |
-| Compatibility | Compare old and new request domains, response guarantees, shared recursive types, workspace registrations and release decisions. Verify both Books applications against a simulated older client. |
+| Compatibility | Compare old and new request domains, response guarantees, shared recursive types, workspace registrations and release decisions. The acceptance suite checks all 131,072 combinations in its bounded list model, including omitted defaults and duplicate values. Both Books applications also face a simulated older client. |
 
 `go test ./...` replays the Go seeds and saved regression inputs. `npm test` runs the seeded TypeScript mutations. Set `GROOT_FUZZ_TIME=30s` when running `./scripts/verify.sh` to include a fresh Go campaign and the schema mutation test. A passing campaign covers the generated cases for the selected budget. Keep service-specific compatibility and migration tests in the release process.
 

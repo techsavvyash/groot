@@ -32,3 +32,25 @@ The mutation test requires acceptance of each unmodified control. Every edited
 document rejected by the independent Python schema validator must also fail in
 the Go compiler. A schema-valid mutation can still violate graph invariants,
 so those cases belong to the semantic tests and Go fuzz targets.
+
+To sweep your own project, capture local JSON snapshots from the service directory.
+
+```sh
+snapshots=$(mktemp -d)
+groot inspect --ir-version 1.0 --json > "$snapshots/provider.json"
+groot inspect --ir-version 2.0 --json > "$snapshots/application.json"
+```
+
+In the same shell, switch to the framework repository root and run the sweep.
+
+```sh
+python3 tests/conformance/mutations.py --seed 1234 \
+  --snapshot "$snapshots/provider.json" \
+  --snapshot "$snapshots/application.json"
+```
+
+Each `--snapshot` adds a local file in argument order. Supplying any snapshots
+replaces the four default examples. The script selects the schema using each
+file's `irVersion`. It sends the original bytes to the compiler before
+generating edits. Duplicate keys, malformed JSON and numbers that would change
+value during Python's JSON round trip cause the sweep to fail.

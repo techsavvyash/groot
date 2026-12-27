@@ -1,6 +1,7 @@
 """Cross-check the compiler against schema-invalid edits to both public IRs."""
 import argparse
 from copy import deepcopy
+from decimal import Decimal, DecimalException
 import json
 from pathlib import Path
 from random import Random
@@ -39,10 +40,8 @@ def replacements(rng, original):
 
 
 def cases(rng, version, language, model, validator):
-    # A valid control prevents a broken reader which rejects everything from
-    # passing the negative tests. Only the original fixture is assumed valid
-    # semantically: JSON Schema cannot check arbitrary graph relationships.
-    validator.validate(model)
+    # Only the control is assumed semantically valid. JSON Schema cannot
+    # check arbitrary graph relationships.
     yield dict(version=version, name=f"{language} control", valid=True, document=model)
     for path, original in locations(model):
         for index, value in enumerate(replacements(rng, original)):
@@ -60,33 +59,89 @@ def cross_check(binary, batch):
     subprocess.run([binary], cwd=ROOT, input=json.dumps(batch), text=True, check=True)
 
 
-def check(seed):
+def read_control(binary, fixture, label):
+    try:
+        raw = fixture.read_bytes()
+    except OSError:
+        raise ValueError(f"{label}: could not read a local snapshot") from None
+
+    try:
+        # Locate the validator for a single document before embedding its raw
+        # bytes in the helper's JSON batch. Do not forward Python's rendering.
+        header = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError(f"{label}: expected one well-formed IR JSON document") from None
+    version = header.get("irVersion") if isinstance(header, dict) else None
+    if version not in ("1.0", "2.0"):
+        raise ValueError(f"{label}: expected irVersion 1.0 or 2.0")
+    case = json.dumps(dict(version=version, name=label, valid=True)).encode("utf-8")
+    result = subprocess.run(
+        [binary], cwd=ROOT, input=b"[" + case[:-1] + b',"document":' + raw + b"}]",
+        capture_output=True,
+    )
+    if result.returncode:
+        raise ValueError(f"{label}: compiler rejected the original IR JSON document")
+
+    def roundtrippable_float(token):
+        value = float(token)
+        if Decimal(json.dumps(value, allow_nan=False)) != Decimal(token):
+            raise ValueError
+        return value
+
+    try:
+        model = json.loads(raw, parse_float=roundtrippable_float)
+    except (ValueError, OverflowError, DecimalException):
+        raise ValueError(f"{label}: JSON number cannot round-trip through the mutation tool") from None
+    return version, model["language"], model
+
+
+def check(seed, snapshots=()):
     rng = Random(seed)
     print(f"IR schema mutations with seed {seed}", flush=True)
+    if snapshots:
+        fixtures = [(path, f"snapshot {index}") for index, path in enumerate(snapshots, 1)]
+    else:
+        fixtures = [
+            (ROOT / "tests" / folder / f"{language}.json", f"IR {version} {language} fixture")
+            for version, folder in [("1.0", "conformance"), ("2.0", "model")]
+            for language in ["go", "typescript"]
+        ]
+    validators = {}
     with TemporaryDirectory(prefix="groot-conformance-") as directory:
         binary = Path(directory) / "validate"
         subprocess.run(["go", "build", "-o", binary, "./tests/conformance"], cwd=ROOT, check=True)
-        for version, folder in [("1.0", "conformance"), ("2.0", "model")]:
-            schema = ROOT / "spec/ir" / f"v{version[0]}" / "application.schema.json"
-            validator = Draft202012Validator(json.loads(schema.read_text()))
-            for language in ["go", "typescript"]:
-                fixture = ROOT / "tests" / folder / f"{language}.json"
-                count, batch = 0, []
-                for case in cases(rng, version, language, json.loads(fixture.read_text()), validator):
-                    if not case["valid"]:
-                        count += 1
-                    batch.append(case)
-                    if len(batch) == 64:
-                        cross_check(binary, batch)
-                        batch.clear()
-                if batch:
+        for fixture, label in fixtures:
+            version, language, model = read_control(binary, fixture, label)
+            if version not in validators:
+                schema = ROOT / "spec/ir" / f"v{version[0]}" / "application.schema.json"
+                validators[version] = Draft202012Validator(json.loads(schema.read_text()))
+            validator = validators[version]
+            if not validator.is_valid(model):
+                raise ValueError(f"{label}: control did not satisfy the public IR schema")
+            count, batch = 0, []
+            for case in cases(rng, version, language, model, validator):
+                if not case["valid"]:
+                    count += 1
+                batch.append(case)
+                if len(batch) == 64:
                     cross_check(binary, batch)
-                if not count:
-                    raise ValueError(f"No invalid edits generated for {fixture}")
-                print(f"IR {version} {language} accepted control, rejected {count} invalid edits", flush=True)
+                    batch.clear()
+            if batch:
+                cross_check(binary, batch)
+            if not count:
+                raise ValueError(f"{label}: no invalid edits generated")
+            print(f"IR {version} {language} accepted control, rejected {count} invalid edits", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=247590)
-    check(parser.parse_args().seed)
+    parser.add_argument(
+        "--snapshot", type=Path, action="append",
+        help="read a local IR 1.0 or 2.0 JSON snapshot instead of the defaults (repeatable)",
+    )
+    args = parser.parse_args()
+    try:
+        check(args.seed, args.snapshot)
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")

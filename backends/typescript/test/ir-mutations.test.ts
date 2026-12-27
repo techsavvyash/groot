@@ -12,6 +12,17 @@ import { StaticTransportReader } from "../src/transport-schema.ts"
 
 type Row = Record<string, unknown>
 
+function campaignSetting(name: string, fallback: number, maximum: number): number {
+  const text = process.env[name]
+  if (text === undefined) return fallback
+  const value = Number(text)
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 1 || value > maximum)
+    throw new Error(`${name} must be a decimal integer between 1 and ${maximum}`)
+  return value
+}
+const campaignSeed = campaignSetting("GROOT_TS_FUZZ_SEED", 0x6438ab67, 0xffffffff)
+const campaignCases = campaignSetting("GROOT_TS_FUZZ_CASES", 64, 1024)
+
 function fixture(run: (root: string, put: (name: string, content: string) => string) => void) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "groot-ir-mutations-"))
   const root = fs.realpathSync(scratch)
@@ -29,7 +40,7 @@ function fixture(run: (root: string, put: (name: string, content: string) => str
   }
 }
 
-test("seeded native schema mutations preserve portable identities, references and literals", () => fixture((root, put) => {
+test(`seeded native schema mutations preserve portable identities, references and literals (seed=${campaignSeed}, cases=${campaignCases})`, () => fixture((root, put) => {
   const schemaPath = "src/modules/shipping/schema.ts"
   const shared = put(schemaPath, `
 import * as S from "effect/Schema"
@@ -46,15 +57,15 @@ throw Error("static analysis must never execute a project module")
 import * as S from "effect/Schema"
 export const Shared = S.Literal("other")
 `)
-  let seed = 0x6438ab67
+  let seed = campaignSeed
   const next = () => {
     seed ^= seed << 13
     seed ^= seed >>> 17
     seed ^= seed << 5
     return seed >>> 0
   }
-  const cases = Array.from({ length: 64 }, (_, index) => {
-    const transport = next() % 2 ? "http" as const : "mcp" as const
+  const cases = Array.from({ length: campaignCases }, (_, index) => {
+    const transports = next() % 2 ? ["http", "mcp"] as const : ["mcp", "http"] as const
     const number = (next() % 20001) - 10000
     const absolute = Math.abs(number)
     const sign = number < 0 ? "-" : ""
@@ -72,7 +83,8 @@ export const Shared = S.Literal("other")
       `tree: ${optional ? "S.optionalKey(S.NullOr(Node))" : "Node"}`,
     ]
     if (next() % 2) fields.reverse()
-    const file = put(`src/modules/shipping/adapters/inbound/${transport}/${name}.ts`, `
+    return transports.map(transport => {
+      const file = put(`src/modules/shipping/adapters/inbound/${transport}/${name}.ts`, `
 import { Schema as S } from "effect"
 import { $Value as Dollar, éValue as Accent, Shared as Source, Node } from "../../../schema.js"
 import { Shared as Other } from "../../../other.js"
@@ -81,8 +93,11 @@ export const Output = S.Array(Input)
 export const Metadata = ${transport === "http" ? `{ method: "POST", path: "/v1/${name}" }` : `{ toolName: "${name}" }`}
 export const handle = () => { throw Error("never run handler") }
 `)
-    return { transport, number, label, optional, name, file }
-  })
+      return { transport, number, label, optional, name, file }
+    })
+  }).flat()
+  assert.equal(cases.filter(item => item.transport === "http").length, campaignCases)
+  assert.equal(cases.filter(item => item.transport === "mcp").length, campaignCases)
   const files = [shared, other, ...cases.map(({ file }) => file)]
   const options: ts.CompilerOptions = { noLib: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext }
   const project = (reverse: boolean) => {
@@ -114,27 +129,49 @@ export const handle = () => { throw Error("never run handler") }
       id = row.baseTypeId
     }
   }
+  const shape = (id: unknown, seen = new Map<unknown, number>()): unknown => {
+    const type = resolve(id)
+    if (seen.has(type.id)) return { recursive: seen.get(type.id) }
+    const visited = new Map(seen).set(type.id, seen.size)
+    if (type.kind === "record") return {
+      kind: type.kind,
+      fields: (type.fields as Row[]).map(field => ({
+        name: field.name, optional: field.optional, nullable: field.nullable,
+        type: shape(field.typeId, visited),
+      })).sort((a, b) => String(a.name).localeCompare(String(b.name))),
+    }
+    if (type.kind === "list") return { kind: type.kind, element: shape(type.elementTypeId, visited) }
+    return { kind: type.kind, values: type.values }
+  }
+  for (let index = 0; index < campaignCases; index++) {
+    const name = `case-n${index}`
+    const http = portable.registrations[`route:shipping/${name}`]!
+    const mcp = portable.registrations[`tool:shipping/${name}`]!
+    assert.deepEqual(shape(http.inputTypeId), shape(mcp.inputTypeId), `seed=${campaignSeed} ${name} input differs by transport`)
+    assert.deepEqual(shape(http.outputTypeId), shape(mcp.outputTypeId), `seed=${campaignSeed} ${name} output differs by transport`)
+  }
   const hash = createHash("sha256").update(schemaPath + ":Shared").digest("hex").slice(0, 10)
   for (const item of cases) {
+    const context = `seed=${campaignSeed} cases=${campaignCases} ${item.transport}/${item.name}`
     const row = portable.registrations[`${item.transport === "http" ? "route" : "tool"}:shipping/${item.name}`]!
     const input = resolve(row.inputTypeId)
     const output = resolve(row.outputTypeId)
-    assert.equal(input.kind, "record", item.name)
-    assert.equal(output.kind, "list", item.name)
+    assert.equal(input.kind, "record", context)
+    assert.equal(output.kind, "list", context)
     for (const record of [input, resolve(output.elementTypeId)]) {
       const fields = Object.fromEntries((record.fields as Row[]).map(field => [String(field.name), field]))
       for (const [name, expected] of [
         ["amount", item.number], ["label", item.label], ["first", "dollar"], ["second", "accent"],
         ["source", "source"], ["other", "other"],
-      ] as const) assert.deepEqual(resolve(fields[name]!.typeId).values, [expected], `${item.name}.${name}`)
-      assert.match(String(resolve(fields.source!.typeId).id), new RegExp(`/definition-Shared-${hash}$`))
+      ] as const) assert.deepEqual(resolve(fields[name]!.typeId).values, [expected], `${context}.${name}`)
+      assert.match(String(resolve(fields.source!.typeId).id), new RegExp(`/definition-Shared-${hash}$`), context)
       const tree = fields.tree!
-      assert.equal(tree.optional, item.optional)
-      assert.equal(tree.nullable, item.optional)
+      assert.equal(tree.optional, item.optional, context)
+      assert.equal(tree.nullable, item.optional, context)
       const node = resolve(tree.typeId)
       const children = (node.fields as Row[]).find(field => field.name === "children")!
-      assert.equal(children.optional, true)
-      assert.equal(resolve(resolve(children.typeId).elementTypeId).id, node.id)
+      assert.equal(children.optional, true, context)
+      assert.equal(resolve(resolve(children.typeId).elementTypeId).id, node.id, context)
     }
   }
 }))
