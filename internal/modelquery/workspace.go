@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,6 +24,16 @@ type Service struct {
 type Workspace struct {
 	Version  int       `json:"version"`
 	Services []Service `json:"services"`
+}
+
+// ValidServicePath reports whether a service path is local, clean and
+// slash-separated as required by the workspace contract. "." names the root.
+func ValidServicePath(path string) bool {
+	if !fs.ValidPath(path) || !filepath.IsLocal(path) || strings.ContainsAny(path, "\\\x00") {
+		return false
+	}
+	return !(len(path) >= 2 && path[1] == ':' &&
+		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z'))
 }
 
 func ReadWorkspace(dir string, inspect func(string) (Record, error)) (Workspace, error) {
@@ -55,7 +66,7 @@ func ReadWorkspace(dir string, inspect func(string) (Record, error)) (Workspace,
 	names := map[string]bool{}
 	workspace.Version = 1
 	for _, path := range declaration.Services {
-		if !filepath.IsLocal(path) || path != filepath.Clean(path) || paths[path] {
+		if !ValidServicePath(path) || paths[path] {
 			return workspace, errors.New("workspace contains an invalid or duplicate service path")
 		}
 		paths[path] = true
@@ -102,79 +113,78 @@ func (workspace Workspace) Dependencies() (Graph, error) {
 	}
 	var problems []error
 	for _, name := range slices.Sorted(maps.Keys(models)) {
-		for _, link := range Rows(models[name], "links") {
+		for _, link := range orderedWorkspaceRows(models[name], "links") {
 			to := Text(link, "toService")
 			target := Text(link, "toId")
 			if indexes[to].Items[target] == nil {
 				problems = append(problems, fmt.Errorf("%s links to unknown workspace target %s/%s", Text(link, "id"), to, target))
 				continue
 			}
-			if err := validateWorkspaceLink(link, models[to], indexes[to]); err != nil {
+			registrations, err := workspaceLinkRegistrations(link, models[to], indexes[to])
+			if err != nil {
 				problems = append(problems, fmt.Errorf("%s: %w", Text(link, "id"), err))
 				continue
 			}
-			graph.Edges = append(graph.Edges, Edge{From: name + "/" + Text(link, "id"), To: to + "/" + target, Kind: Text(link, "transport")})
+			from, transport := name+"/"+Text(link, "id"), Text(link, "transport")
+			graph.Edges = append(graph.Edges, Edge{From: from, To: to + "/" + target, Kind: transport})
+			for _, registration := range registrations {
+				graph.Edges = append(graph.Edges, Edge{From: from, To: to + "/" + registration, Kind: transport})
+			}
 		}
 	}
+	slices.SortFunc(graph.Nodes, func(a, b Node) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(graph.Edges, func(a, b Edge) int {
+		if from := strings.Compare(a.From, b.From); from != 0 {
+			return from
+		}
+		if to := strings.Compare(a.To, b.To); to != 0 {
+			return to
+		}
+		return strings.Compare(a.Kind, b.Kind)
+	})
 	return graph, errors.Join(problems...)
 }
 
-func validateWorkspaceLink(link, targetModel Record, index Index) error {
+func orderedWorkspaceRows(model Record, section string) []Record {
+	rows := Rows(model, section)
+	slices.SortFunc(rows, func(a, b Record) int { return strings.Compare(Text(a, "id"), Text(b, "id")) })
+	return rows
+}
+
+func workspaceLinkRegistrations(link, targetModel Record, index Index) ([]string, error) {
 	target := Text(link, "toId")
 	transport := Text(link, "transport")
 	version := Text(link, "contractVersion")
 	switch transport {
 	case "http", "mcp":
 		if !strings.HasPrefix(target, "operation:") {
-			return fmt.Errorf("%s link target must be an operation", transport)
+			return nil, fmt.Errorf("%s link target must be an operation", transport)
 		}
 		section := "routes"
 		if transport == "mcp" {
 			section = "tools"
 		}
-		matched := false
-		for _, registration := range Rows(targetModel, section) {
-			if Text(registration, "operationId") != target {
-				continue
-			}
-			host := index.Items[Text(registration, "hostId")]
-			if host["enabled"] != true || Text(host, "transport") != transport {
+		var matched []string
+		for _, registration := range orderedWorkspaceRows(targetModel, section) {
+			if !matchesWorkspaceRegistration(link, registration, index, transport) {
 				continue
 			}
 			output := Text(registration, "outputTypeId")
 			if output == "" {
 				output = Text(index.Items[target], "outputTypeId")
 			}
-			if version == "" {
-				matched = true
-				if err := validateAcceptedOutput(link, index, output); err != nil {
-					return err
-				}
-				continue
+			if err := validateAcceptedOutput(link, index, output); err != nil {
+				return nil, err
 			}
-			nativeVersion := Text(registration, "contractVersion")
-			if nativeVersion == "" && transport == "http" {
-				if expression, ok := registration["path"].(Record); ok {
-					pathVersion, _ := strings.CutPrefix(strings.Split(strings.TrimPrefix(Text(expression, "value"), "/"), "/")[0], "v")
-					if pathVersion != "" && strings.Trim(pathVersion, "0123456789") == "" {
-						nativeVersion = pathVersion
-					}
-				}
-			}
-			if nativeVersion != "" && compatibleContractVersion(version, nativeVersion) {
-				matched = true
-				if err := validateAcceptedOutput(link, index, output); err != nil {
-					return err
-				}
-			}
+			matched = append(matched, Text(registration, "id"))
 		}
-		if matched {
-			return nil
+		if len(matched) > 0 {
+			return matched, nil
 		}
 		if version != "" {
-			return fmt.Errorf("%s operation %s has no exposed contract matching version %s", transport, target, version)
+			return nil, fmt.Errorf("%s operation %s has no exposed contract matching version %s", transport, target, version)
 		}
-		return fmt.Errorf("%s operation %s is not exposed", transport, target)
+		return nil, fmt.Errorf("%s operation %s is not exposed", transport, target)
 	case "queue", "event":
 		queue := Text(link, "queue")
 		var events []Record
@@ -188,7 +198,7 @@ func validateWorkspaceLink(link, targetModel Record, index Index) error {
 				}
 			}
 		default:
-			return fmt.Errorf("%s link requires an event or queue operation target", transport)
+			return nil, fmt.Errorf("%s link requires an event or queue operation target", transport)
 		}
 		var matched []Record
 		for _, event := range events {
@@ -201,12 +211,47 @@ func validateWorkspaceLink(link, targetModel Record, index Index) error {
 			}
 		}
 		if len(matched) != 1 {
-			return fmt.Errorf("%s link has no unique declared event matching target %s, channel %q and contract version %q", transport, target, queue, version)
+			return nil, fmt.Errorf("%s link has no unique declared event matching target %s, channel %q and contract version %q", transport, target, queue, version)
 		}
-		return validateAcceptedOutput(link, index, Text(matched[0], "payloadTypeId"))
+		return nil, validateAcceptedOutput(link, index, Text(matched[0], "payloadTypeId"))
 	default:
-		return fmt.Errorf("cannot verify undeclared link transport %q", transport)
+		return nil, fmt.Errorf("cannot verify undeclared link transport %q", transport)
 	}
+}
+
+// matchesWorkspaceRegistration assumes transport identifies the registration's
+// section. It tests reachability independently of the caller's accepted values.
+func matchesWorkspaceRegistration(link, registration Record, index Index, transport string) bool {
+	if Text(link, "transport") != transport || Text(link, "toId") != Text(registration, "operationId") {
+		return false
+	}
+	host := index.Items[Text(registration, "hostId")]
+	if host["enabled"] != true || Text(host, "transport") != transport {
+		return false
+	}
+	wanted := Text(link, "contractVersion")
+	available := registrationContractVersion(registration, transport)
+	return wanted == "" || available != "" && compatibleContractVersion(wanted, available)
+}
+
+func registrationContractVersion(registration Record, transport string) string {
+	if explicit := Text(registration, "contractVersion"); explicit != "" || transport != "http" {
+		return explicit
+	}
+	path, _ := registration["path"].(Record)
+	if Text(path, "kind") != "literal" {
+		return ""
+	}
+	absolute, rooted := strings.CutPrefix(Text(path, "value"), "/")
+	if !rooted {
+		return ""
+	}
+	first, _, _ := strings.Cut(absolute, "/")
+	version, prefixed := strings.CutPrefix(first, "v")
+	if prefixed && version != "" && strings.Trim(version, "0123456789") == "" {
+		return version
+	}
+	return ""
 }
 
 func validateAcceptedOutput(link Record, index Index, typeID string) error {
@@ -234,14 +279,16 @@ func validateAcceptedOutput(link Record, index Index, typeID string) error {
 				}
 			}
 		}
-		for _, key := range []string{"baseTypeId", "elementTypeId", "successTypeId"} {
+		for _, key := range []string{"baseTypeId", "keyTypeId", "elementTypeId", "successTypeId"} {
 			if err := visit(Text(item, key)); err != nil {
 				return err
 			}
 		}
-		for _, member := range stringList(item, "memberTypeIds") {
-			if err := visit(member); err != nil {
-				return err
+		for _, key := range []string{"argumentTypeIds", "memberTypeIds"} {
+			for _, member := range stringList(item, key) {
+				if err := visit(member); err != nil {
+					return err
+				}
 			}
 		}
 		for _, field := range Rows(item, "fields") {

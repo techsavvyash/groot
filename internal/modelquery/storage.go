@@ -21,8 +21,17 @@ func CheckStorage(dir string, model Record, selected ...string) error {
 	}
 	defer root.Close()
 	index := Build(model)
-	for _, storage := range Rows(model, "storage") {
-		if len(selected) > 0 && Text(storage, "id") != selected[0] {
+	stores := Rows(model, "storage")
+	if len(stores) == 0 && slices.Contains(stringList(model, "incomplete"), "storage") {
+		return fmt.Errorf("cannot verify storage: inventory is incomplete and no storage contracts are declared")
+	}
+	for _, id := range selected {
+		if !slices.ContainsFunc(stores, func(store Record) bool { return Text(store, "id") == id }) {
+			return fmt.Errorf("unknown storage identifier %s", id)
+		}
+	}
+	for _, storage := range stores {
+		if len(selected) > 0 && !slices.Contains(selected, Text(storage, "id")) {
 			continue
 		}
 		if err := checkStorage(root, storage, index.Items); err != nil {

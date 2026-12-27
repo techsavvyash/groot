@@ -246,10 +246,25 @@ func Mermaid(graph Graph) string {
 	return output.String()
 }
 
+// ResolveAny allows a fully qualified ID of any kind for generic queries.
+// Short names retain the CLI's default operation lookup.
+func (index Index) ResolveAny(name string) (string, error) {
+	if index.Items[name] != nil {
+		return name, nil
+	}
+	return index.Resolve("operation", name)
+}
+
 // Resolve accepts a semantic ID or a short name in the requested section.
 func (index Index) Resolve(kind, name string) (string, error) {
 	if index.Items[name] != nil {
+		if !strings.HasPrefix(name, kind+":") {
+			return "", fmt.Errorf("expected a %s identifier", kind)
+		}
 		return name, nil
+	}
+	if name == "" {
+		return "", fmt.Errorf("missing %s identifier", kind)
 	}
 	if index.Items[kind+":"+name] != nil {
 		return kind + ":" + name, nil

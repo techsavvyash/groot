@@ -1,0 +1,157 @@
+package modelquery
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+)
+
+// Exercise strict HTTP and MCP request records. Compare the diff's decision
+// to a small exhaustive language of old clients, independently of the graph
+// traversal. An absent field accepts omission only. Explicit null is distinct.
+func FuzzRequestCompatibility(f *testing.F) {
+	for _, seed := range [][3]byte{
+		{0, 0, 0}, {1, 0, 1}, {3, 0, 0}, {0, 3, 1},
+		{7, 1, 2}, {1, 7, 3}, {31, 15, 2}, {17, 9, 0},
+	} {
+		f.Add(seed[0], seed[1], seed[2])
+	}
+	f.Fuzz(func(t *testing.T, old, next, profile byte) {
+		const omitted, null = -4, -3
+		accepts := func(bits byte, value int) bool {
+			switch {
+			case bits&1 == 0:
+				return value == omitted
+			case value == omitted:
+				return bits&2 != 0
+			case value == null:
+				return bits&4 != 0
+			default:
+				return value >= -2+int((bits>>3)&3) && value <= 4-int((bits>>5)&3)
+			}
+		}
+		build := func(bits byte) Record {
+			fields := []any{}
+			if bits&1 != 0 {
+				fields = append(fields, Record{"name": "quantity", "optional": bits&2 != 0,
+					"nullable": bits&4 != 0, "typeId": "type:shop/Quantity",
+					"constraints": Record{"min": -2 + int((bits>>3)&3), "max": 4 - int((bits>>5)&3)}})
+			}
+			if profile&2 != 0 {
+				fields = append(fields, Record{"name": "child", "typeId": "type:shop/Request", "optional": true, "nullable": false})
+			}
+			section, id := "routes", "route:shop/pay"
+			if profile&1 != 0 {
+				section, id = "tools", "tool:shop/pay"
+			}
+			return Record{section: []any{Record{"id": id, "inputTypeId": "type:shop/Request"}},
+				"types": []any{
+					Record{"id": "type:shop/Request", "kind": "record", "fields": fields},
+					Record{"id": "type:shop/Quantity", "kind": "scalar", "representation": "integer"},
+				}}
+		}
+		expected := false
+		for value := omitted; value <= 4; value++ {
+			expected = expected || accepts(old, value) && !accepts(next, value)
+		}
+		before, after := build(old), build(next)
+		got := Compare(before, after)
+		if got.Breaking != expected || got.Breaking != slices.ContainsFunc(got.Changes, func(c Difference) bool { return c.Breaking }) {
+			t.Fatalf("old=%08b new=%08b, expected breaking=%t, got %+v", old, next, expected, got)
+		}
+		if again := Compare(before, after); !reflect.DeepEqual(again, got) {
+			t.Fatalf("nondeterministic compatibility report: %+v and %+v", got, again)
+		}
+	})
+}
+
+// This graph has shared subtrees and can cycle back to an ancestor. The
+// number of paths grows exponentially but each type pair needs one visit.
+func FuzzRecursiveTypeDiff(f *testing.F) {
+	f.Add(byte(3), byte(1), false)
+	f.Add(byte(7), byte(2), true)
+	f.Fuzz(func(t *testing.T, size, back byte, changed bool) {
+		depth := 1 + int(size%32)
+		id := func(n int) string { return fmt.Sprintf("type:shop/T%d", n) }
+		build := func(narrow bool) Record {
+			types := []any{}
+			for i := range depth {
+				next := i + 1
+				if next == depth {
+					next = int(back) % depth
+				}
+				types = append(types, Record{"id": id(i), "kind": "record", "fields": []any{
+					Record{"name": "left", "typeId": id(next), "optional": true, "nullable": false},
+					Record{"name": "right", "typeId": id(next), "optional": true, "nullable": false},
+				}})
+			}
+			if narrow {
+				Rows(types[depth-1].(Record), "fields")[0]["optional"] = false
+			}
+			return Record{"operations": []any{Record{"id": "operation:shop/pay", "inputTypeId": id(0)}}, "types": types}
+		}
+		before, after := build(false), build(changed)
+		diff := Compare(before, after)
+		if diff.Breaking != changed || len(diff.Changes) > 1 || !changed && len(diff.Changes) != 0 {
+			t.Fatalf("expected at most one change per type pair, got %d changes, breaking=%v", len(diff.Changes), diff.Breaking)
+		}
+		slices.Reverse(after["types"].([]any))
+		if !reflect.DeepEqual(Compare(before, after), diff) {
+			t.Fatal("type declaration order changed the diff")
+		}
+	})
+}
+
+// A client can send any value in the old input domain. For responses it
+// must be able to receive every value in the new output domain.
+func FuzzListCompatibility(f *testing.F) {
+	f.Add(byte(0), byte(1), true)
+	f.Add(byte(1), byte(2), true)
+	f.Add(byte(3), byte(1), false)
+	f.Add(byte(32), byte(151), false)
+	f.Fuzz(func(t *testing.T, old, next byte, request bool) {
+		limits := func(bits byte) (int, int) { return int(bits >> 2 & 3), 3 + int(bits>>4&3) }
+		model := func(bits byte) Record {
+			low, high := limits(bits)
+			constraints := Record{"minLength": low, "maxLength": high}
+			if bits&3 != 0 {
+				constraints["unique"] = bits&2 != 0
+			}
+			list := Record{"id": "type:store/List", "kind": "list", "constraints": constraints, "elementTypeId": "type:store/Item"}
+			if bits&192 != 0 {
+				list["nullable"] = bits&128 != 0
+			}
+			contract := Record{"id": "tool:store/list"}
+			if request {
+				contract["inputTypeId"] = list["id"]
+			} else {
+				contract["outputTypeId"] = list["id"]
+			}
+			return Record{"tools": []any{contract}, "types": []any{list, Record{"id": "type:store/Item", "kind": "scalar", "representation": "string"}}}
+		}
+		// Enumerate lengths with and without a repeated string, plus null.
+		domain := func(bits byte) uint32 {
+			low, high := limits(bits)
+			var values uint32
+			for length := low; length <= high; length++ {
+				values |= 1 << length
+				if length >= 2 && bits&2 == 0 {
+					values |= 1 << (length + 8)
+				}
+			}
+			if bits&128 != 0 {
+				values |= 1 << 16
+			}
+			return values
+		}
+		from, to := domain(old), domain(next)
+		if !request {
+			from, to = to, from
+		}
+		diff := Compare(model(old), model(next))
+		if diff.Breaking != (from&^to != 0) || (len(diff.Changes) == 0) != (from == to) {
+			t.Fatalf("bits %08b -> %08b request=%v: domains %b %b, got %+v", old, next, request, from, to, diff)
+		}
+	})
+}

@@ -1,13 +1,13 @@
 package modelquery
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
-	"math/big"
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/techsavvyash/groot/internal/irjson"
 )
 
 type Difference struct {
@@ -63,12 +63,20 @@ func CompareWorkspaces(base, current Workspace) Diff {
 func compare(base, current Record, incoming []Record) Diff {
 	result := Diff{Changes: []Difference{}}
 	before, after := Build(base), Build(current)
+	registrations := map[string][]Node{}
+	for _, node := range before.Graph.Nodes {
+		if node.Section == "routes" || node.Section == "tools" {
+			operation := Text(before.Items[node.ID], "operationId")
+			registrations[operation] = append(registrations[operation], node)
+		}
+	}
 	add := func(section, id, change string, breaking bool) {
 		result.Breaking = result.Breaking || breaking
 		result.Changes = append(result.Changes, Difference{section, id, change, breaking})
 	}
 	compareAddressDefaults(add, before, after)
 	compareArchitecture(add, before, after)
+	compareAnalysis(add, base, current)
 	for _, node := range before.Graph.Nodes {
 		old, next := before.Items[node.ID], after.Items[node.ID]
 		switch node.Section {
@@ -76,6 +84,15 @@ func compare(base, current Record, incoming []Record) Diff {
 			if next == nil {
 				add("wire", node.ID, "removed public contract", true)
 				continue
+			}
+			if Text(old, "moduleId") != Text(next, "moduleId") {
+				add("architecture", node.ID, "changed owner", false)
+			}
+			if Text(old, "kind") != Text(next, "kind") {
+				add("behavior", node.ID, "changed operation kind", false)
+			}
+			if !equalStringSet(old, next, "portIds") {
+				add("architecture", node.ID, "changed operation ports", false)
 			}
 			for _, key := range []string{"path", "name", "method", "status", "contractVersion", "hostId", "operationId"} {
 				if !reflect.DeepEqual(old[key], next[key]) {
@@ -98,10 +115,11 @@ func compare(base, current Record, incoming []Record) Diff {
 			if !reflect.DeepEqual(retryPolicies(old), retryPolicies(next)) {
 				add("retry", node.ID, "changed retry or deadline policy", false)
 			}
+			outputConsumers := wireEnumConsumers(Text(base, "name"), incoming, node, before, registrations)
 			for _, field := range []string{"inputTypeId", "outputTypeId"} {
 				context := wireComparison{
 					before: before.Items, after: after.Items,
-					request: field == "inputTypeId", accepts: enumConsumers(Text(base, "name"), incoming, node.ID, old),
+					request: field == "inputTypeId", accepts: outputConsumers,
 					seen:   map[typePair]bool{},
 					report: func(change string, breaking bool) { add("wire", node.ID, change, breaking) },
 				}
@@ -259,7 +277,9 @@ func (context wireComparison) compare(oldID, nextID, path string) {
 		return
 	}
 	context.seen[pair] = true
-	defer delete(context.seen, pair)
+	// Each root and direction owns a separate comparison. Keep completed
+	// pairs here too: a shared child can be reached by exponentially many
+	// paths. Report its definition once, at the first deterministic path.
 	old, next := context.before[oldID], context.after[nextID]
 	if old == nil || next == nil {
 		if old != nil || next != nil {
@@ -275,7 +295,7 @@ func (context wireComparison) compare(oldID, nextID, path string) {
 	context.constraints(old, next, path)
 	context.members(old, next, path)
 	context.sequence(old, next, path, "argumentTypeIds")
-	if old["nullable"] != next["nullable"] {
+	if (old["nullable"] == true) != (next["nullable"] == true) {
 		breaking := context.request && old["nullable"] == true || !context.request && next["nullable"] == true
 		context.report(path+" changed nullability", breaking)
 	}
@@ -309,14 +329,16 @@ func (context wireComparison) compare(oldID, nextID, path string) {
 		prior, following := beforeFields[name], afterFields[name]
 		field := path + "." + name
 		if following == nil {
-			context.report(field+" removed", !context.request)
+			// Groot's closed HTTP and MCP inputs reject an old caller that
+			// supplies this field, even if that caller could have omitted it.
+			context.report(field+" removed", true)
 			continue
 		}
-		if prior["optional"] != following["optional"] {
+		if (prior["optional"] == true) != (following["optional"] == true) {
 			breaking := context.request && following["optional"] != true || !context.request && following["optional"] == true
 			context.report(field+" changed optionality", breaking)
 		}
-		if prior["nullable"] != following["nullable"] {
+		if (prior["nullable"] == true) != (following["nullable"] == true) {
 			breaking := context.request && following["nullable"] != true || !context.request && following["nullable"] == true
 			context.report(field+" changed nullability", breaking)
 		}
@@ -380,24 +402,6 @@ func (context wireComparison) sequence(old, next Record, path, key string) {
 	}
 }
 
-func exactNumber(value any) (*big.Rat, bool) {
-	switch number := value.(type) {
-	case int:
-		return new(big.Rat).SetInt64(int64(number)), true
-	case int64:
-		return new(big.Rat).SetInt64(number), true
-	case json.Number:
-		return new(big.Rat).SetString(string(number))
-	case string:
-		return new(big.Rat).SetString(number)
-	case float64:
-		rat := new(big.Rat).SetFloat64(number)
-		return rat, rat != nil
-	default:
-		return nil, false
-	}
-}
-
 func breakingConfigChange(key string, old, next Record) bool {
 	switch key {
 	case "type":
@@ -406,15 +410,13 @@ func breakingConfigChange(key string, old, next Record) bool {
 		before, after := stringList(old, key), stringList(next, key)
 		return slices.ContainsFunc(before, func(value string) bool { return !slices.Contains(after, value) })
 	case "min", "max":
-		a, aok := exactNumber(old[key])
-		b, bok := exactNumber(next[key])
-		if !bok {
+		if next[key] == nil {
 			return false
 		}
-		if !aok {
+		comparison, ok := irjson.CompareNumbers(next[key], old[key])
+		if !ok {
 			return true
 		}
-		comparison := b.Cmp(a)
 		return key == "min" && comparison > 0 || key == "max" && comparison < 0
 	}
 	return false
@@ -433,7 +435,7 @@ func (context wireComparison) constraints(old, next Record, path string) {
 	for key := range following {
 		keys[key] = true
 	}
-	breaking := false
+	breaking, changed := false, false
 	for key := range keys {
 		a, b := prior[key], following[key]
 		if reflect.DeepEqual(a, b) {
@@ -441,18 +443,21 @@ func (context wireComparison) constraints(old, next Record, path string) {
 		}
 		var tighter bool
 		switch {
+		case key == "unique":
+			if (a == true) == (b == true) {
+				continue
+			}
+			tighter = b == true
 		case a == nil:
 			tighter = true
 		case b == nil:
 			tighter = false
 		case strings.HasPrefix(key, "min") || strings.HasPrefix(key, "max"):
-			prior, priorOK := exactNumber(a)
-			following, followingOK := exactNumber(b)
-			if !priorOK || !followingOK {
-				breaking = true
+			comparison, ok := irjson.CompareNumbers(b, a)
+			if !ok {
+				breaking, changed = true, true
 				continue
 			}
-			comparison := following.Cmp(prior)
 			if comparison == 0 {
 				continue
 			}
@@ -462,12 +467,15 @@ func (context wireComparison) constraints(old, next Record, path string) {
 			}
 
 		default:
-			breaking = true
+			breaking, changed = true, true
 			continue
 		}
+		changed = true
 		breaking = breaking || tighter == context.request
 	}
-	context.report(path+" changed constraints", breaking)
+	if changed {
+		context.report(path+" changed constraints", breaking)
+	}
 }
 
 func containsValue(values []any, wanted any) bool {
@@ -495,9 +503,47 @@ func conditionDefaults(index Index, definition Record) bool {
 	return ok && value == Text(condition, "equals")
 }
 
+func wireEnumConsumers(service string, links []Record, node Node, index Index, registrations map[string][]Node) [][]any {
+	operation := Text(index.Items[node.ID], "operationId")
+	if node.Section == "operations" {
+		operation = node.ID
+	}
+	exposed := registrations[operation]
+	if node.Section == "operations" && len(exposed) == 0 {
+		// Older and partial snapshots can carry operation-level contracts only.
+		return enumConsumers(service, links, node.ID, index.Items[node.ID])
+	}
+	var accepts [][]any
+	for _, link := range links {
+		values, declared := link["accepts"].([]any)
+		if !declared || service == "" || Text(link, "toService") != service || Text(link, "toId") != operation {
+			continue
+		}
+		for _, registration := range exposed {
+			record := index.Items[registration.ID]
+			if node.Section == "operations" {
+				// An explicit wire output is compared at its registration.
+				if Text(record, "outputTypeId") != "" {
+					continue
+				}
+			} else if registration.ID != node.ID {
+				continue
+			}
+			transport := "http"
+			if registration.Section == "tools" {
+				transport = "mcp"
+			}
+			if matchesWorkspaceRegistration(link, record, index, transport) {
+				accepts = append(accepts, values)
+				break
+			}
+		}
+	}
+	return accepts
+}
+
 func enumConsumers(service string, links []Record, id string, record Record) [][]any {
 	var accepts [][]any
-	operation := Text(record, "operationId")
 	for _, link := range links {
 		target, transport := Text(link, "toId"), Text(link, "transport")
 		if service == "" || Text(link, "toService") != service {
@@ -514,13 +560,8 @@ func enumConsumers(service string, links []Record, id string, record Record) [][
 			if transport == "queue" && (queue == "" || channel == "") || queue != "" && channel != queue || version != "" && !compatibleContractVersion(version, Text(record, "version")) {
 				continue
 			}
-		} else {
-			if target != id && (operation == "" || target != operation) {
-				continue
-			}
-			if strings.HasPrefix(id, "route:") && transport != "" && transport != "http" || strings.HasPrefix(id, "tool:") && transport != "" && transport != "mcp" {
-				continue
-			}
+		} else if target != id || transport != "" && transport != "http" && transport != "mcp" {
+			continue
 		}
 		if values, ok := link["accepts"].([]any); ok {
 			accepts = append(accepts, values)
@@ -559,6 +600,9 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 			continue
 		}
 		compareShape(item, following, provider+" record")
+		if !reflect.DeepEqual(item["schemaVersion"], following["schemaVersion"]) {
+			add("storage", id, "changed "+provider+" schemaVersion", false)
+		}
 		for _, key := range []string{"engine", "object", "recordTypeId", "indexes"} {
 			if !reflect.DeepEqual(item[key], following[key]) {
 				add("storage", id, "changed "+provider+" "+key, true)
@@ -566,6 +610,9 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 		}
 	}
 	for provider, item := range after {
+		if old != nil && before[provider] == nil {
+			add("storage", id, "added implementation "+provider, false)
+		}
 		previous := keyed(Rows(before[provider], "migrations"), "id")
 		following := keyed(Rows(item, "migrations"), "id")
 		for migration, record := range following {

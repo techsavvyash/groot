@@ -59,6 +59,28 @@ def check_ir(ir):
     assert {(r["method"], r["path"]["value"]) for r in ir["routes"]} == {("POST", PREVIEW), ("GET", PLANS)}
 
 
+def check_strict_input_diff(cli, source, env, snapshot):
+    """The two live transports below reject a removed field from an old client."""
+    command = [cli, "diff", "--json", "--fail-on", "breaking", "--base"]
+    unchanged = subprocess.check_output([*command, snapshot], cwd=source, env=env, timeout=90)
+    assert json.loads(unchanged) == {"breaking": False, "changes": []}, unchanged
+    old = json.loads(snapshot.read_text())
+    targets = {"route:invoices/preview", "tool:invoices/preview-plan"}
+    requests = {op["inputTypeId"] for op in old["routes"] + old["tools"] if op["id"] in targets}
+    for record in old["types"]:
+        if record["id"] in requests:
+            record["fields"].append({"name": "old_quantity", "typeId": record["fields"][0]["typeId"],
+                                     "optional": True, "nullable": False})
+    with TemporaryDirectory() as temporary:
+        baseline = Path(temporary) / "previous.json"
+        baseline.write_text(json.dumps(old))
+        result = subprocess.run([*command, baseline], cwd=source, env=env, capture_output=True, timeout=90)
+    assert result.returncode != 0 and result.stdout, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    flagged = {c["id"] for c in report["changes"] if c["breaking"] and c["change"] == "input.old_quantity removed"}
+    assert report["breaking"] and targets <= flagged, report
+
+
 def check_errors(entries, codes):
     assert {e["code"]: (e["message"], e["status"]) for e in entries} == {
         code: (MESSAGES[code], 503 if code == STORE else 400) for code in codes
@@ -253,7 +275,8 @@ class MCP:
             "content": [{"type": "text", "text": "Invalid request"}],
         }
         for bad in ({"units": 12}, {**valid, "units": 1.5}, {**valid, "units": None},
-                    {**valid, "units": "12"}, {**valid, "private_field": "do not echo"}):
+                    {**valid, "units": "12"}, {**valid, "private_field": "do not echo"},
+                    {**valid, "old_quantity": 12}):
             result = self.rpc("tools/call", name=TOOL, arguments=bad)
             assert result == invalid, result
         for token in ("12.00000000000000001", "1e-500", "0.999999999999999999", "1e500"):
@@ -298,6 +321,7 @@ def verify_memory(command, contracts):
         invalid = [{"quantity": q, "unit_price_paise": p}
                    for q, p in [(0, 1), (1, 0), (100001, 1), (1, 10**9 + 1), (1.5, 1)]]
         invalid.extend([{"quantity": 1}, {"quantity": 1, "unit_price_paise": 1, "unexpected": True}])
+        invalid.append({"quantity": 12, "unit_price_paise": 10000, "old_quantity": 12})
         for body in invalid:
             result = http(addr, PREVIEW, body, 422)
             assert result == {"code": "groot.invalid_request", "message": "Invalid request"}, result
@@ -433,6 +457,7 @@ def build(args, work, language):
     subprocess.run([args.cli, "build"], cwd=source, env=env, check=True)
     dist = source / "dist"
     check_ir(json.loads((dist / "groot/ir.json").read_text()))
+    check_strict_input_diff(args.cli, source, env, dist / "groot/ir.json")
     manifest = json.loads((dist / "groot/manifest.json").read_text())
     output = work / ("detached-" + language)
     shutil.copytree(dist / "app", output)

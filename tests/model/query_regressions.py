@@ -130,6 +130,19 @@ class QueryTests(unittest.TestCase):
         (self.app / "broken.json").write_text(json.dumps(self.snapshot()) + "\n{}\n")
         self.run_cli("diff", "--base", "broken.json", fail=True)
 
+    def test_analysis_coverage_regression(self):
+        before = self.snapshot()
+        before["incomplete"].remove("storage")
+        self.assertIn({"section": "analysis", "id": "storage", "change": "section became incomplete",
+                       "breaking": True}, self.diff(before, fail=True)["changes"])
+
+    def test_section_specific_ids(self):
+        self.run_cli("graph", "workflow", OPERATION, fail=True)
+        self.run_cli("impact", "port", OPERATION, fail=True)
+        self.run_cli("storage", "check", OPERATION, fail=True)
+        self.run_cli("storage", "check", fail=True)
+        self.assertIn("type:shop/Text", self.run_cli("context", "type:shop/Text")["items"])
+
     def test_diff_required_key_loses_default(self):
         before = self.snapshot()
         before["configuration"][0]["default"] = 10
@@ -270,6 +283,8 @@ export const Settings = Config.group("shop", {
         }]
         author(self.app, current)
         self.assertTrue(self.run_cli("storage", "check")["valid"])
+        self.assertTrue(self.run_cli("storage", "check", "port:shop/outbound/Journal")["valid"])
+        self.run_cli("storage", "check", OPERATION, fail=True)
         baseline = self.snapshot()
         current["storage"][0]["implementations"][0]["migrations"][0]["destructive"] = True
         author(self.app, current)
@@ -281,6 +296,7 @@ export const Settings = Config.group("shop", {
         original = migration.read_bytes()
         migration.write_text("-- changed")
         self.run_cli("storage", "check", fail=True)
+        self.run_cli("storage", "check", "port:shop/outbound/Journal", fail=True)
         migration.write_bytes(original)
         current["storage"][0]["atomicWith"] = ["host:http"]
         author(self.app, current)

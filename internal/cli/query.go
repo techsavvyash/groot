@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,6 +12,7 @@ import (
 	"github.com/techsavvyash/groot/internal/deployment"
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/fullmodel"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/live"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
@@ -123,11 +122,12 @@ func runQuery(command string, args []string) error {
 		}
 		return writeConfigJSON(graph)
 	case "impact":
-		kind, value := "operation", positional[0]
+		var id string
 		if len(positional) == 2 {
-			kind, value = "port", positional[1]
+			id, err = index.Resolve("port", positional[1])
+		} else {
+			id, err = index.ResolveAny(positional[0])
 		}
-		id, err := index.Resolve(kind, value)
 		if err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func runQuery(command string, args []string) error {
 		}
 		return writeConfigJSON(result)
 	case "context":
-		id, err := index.Resolve("operation", positional[0])
+		id, err := index.ResolveAny(positional[0])
 		if err != nil {
 			return err
 		}
@@ -212,9 +212,6 @@ func inspectSection(args []string) (bool, error) {
 		resolved, err := index.Resolve(kind, id)
 		if err != nil {
 			return true, err
-		}
-		if !strings.HasPrefix(resolved, kind+":") {
-			return true, fmt.Errorf("expected a %s identifier", kind)
 		}
 		item := index.Items[resolved]
 		if liveOnly {
@@ -443,54 +440,27 @@ func readBaselineBytes(source string, files []string) ([]byte, error) {
 
 func decodeBaseline(data []byte) (map[string]any, error) {
 	var model map[string]any
-	shape := json.NewDecoder(strings.NewReader(string(data)))
-	shape.UseNumber()
-	if err := strictJSON(shape); err != nil {
-		return nil, err
+	if err := irjson.Decode(data, &model); err != nil {
+		return nil, fmt.Errorf("invalid IR baseline: %w", err)
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&model); err != nil {
-		return nil, errors.New("invalid IR baseline JSON")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("baseline must contain one JSON document")
-	}
-	if err := fullmodel.Validate(model); err != nil {
-		return nil, err
-	}
-	return fullmodel.Normalize(model)
+	return fullmodel.NormalizeAndValidate(model)
 }
 
 func decodeWorkspaceBaseline(data []byte) (modelquery.Workspace, error) {
 	var workspace modelquery.Workspace
-	shape := json.NewDecoder(strings.NewReader(string(data)))
-	shape.UseNumber()
-	if err := strictJSON(shape); err != nil {
-		return workspace, err
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.UseNumber()
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&workspace); err != nil || workspace.Version != 1 || len(workspace.Services) == 0 {
+	if err := irjson.Decode(data, &workspace); err != nil || workspace.Version != 1 || len(workspace.Services) == 0 {
 		return workspace, errors.New("invalid workspace baseline, expected workspace inspect JSON")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return workspace, errors.New("baseline must contain one JSON document")
 	}
 	names, paths := map[string]bool{}, map[string]bool{}
 	for i := range workspace.Services {
 		service := &workspace.Services[i]
-		if !filepath.IsLocal(service.Path) || filepath.Clean(service.Path) != service.Path || paths[service.Path] {
+		if !modelquery.ValidServicePath(service.Path) || paths[service.Path] {
 			return workspace, errors.New("workspace baseline contains an invalid or duplicate service path")
 		}
 		paths[service.Path] = true
-		if err := fullmodel.Validate(service.Model); err != nil {
-			return workspace, fmt.Errorf("validate baseline service %s: %w", service.Path, err)
-		}
-		model, err := fullmodel.Normalize(service.Model)
+		model, err := fullmodel.NormalizeAndValidate(service.Model)
 		if err != nil {
-			return workspace, err
+			return workspace, fmt.Errorf("validate baseline service %s: %w", service.Path, err)
 		}
 		name := modelquery.Text(model, "name")
 		if names[name] {
@@ -500,36 +470,6 @@ func decodeWorkspaceBaseline(data []byte) (modelquery.Workspace, error) {
 		service.Model = model
 	}
 	return workspace, nil
-}
-
-// strictJSON rejects duplicate object keys before the schema sees a map.
-func strictJSON(decoder *json.Decoder) error {
-	token, err := decoder.Token()
-	if err != nil {
-		return errors.New("invalid IR baseline JSON")
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return nil
-	}
-	seen := map[string]bool{}
-	for decoder.More() {
-		if delim == '{' {
-			key, err := decoder.Token()
-			name, ok := key.(string)
-			if err != nil || !ok || seen[name] {
-				return errors.New("invalid or duplicate IR baseline object member")
-			}
-			seen[name] = true
-		}
-		if err := strictJSON(decoder); err != nil {
-			return err
-		}
-	}
-	if _, err := decoder.Token(); err != nil {
-		return errors.New("invalid IR baseline JSON")
-	}
-	return nil
 }
 
 func inspectLiveOperation(model modelquery.Record, id string, operation modelquery.Record) error {
