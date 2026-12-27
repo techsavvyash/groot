@@ -381,20 +381,26 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	revision.target = &url.URL{Scheme: "http", Host: address}
 	readyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	client := http.Client{Timeout: 300 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}}
+	// Liveness alone does not mean this revision can serve requests. Use the
+	// whole startup budget so slower dependency probes can complete. Never
+	// accept a redirect to another listener as evidence of local readiness.
+	client := http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-readyCtx.Done():
-			return fail(errors.New("candidate did not become healthy"))
+			return fail(errors.New("candidate did not become ready"))
 		case <-revision.done:
 			if revision.failure == nil {
-				return fail(errors.New("candidate exited before becoming healthy"))
+				return fail(errors.New("candidate exited before becoming ready"))
 			}
-			return fail(fmt.Errorf("candidate exited before becoming healthy: %w", revision.failure))
+			return fail(fmt.Errorf("candidate exited before becoming ready: %w", revision.failure))
 		case <-ticker.C:
-			request, _ := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+address+"/healthz", nil)
+			request, _ := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+address+"/readyz", nil)
 			response, err := client.Do(request)
 			if err != nil {
 				continue
@@ -404,7 +410,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 			if response.StatusCode == http.StatusOK {
 				select {
 				case <-revision.done:
-					return fail(errors.New("candidate exited after its health response"))
+					return fail(errors.New("candidate exited after its readiness response"))
 				default:
 					return revision, nil
 				}

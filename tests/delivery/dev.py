@@ -88,7 +88,23 @@ def exercise(cli, work, lang):
                        else 'throw new Error("candidate unavailable")')
             rule.write_text(updated + "\n" + startup + "\n")
             until(lambda v, logs: still_healthy(v, logs, 2), "candidate startup failure")
+            bootstrap = app / ("internal/bootstrap/application.go" if go else "src/bootstrap/application.ts")
+            pristine = bootstrap.read_text()
+            if go:
+                waiting = pristine.replace("package bootstrap", 'package bootstrap\nimport "context"', 1)
+                waiting = waiting.replace(
+                    "groot.Application{", "groot.Application{Readiness: []groot.ReadyCheck{"
+                    "func(context.Context) error { return context.DeadlineExceeded }},", 1)
+            else:
+                waiting = 'import { Effect } from "effect"\n' + pristine.replace(
+                    "Groot.application({", 'Groot.application({ readiness: [Effect.fail("not ready")],', 1)
+            # A live process with an unavailable dependency must never replace
+            # the active revision, even if it responds 200 to /healthz.
+            bootstrap.write_text(waiting)
             rule.write_text(updated)
+            until(lambda v, logs: still_healthy(v, logs, 3) and "candidate did not become ready" in logs,
+                  "dependency not ready")
+            bootstrap.write_text(pristine)
             until(lambda v, _: v == "new-parcel", "recovery after edit")
             assert rule.read_text() == updated, "supervisor overwrote edited business logic"
             assert "activated a healthy revision" in logfile.read_text()
@@ -106,7 +122,7 @@ def exercise(cli, work, lang):
         check.settimeout(1)
         assert check.connect_ex(("127.0.0.1", port)) != 0, "dev listener still open"
     assert not list(work.glob(".groot-stage-*")), "orphaned build stage"
-    print(lang, "dev reload survived compiler and startup failure, activated a healthy revision and stopped", flush=True)
+    print(lang, "dev reload survived compiler, startup and readiness failure, activated a healthy revision and stopped", flush=True)
 
 
 def main():
