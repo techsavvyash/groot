@@ -1,6 +1,7 @@
 package fullmodel
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -9,6 +10,76 @@ import (
 
 	"github.com/techsavvyash/groot/internal/irjson"
 )
+
+// Fuzz whole module declarations and fragments inside otherwise valid
+// documents. Exercise the YAML reader, ownership checks and enrichment
+// without needing a checkout or writing every mutation to disk.
+func FuzzAuthoredDocument(f *testing.F) {
+	for _, seed := range []struct {
+		mode byte
+		data string
+	}{
+		{0, "version: 2\n"},
+		{0, "version: 2\ncovers: [events]\nevents: []\n"},
+		{0, "version: 2\nversion: 2\n"}, {0, "version: 2\n---\n{}"},
+		{0, "version: 2\ntypes: &t []\nevents: *t"},
+		{1, "[]"}, {1, "[{id: type:shop/A, moduleId: module:shop, space: domain, kind: scalar}]"},
+		{2, "timeoutMs: 42"}, {2, "moduleId: module:foreign"}, {2, "source: {line: 4}"},
+		{3, "[storage, workflows]"}, {3, "[events, events]"},
+		{4, "fields: [{name: total, typeId: type:shop/A, optional: true, nullable: false}]"},
+	} {
+		f.Add(seed.mode, []byte(seed.data))
+	}
+	f.Fuzz(func(t *testing.T, mode byte, data []byte) {
+		if len(data) > 8192 {
+			return
+		}
+		switch mode % 5 {
+		case 1:
+			data = append([]byte("version: 2\ntypes: "), data...)
+		case 2:
+			data = append([]byte("version: 2\noperations:\n  - id: operation:shop/pay\n    "), data...)
+		case 3:
+			data = append([]byte("version: 2\nstorage: []\nworkflows: []\ncovers: "), data...)
+		case 4:
+			data = append([]byte("version: 2\ntypes:\n  - id: type:shop/A\n    moduleId: module:shop\n    space: domain\n    kind: record\n    "), data...)
+		}
+		const path = "internal/shop/groot.model.yaml"
+		merge := func(input []byte) ([]byte, error) {
+			model := row{
+				"modules":    []any{row{"id": "module:shop", "evidence": "native"}},
+				"operations": []any{row{"id": "operation:shop/pay", "moduleId": "module:shop", "kind": "operation", "evidence": "native"}},
+			}
+			missing := map[string]bool{}
+			for _, section := range authoredSections {
+				if model[section] == nil {
+					model[section] = []any{}
+					missing[section] = true
+				}
+			}
+			coverage := coverageClaims{}
+			if err := mergeAuthored(model, input, path, "shop", missing, coverage); err != nil {
+				return nil, err
+			}
+			op := rows(model, "operations")[0]
+			if op["moduleId"] != "module:shop" || op["evidence"] != "native" || op["source"] != nil {
+				t.Fatal("authored data changed the native operation's owner or evidence")
+			}
+			return canonical(t, []any{model, missing, coverage}), nil
+		}
+		first, err := merge(data)
+		again, nextErr := merge(data)
+		if errorText(err) != errorText(nextErr) || !bytes.Equal(first, again) {
+			t.Fatal("authored model merge was nondeterministic")
+		}
+		if err == nil {
+			second := bytes.Join([][]byte{data, []byte("\n---\nversion: 2\n")}, nil)
+			if _, err := merge(second); err == nil {
+				t.Fatal("accepted an appended YAML document")
+			}
+		}
+	})
+}
 
 func authoredBound(token string) (any, error) {
 	doc := `version: 2

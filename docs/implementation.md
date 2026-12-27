@@ -55,13 +55,15 @@ python3 tests/conformance/mutations.py --seed 247590
 
 The [schema mutation test](https://github.com/techsavvyash/groot/blob/main/tests/conformance/mutations.py) edits each location in the public examples. It verifies that the compiler accepts the original fixtures and rejects each edit that Python's independent JSON Schema validator rejects. Change the seed to explore another repeatable set.
 
-The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, model, query, CLI and Go projection packages. Each run stops on failure. Go prints the reproducer command and normally saves a minimized input under the affected package's `testdata/fuzz` directory. Preserve a failing input or turn it into a small regression test before fixing the implementation. Run the reproducer, the full package tests and the affected fuzz target again.
+The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, model, query, CLI and Go projection packages. Go spends time shrinking inputs that reach new code, even when the check passes. The runner gives each reduction two seconds so short campaigns can keep exploring. Set `GROOT_FUZZ_MINIMIZE=60s` to allow more time for shrinking.
+
+Each run stops on failure. Go prints the reproducer command and normally saves a minimized input under the affected package's `testdata/fuzz` directory. Preserve a failing input or turn it into a small regression test before fixing the implementation. Run the reproducer, the full package tests and the affected fuzz target again.
 
 | Boundary | What the tests check |
 | --- | --- |
-| JSON, YAML and exact numbers | Reject ambiguous keys and malformed Unicode. Compare decimal bounds with an independent rational calculation. An accepted number must survive serialization without changing value. |
+| JSON, YAML and exact numbers | Reject ambiguous keys, malformed Unicode and appended documents. Mutate entire module declarations and check that enrichment preserves native ownership. Compare decimal bounds with an independent rational calculation. An accepted number must survive serialization without changing value. |
 | Provider and application snapshots | Mutate published Go and Effect examples. Require deterministic validation, stable repeated builds and unchanged inputs. Compare the public schema with compiler acceptance for both versions. |
-| Native compiler responses | Reject conflicting project headers, configuration and null inventories. Compare the TypeScript startup check against full validation so malformed diagnostics cannot hide errors. |
+| Native compiler responses | Reject conflicting project headers, configuration and null inventories. Compare the TypeScript startup check against full validation so malformed diagnostics cannot hide errors. Check project identity before caching plans, reloading a service or comparing staged Git source. |
 | Native type extraction | Project recursive Go types and mutate 64 seeded TypeScript HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |
 | Workflows and graphs | Check transaction state on every generated path. Compare reverse impact against an independent transitive closure. |
 | Compatibility | Compare old and new request domains, response guarantees, shared recursive types, workspace registrations and release decisions. Verify both Books applications against a simulated older client. |
