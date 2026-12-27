@@ -62,6 +62,12 @@ export const Metadata = {
 
 The runtime resolves addresses before provider acquisition and checks their syntax and uniqueness. Use [configuration](configuration.md) to declare the setting and supply environment-specific values. Keep secrets and reloadable settings out of public addresses.
 
+### JSON inputs
+
+[Books Preview](books-preview.md) shows how to keep a stricter request contract across both hosts. Use `httpx.JSONInt64` on a Go HTTP field to accept integer-valued JSON numbers in decimal and exponent notation. The preview DTO checks its exact wire keys locally. Other Huma applications in the process keep their own casing behavior.
+
+For an Effect payload, `strictInput: true` rejects unknown fields. Set `validationStatus: 422` to distinguish input schema errors from malformed JSON (400), large requests (413) and unsupported media types (415). Application JSON and vendor `+json` types are accepted. The HTTP adapter checks direct `Schema.Int` fields on request objects for fractions that would round to integers in JavaScript. MCP checks these fields on typed tool argument objects over both HTTP and stdio. An inexact quantity fails before the business handler runs. Other numeric types and strings retain their declared handling. For interoperability, send integer literals within the safe range. Nested values in Effect use native decoding.
+
 ## Public failures
 
 Generate a module catalog and explicit error definitions when an operation needs public failures.
@@ -77,7 +83,7 @@ The Go catalog binds sentinels to codes and safe messages. A handler explicitly 
 
 | Condition | HTTP | MCP outcome |
 | --- | --- | --- |
-| Invalid input | Validation response | Rejected request or tool result |
+| Invalid input | Validation response | Invalid argument objects return `isError` and `groot.invalid_request`. A non-object `arguments` value is a protocol error. |
 | Declared invalid fault | 400 with declared safe code and message | Rejected tool result |
 | Declared unavailable fault | 503 with declared safe code and message | Failed tool result |
 | Unexpected or undeclared fault | 500 with a generic message | Generic tool failure |

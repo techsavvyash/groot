@@ -2,6 +2,16 @@
 
 [Go](go) and [Effect TypeScript](typescript) implement the same read-only invoice and payment-plan preview. Both start with an in-memory catalog and can select PostgreSQL. Both expose HTTP, MCP over HTTP and MCP over stdio.
 
+## Compare fresh projects automatically
+
+After [installing Groot](../../docs/quickstart.md), run this command at the repository root with Python 3.9+, Go and Node.js installed.
+
+```sh
+python3 tests/books/parity.py --cli "$(command -v groot)"
+```
+
+It creates temporary services, builds them, compares their public results over loopback and shuts them down. To keep a pair of projects, follow the steps below.
+
 ## Scaffold two independent projects
 
 With the [Groot CLI installed](../../docs/quickstart.md), run these commands in a fresh directory.
@@ -11,7 +21,7 @@ groot new books-go --lang go --template books
 groot new books-ts --lang typescript --template books
 ```
 
-Open a terminal in each project. Run `groot dev` inside `books-go` and `GROOT_ADDR=127.0.0.1:8081 groot dev` inside `books-ts`. Once both are ready, run the comparison from the Groot repository root with Node.js 24 or later.
+Open a terminal in each project. Run `groot dev` inside `books-go` and `GROOT_ADDR=127.0.0.1:8081 groot dev` inside `books-ts`. Once both are ready, run the comparison from the Groot repository root with Node.js 22.19 or later.
 
 ```sh
 node examples/books/compare.mjs

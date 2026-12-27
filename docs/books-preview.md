@@ -8,6 +8,16 @@ A customer orders twelve items at ₹100 each. HTTP quotes ₹1,140 after a 5% d
 
 This chapter runs the same microservice in [Go](https://github.com/techsavvyash/groot/tree/main/examples/books/go) and [Effect TypeScript](https://github.com/techsavvyash/groot/tree/main/examples/books/typescript). Each service is independent. Previewing a price or a schedule never issues an invoice, takes a payment or changes a ledger. You can run every example through section 5 without a database.
 
+## Try both in one command
+
+With [Groot installed](quickstart.md), run this from the Groot checkout. It requires Python 3.9 or newer and the Go and Node.js toolchains.
+
+```sh
+python3 tests/books/parity.py --cli "$(command -v groot)"
+```
+
+The command scaffolds both projects in a temporary directory, builds them and runs their packaged services on free loopback ports. It sends real requests over HTTP and both MCP transports, compares totals and closes the services. It removes the temporary projects on exit. Use the next steps to keep your own editable copies.
+
 ## 1. Start both services
 
 [Install Groot](quickstart.md) once. Run these commands in a directory where you want two new projects.
@@ -34,7 +44,7 @@ cd books-ts
 GROOT_ADDR=127.0.0.1:8081 groot dev
 ```
 
-The local examples have no access policy. Keep them on loopback. After both report ready, run the [comparison client](https://github.com/techsavvyash/groot/blob/main/examples/books/compare.mjs) from a Groot checkout with Node.js 24 or later.
+The local examples have no access policy. Keep them on loopback. After both report ready, run the [comparison client](https://github.com/techsavvyash/groot/blob/main/examples/books/compare.mjs) from a Groot checkout with Node.js 22.19 or later.
 
 ```sh
 node examples/books/compare.mjs
@@ -92,7 +102,17 @@ The preview response has three integer fields.
 
 The independent GET handler returns `{"counts":[1,3]}`. The POST operation belongs to the invoices controller. Look in `adapters/inbound/httpapi` in Go or `adapters/inbound/http` in Effect for methods, paths, schemas and handlers.
 
-Try zero for `quantity`. Both hosts reject the body with HTTP 422 and `{"code":"groot.invalid_request","message":"Invalid request"}`. Storage failure on the list operation returns HTTP 503 with code `invoices.plan_store_unavailable`. Pricing remains available when a running service loses access to the catalog.
+Try zero for `quantity`. Both hosts return HTTP 422 and `{"code":"groot.invalid_request","message":"Invalid request"}`. Field names are case-sensitive. The preview accepts `12`, `12.0` and `1.2e1` as twelve units. It rejects `12.00000000000000001`, even though a normal JavaScript parser would round this to twelve.
+
+| Input or failure | HTTP status | Code |
+| --- | --- | --- |
+| Empty or malformed JSON | 400 | `groot.invalid_request` |
+| Body over the default 1 MiB limit | 413 | `groot.invalid_request` |
+| A `text/plain` body | 415 | `groot.invalid_request` |
+| Missing, extra, fractional or out-of-range values | 422 | `groot.invalid_request` |
+| Unavailable catalog on the list operation | 503 | `invoices.plan_store_unavailable` |
+
+Pricing remains available when a running service loses access to the catalog.
 
 Inspect `/openapi.json` on each host. Compare it with the exported [Go OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books/go/api/openapi.json) or [Effect OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/api/openapi.json). Your project name appears in the API title.
 
@@ -113,6 +133,8 @@ The tool returns this structured content.
 ```
 
 The payments controller in `adapters/inbound/mcp` converts the tool arguments, calls `Preview`, then asks `PlanSplitter` to split the total. Choosing two payments against the default catalog returns `isError: true` and `_meta["groot.dev/code"]` equal to `invoices.plan_unavailable`. The public [Go tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books/go/api/mcp.json) and [Effect tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/api/mcp.json) include the declared failures.
+
+Try omitting `units` from the argument object. Both services return a tool error with code `groot.invalid_request` and no structured payment schedule. JSON-RPC expects `arguments` to be an object. An array fails with code `-32602`. These checks run over both HTTP and stdio.
 
 ## 5. Change the application
 

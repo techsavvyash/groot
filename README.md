@@ -19,7 +19,13 @@ The installed CLI and language tools move together under the prefix. The source 
 
 ## Compare a working service in two languages
 
-[Books Preview](docs/books-preview.md) calculates invoice totals and splits them into instalments. Run these commands outside the checkout after installing Groot.
+[Books Preview](docs/books-preview.md) calculates invoice totals and splits them into instalments. After installing Groot, run this from the Groot checkout with Python 3.9+. It scaffolds two temporary projects, builds them, compares their HTTP and MCP results and cleans up on exit.
+
+```sh
+python3 tests/books/parity.py --cli "$(command -v groot)"
+```
+
+To keep editable projects, run these commands outside the checkout.
 
 ```sh
 groot templates

@@ -113,7 +113,9 @@ groot runtime update --expect ID
 
 Substitute the returned plan ID. An incompatible runtime interface version, edited pinned file or stale plan prevents the update. The preview stages the new runtime and checks a native build or typecheck before listing changes. A different toolkit revision with a compatible runtime interface can inspect the existing bundle. The toolkit revision records where the files came from.
 
-For TypeScript, reinstall the reviewed dependencies with `npm ci`. Run `groot wire`, `groot check`, `groot test`, `groot build` and `groot doctor`. Review the complete diff. To roll back, restore the tested application revision with its runtime files and dependency locks, select the earlier toolkit and repeat the checks. A runtime upgrade does not migrate a database.
+For TypeScript, reinstall the reviewed dependencies with `npm ci`. Run `groot wire`. For tracked APIs, run `groot contracts check`. If it reports drift, run `groot contracts export` and review `git diff -- api` before accepting the new contract. For example, the [Books preview](books-preview.md) now documents the 413 and 415 responses in both languages.
+
+Run `groot check`, `groot test`, `groot build` and `groot doctor`. Review the complete diff. To roll back, restore the tested application revision with its runtime files and dependency locks, select the earlier toolkit and repeat the checks. A runtime upgrade does not migrate a database.
 
 ## What the CLI verifies
 
