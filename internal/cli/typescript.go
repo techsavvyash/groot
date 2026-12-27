@@ -138,7 +138,7 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch
 	// script banner is invalid on a JSON-RPC stream.
 	build := exec.Command("npm", "run", "build")
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
-	if err := build.Run(); err != nil {
+	if err := guardTypeScriptScript("build", build.Run); err != nil {
 		return fmt.Errorf("npm run build: %w", err)
 	}
 	if action == "build" {
@@ -213,6 +213,7 @@ func reviewTrackedTypeScript(manifest project.Manifest) (modelEvidence, error) {
 
 func checkTypeScript(asJSON bool, evidence modelEvidence) error {
 	diagnostics := []typeScriptDiagnostic{}
+	var inputErr error
 	if evidence.review != nil {
 		diagnostics = evidence.review.Diagnostics
 	} else {
@@ -246,15 +247,40 @@ func checkTypeScript(asJSON bool, evidence modelEvidence) error {
 		}
 	}
 	if len(diagnostics) == 0 {
-		data, err := exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput()
-		if err != nil {
+		var data []byte
+		var nativeErr error
+		err := guardTypeScriptScript("typecheck", func() error {
+			data, nativeErr = exec.Command("npm", "run", "--silent", "typecheck").CombinedOutput()
+			return nativeErr
+		})
+		if nativeErr != nil {
 			diagnostics = append(diagnostics, nativeTypeScriptDiagnostics(string(data))...)
+		} else if err != nil {
+			inputErr = err
+			d := typeScriptDiagnostic{Rule: "GRT100", Remediation: err.Error()}
+			var change *scriptInputChange
+			if errors.As(err, &change) {
+				d.File = change.path
+				switch {
+				case change.path == "api/"+contractOpenAPI, change.path == "api/"+contractTools:
+					d.Rule = "GRT401"
+				case filepath.Base(change.path) == "groot.model.yaml":
+					d.Rule = "GRT301"
+					if modelErr := checkAuthoredModelAt(".", "typescript"); modelErr != nil {
+						inputErr = fmt.Errorf("%w: %w", err, modelErr)
+						d.Remediation = inputErr.Error()
+					}
+				}
+			}
+			diagnostics = append(diagnostics, d)
 		}
 	}
 	if asJSON {
 		if err := json.NewEncoder(os.Stdout).Encode(diagnostics); err != nil {
 			return err
 		}
+	} else if inputErr != nil {
+		return fmt.Errorf("%s: %w", diagnostics[0].Rule, inputErr)
 	} else {
 		for _, d := range diagnostics {
 			fmt.Fprintf(os.Stderr, "%s %s:%d:%d %s\n", d.Rule, d.File, d.Line, d.Column, d.Message)
@@ -265,6 +291,9 @@ func checkTypeScript(asJSON bool, evidence modelEvidence) error {
 		}
 	}
 	if len(diagnostics) > 0 {
+		if inputErr != nil {
+			return inputErr
+		}
 		return fmt.Errorf("groot checks failed (%d)", len(diagnostics))
 	}
 	return nil

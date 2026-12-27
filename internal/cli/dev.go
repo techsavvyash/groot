@@ -608,6 +608,21 @@ func devNativeSource(path, language string) bool {
 }
 
 func devFingerprint(dir, configDirectory string) (string, error) {
+	hash := sha256.New()
+	err := walkBuildInputs(dir, configDirectory, func(_ *os.Root, path string, entry fs.DirEntry) error {
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%s\x00%d\x00%d\n", path, info.Size(), info.ModTime().UnixNano())
+		return nil
+	})
+	return hex.EncodeToString(hash.Sum(nil)), err
+}
+
+// Keep the cheap development poll and the content checks around project
+// scripts on the same set of inputs. Deployment values are excluded.
+func walkBuildInputs(dir, configDirectory string, visit func(*os.Root, string, fs.DirEntry) error) error {
 	language := "go"
 	if manifest, err := project.Load(dir); err == nil {
 		configDirectory = manifest.Config.Directory
@@ -615,15 +630,14 @@ func devFingerprint(dir, configDirectory string) (string, error) {
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer root.Close()
 	settings, err := devSettings(root, configDirectory, language)
 	if err != nil {
-		return "", err
+		return err
 	}
-	hash := sha256.New()
-	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+	return fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -649,14 +663,8 @@ func devFingerprint(dir, configDirectory string) (string, error) {
 		if entry.IsDir() || !devBuildInput(path) {
 			return nil
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(hash, "%s\x00%d\x00%d\n", path, info.Size(), info.ModTime().UnixNano())
-		return nil
+		return visit(root, path, entry)
 	})
-	return hex.EncodeToString(hash.Sum(nil)), err
 }
 
 func devBuildInput(path string) bool {
@@ -681,6 +689,8 @@ func devBuildInput(path string) bool {
 		return strings.HasPrefix(path, ".groot/runtime/")
 	case ".yaml":
 		return name == "groot.model.yaml"
+	case ".sql":
+		return strings.HasPrefix(path, "migrations/")
 	default:
 		return false
 	}

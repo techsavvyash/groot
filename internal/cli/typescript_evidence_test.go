@@ -153,6 +153,82 @@ func TestTypeScriptReviewRejectsIncompleteEvidence(t *testing.T) {
 	}
 }
 
+func TestTypeScriptScriptCannotInvalidateReview(t *testing.T) {
+	for _, tc := range []struct {
+		command, script, input, rule string
+	}{
+		{"check", "typecheck", "contract", "GRT401"},
+		{"check", "typecheck", "addition", "GRT100"},
+		{"check", "typecheck", "1", "GRT301"},
+		{"check", "typecheck", "output", ""},
+		{"build", "typecheck", "contract", "GRT401"},
+		{"run", "typecheck", "contract", "GRT401"},
+		{"run", "build", "contract", "GRT401"},
+	} {
+		t.Run(tc.command+"/"+tc.script+"/"+tc.input, func(t *testing.T) {
+			f := reviewedFixture(t, "version: 2\n")
+			f.response(t, "review-contracts", reviewPayload("[]", "[]"))
+			f.response(t, "model", evidenceModel("[]"))
+			t.Setenv("GROOT_TEST_EVIDENCE_"+strings.ToUpper(tc.script)+"_WRITE", tc.input)
+			args := []string{tc.command}
+			if tc.command == "check" {
+				args = append(args, "--json")
+			}
+			out, err := runEvidenceCommand(t, args...)
+			if tc.rule == "" {
+				if err != nil || strings.TrimSpace(string(out)) != "[]" {
+					t.Fatalf("ignored output blocked the check: %s, %v", out, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.script+" changed a checked input") {
+				t.Fatalf("a script invalidated the review: %s, %v", out, err)
+			}
+			if tc.command == "check" {
+				var rows []typeScriptDiagnostic
+				if json.Unmarshal(out, &rows) != nil || len(rows) != 1 || rows[0].Rule != tc.rule || rows[0].File == "" {
+					t.Fatalf("wanted a located %s error: %s", tc.rule, out)
+				}
+			} else if len(out) != 0 {
+				t.Fatalf("unexpected output on the service stream: %s", out)
+			}
+			if tc.script == "build" {
+				f.expectCalls(t, "review-contracts", "config", "typecheck", "build")
+			}
+		})
+	}
+}
+
+func TestScriptChecksContentAndExcludesDeploymentSettings(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("GROOT_CONFIG_DIRECTORY", "src/domain")
+	writeDevFixture(t, ".", "groot.yaml", "version: 1\nname: books\nlanguage: typescript\n")
+	writeDevFixture(t, ".", "src/domain/price.ts", "total / 20")
+	writeDevFixture(t, ".", "migrations/001.sql", "select 1")
+	if err := guardTypeScriptScript("typecheck", func() error {
+		writeDevFixture(t, ".", "src/domain/local.yaml", "override")
+		writeDevFixture(t, ".", ".env", "secret")
+		writeDevFixture(t, ".", "node_modules/tool/index.js", "installed")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"src/domain/price.ts", "migrations/001.sql"} {
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = guardTypeScriptScript("build", func() error {
+			writeDevFixture(t, ".", file, strings.Repeat("x", int(info.Size())))
+			return os.Chtimes(file, info.ModTime(), info.ModTime())
+		})
+		if err == nil || !strings.Contains(err.Error(), "build changed a checked input: "+file) {
+			t.Fatalf("unchanged timestamps obscured an edit to %s: %v", file, err)
+		}
+	}
+}
+
 func TestTypeScriptStdioDevReadsFreshEvidenceAfterWiring(t *testing.T) {
 	fixture := startTypeScriptEvidenceFixture(t, "version: 2\n")
 	fixture.response(t, "model", evidenceModel("[]"))
@@ -208,6 +284,7 @@ func startTypeScriptEvidenceFixture(t *testing.T, authored string) typeScriptEvi
 	t.Setenv("GROOT_MCP_ENABLED", "true")
 	t.Setenv("GROOT_TEST_EVIDENCE_TYPECHECK_FAIL", "")
 	t.Setenv("GROOT_TEST_EVIDENCE_TYPECHECK_WRITE", "")
+	t.Setenv("GROOT_TEST_EVIDENCE_BUILD_WRITE", "")
 	dir := t.TempDir()
 	project := filepath.Join(dir, "project")
 	framework := filepath.Join(dir, "framework")
@@ -249,11 +326,20 @@ esac
 `,
 		"npm": `#!/bin/sh
 set -eu
+if [ "$1 $2" = "run build" ]; then
+  echo build >> "$GROOT_TEST_EVIDENCE/calls"
+  [ "$GROOT_TEST_EVIDENCE_BUILD_WRITE" = contract ]
+  echo '{}' > api/openapi.json
+  exit 0
+fi
 [ "$1 $2 $3" = "run --silent typecheck" ]
 echo typecheck >> "$GROOT_TEST_EVIDENCE/calls"
-if [ "$GROOT_TEST_EVIDENCE_TYPECHECK_WRITE" = 1 ]; then
-  echo 'version: 1' > src/modules/shop/groot.model.yaml
-fi
+case "$GROOT_TEST_EVIDENCE_TYPECHECK_WRITE" in
+  1) echo 'version: 1' > src/modules/shop/groot.model.yaml ;;
+  contract) echo '{}' > api/openapi.json ;;
+  addition) echo 'export {}' > src/added.ts ;;
+  output) mkdir -p dist; echo 'export {}' > dist/index.js; echo state > tsconfig.tsbuildinfo ;;
+esac
 if [ "$GROOT_TEST_EVIDENCE_TYPECHECK_FAIL" = 1 ]; then
   echo 'src/index.ts(1,2): error TS2322: failure'
   exit 1
