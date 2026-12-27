@@ -189,7 +189,7 @@ func inspectOfflineSource(root *os.Root, stage string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	framework, err := toolkit.Find("")
+	framework, err := toolkit.FindOffline(manifest.Language)
 	if err != nil {
 		return nil, err
 	}

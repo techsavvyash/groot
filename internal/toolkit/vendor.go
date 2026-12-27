@@ -61,7 +61,7 @@ func Vendor(project, framework, language string) error {
 			return errors.New("invalid TypeScript storage runtime directory")
 		}
 	}
-	meta := bundle{Version: 1, Toolkit: Revision, Language: language, ABI: RuntimeABI, Files: map[string]string{}}
+	meta := bundle{Version: 1, Toolkit: CurrentRevision(), Language: language, ABI: RuntimeABI, Files: map[string]string{}}
 	var changes []filetree.Change
 	for _, path := range slices.Sorted(maps.Keys(content)) {
 		file, err := filetree.Read(root, path)

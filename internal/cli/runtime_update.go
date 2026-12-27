@@ -42,7 +42,7 @@ func runRuntime(args []string) error {
 	if err != nil {
 		return err
 	}
-	framework, err := toolkit.Find("")
+	framework, err := toolkit.FindForLanguage("", manifest.Language)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func runRuntime(args []string) error {
 }
 
 func updateRuntime(root *os.Root, manifest project.Manifest, framework string, options planOptions) (runtimeUpdate, error) {
-	plan := runtimeUpdate{Version: 1, ToolkitRevision: toolkit.Revision, RuntimeABI: toolkit.RuntimeABI, Files: []planning.Edit{}}
+	plan := runtimeUpdate{Version: 1, ToolkitRevision: toolkit.CurrentRevision(), RuntimeABI: toolkit.RuntimeABI, Files: []planning.Edit{}}
 	stage, before, err := stageProject(root.Name(), root, manifest.Config.Directory)
 	if err != nil {
 		return plan, err

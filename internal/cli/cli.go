@@ -323,10 +323,6 @@ func newProject(args []string) error {
 		return err
 	}
 	pin := options.pinRuntime || options.framework == "" && os.Getenv("GROOT_FRAMEWORK") == ""
-	framework, err := toolkit.Find(options.framework)
-	if err != nil {
-		return err
-	}
 	if options.language == "typescript" && options.module != "" {
 		return errors.New("--module applies to Go projects")
 	}
@@ -335,6 +331,10 @@ func newProject(args []string) error {
 	}
 	if !applicationDirectory.MatchString(options.name) {
 		return errors.New("project name must be lower-case kebab-case")
+	}
+	framework, err := toolkit.FindForLanguage(options.framework, options.language)
+	if err != nil {
+		return err
 	}
 	if options.template != "" {
 		app := planning.Application{Name: options.name, Language: options.language, Module: options.module, Template: options.template}

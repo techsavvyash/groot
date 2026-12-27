@@ -22,7 +22,7 @@ import (
 const typeScriptRuntime = "@groot/typescript-runtime"
 
 func typeScriptFramework(root string) (string, error) {
-	root, err := toolkit.Find(root)
+	root, err := toolkit.FindForLanguage(root, "typescript")
 	if err != nil {
 		return "", err
 	}
@@ -82,7 +82,7 @@ func newTypeScriptProject(parent, name, framework string, pin bool) error {
 			return err
 		}
 	}
-	return runNativeCommand(dir, "npm", "install", "--ignore-scripts", "--no-fund", "--no-audit")
+	return runNativeCommand(dir, "npm", "install", "--include=dev", "--ignore-scripts", "--no-fund", "--no-audit")
 }
 
 func generateTypeScript(kind, target string) error {

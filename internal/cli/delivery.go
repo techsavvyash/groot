@@ -18,15 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func cliVersion() string {
-	if toolkit.Revision != "" {
-		return "0.0.0+" + toolkit.Revision
-	}
-	if info, ok := runtimeDebug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return info.Main.Version
-	}
-	return "0.0.0-dev"
-}
+func cliVersion() string { return toolkit.Version() }
 
 func runVersion(args []string) error {
 	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
@@ -36,7 +28,7 @@ func runVersion(args []string) error {
 		fmt.Printf("groot %s (IR 1.0, 2.0; TypeScript protocol %d)\n", cliVersion(), backendprotocol.Version)
 		return nil
 	}
-	return writeConfigJSON(map[string]any{"cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}, "typescriptProtocolVersion": backendprotocol.Version, "toolkitRevision": toolkit.Revision, "runtimeABI": toolkit.RuntimeABI})
+	return writeConfigJSON(map[string]any{"cliVersion": cliVersion(), "irVersions": []string{"1.0", "2.0"}, "typescriptProtocolVersion": backendprotocol.Version, "toolkitRevision": toolkit.CurrentRevision(), "runtimeABI": toolkit.RuntimeABI})
 }
 
 func runtimeVersion(manifest project.Manifest) (string, error) {

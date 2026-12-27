@@ -41,7 +41,7 @@ func Read(dir, language string) ([]config.Definition, error) {
 }
 
 func readTypeScript(dir string) ([]config.Definition, error) {
-	root, err := toolkit.Find("")
+	root, err := toolkit.FindForLanguage("", "typescript")
 	if err != nil {
 		return nil, err
 	}

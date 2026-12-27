@@ -6,16 +6,41 @@ title: "01 · Quickstart"
 
 ## Install Groot
 
-Install the CLI and both language tools together on Unix. Have Git, Go 1.25 or newer, Node.js 22.19 or newer, npm and tar available. Run the installer from a [Groot checkout](https://github.com/techsavvyash/groot). It builds the specified committed revision. You can replace `HEAD` with a reviewed commit ID.
+Choose one of the following commands. Both install a single executable with the same starters and runtime sources. You can run either command outside a Groot checkout.
+
+### Using curl
+
+The installer supports macOS and Linux on arm64 and x86-64.
 
 ```sh
-git clone https://github.com/techsavvyash/groot.git
-./groot/scripts/install.sh --prefix "$HOME/.local" --revision HEAD
-export PATH="$HOME/.local/bin:$PATH"
-groot version --json
+curl -fsSL https://groot-docs.vercel.app/install.sh | sh
 ```
 
-Keep `bin/groot` and `lib/groot` together under the prefix. After installation the source checkout is optional. To change the installed revision, rerun the installer with a different `--revision`. Verify the selected toolkit with `groot version --json`.
+The [installer](https://github.com/techsavvyash/groot/blob/main/scripts/install-binary.sh) checks the [release binary](https://github.com/techsavvyash/groot/releases/latest) with `sha256sum` or `shasum` before installing it. It looks for a writable directory on your PATH in this order — `~/.local/bin`, `~/go/bin`, then `/usr/local/bin`. It falls back to `~/.local/bin` and prints the PATH command if needed. Set `GROOT_INSTALL_DIR` in the environment of `sh` to choose another directory. No shell profile is edited.
+
+### Using Go
+
+With Go 1.25 or newer, run the following command.
+
+```sh
+go install github.com/techsavvyash/groot/cmd/groot@latest
+```
+
+For a repeatable install, replace `@latest` with a release tag such as `@v0.1.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
+
+### Check your installation
+
+```sh
+command -v groot
+groot version --json
+groot templates
+```
+
+Use Go 1.25+ for Go services or Node.js 22.19+ and npm for Effect TypeScript. The TypeScript tools are prepared with npm on first use and cached per toolkit revision. Go projects can run without Node.js. With the curl install, TypeScript projects can run without Go. For the optional [Heimdall example](heimdall.md), use Node.js 24+.
+
+On Apple silicon, use a native `linux/arm64` container for Docker. We saw intermittent startup failures when forcing a Linux x86-64 binary through emulation. The Go project tracks [similar failures under Docker on ARM Macs](https://github.com/golang/go/issues/76985).
+
+To upgrade the CLI, repeat your chosen install command. Existing services keep their pinned runtime until you [update it](#upgrade-a-pinned-runtime).
 
 If you already know the required ports, adapters, HTTP routes and MCP tools, [create the service from one reviewed application.yaml](planning.md). The walkthrough below shows how to add them individually.
 

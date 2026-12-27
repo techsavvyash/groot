@@ -20,7 +20,7 @@
     <script defer src="/home/home.js"></script>
   </head>
   <body>
-    <a class="skip" href="#start">Skip to example</a>
+    <a class="skip" href="#start">Skip to get started</a>
     <header>
       <nav class="wrap" aria-label="Main">
         <a class="brand" href="/" aria-label="Groot home">
@@ -48,23 +48,24 @@
             <a class="primary" href="/quickstart">Get started<i class="icon arrow" aria-hidden="true"></i></a>
             <a class="secondary" href="/documentation"><i class="icon book" aria-hidden="true"></i>Read docs</a>
           </div>
-          <section class="example" id="start" aria-label="Create and run the Books microservice" tabindex="-1">
+          <section class="getting-started" id="start" aria-label="Install Groot or create a service" tabindex="-1">
             <div class="toolbar">
-              <fieldset>
-                <legend class="sr">Books example language</legend>
-                <input class="sr" id="go" type="radio" name="language" value="go" checked>
-                <label for="go">Go</label>
-                <input class="sr" id="ts" type="radio" name="language" value="typescript">
-                <label for="ts">Effect TypeScript</label>
-              </fieldset>
-              <a href="/quickstart#install-groot">Install CLI<i class="icon external" aria-hidden="true"></i></a>
+              <div role="tablist" aria-label="Quickstart commands">
+                <button type="button" role="tab" id="curl" aria-controls="install-script" aria-selected="true" title="Install on macOS or Linux">curl</button>
+                <button type="button" role="tab" id="go-install" aria-controls="install-go" aria-selected="false" tabindex="-1" title="Install with Go 1.25+">go install</button>
+                <button type="button" role="tab" id="go" aria-controls="go-commands" aria-selected="false" tabindex="-1" title="Start a Go service">Go</button>
+                <button type="button" role="tab" id="ts" aria-controls="typescript-commands" aria-selected="false" tabindex="-1" title="Start an Effect TypeScript service">Effect TypeScript</button>
+              </div>
+              <a href="/quickstart#install-groot">Guide<i class="icon external" aria-hidden="true"></i></a>
             </div>
             <div class="terminal">
-              <code id="go-commands"><span>groot new books --template books --lang go</span>
+              <code role="tabpanel" aria-labelledby="curl" id="install-script" tabindex="0"><span>curl -fsSL https://groot-docs.vercel.app/<wbr>install.sh | sh</span></code>
+              <code role="tabpanel" aria-labelledby="go-install" id="install-go" tabindex="0" hidden><span>go install github.com/<wbr>techsavvyash/<wbr>groot/<wbr>cmd/groot@latest</span></code>
+              <code role="tabpanel" aria-labelledby="go" id="go-commands" tabindex="0" hidden><span>groot new books --template books --lang go</span>
 <span>cd books &amp;&amp; groot dev</span></code>
-              <code id="typescript-commands"><span>groot new books --template books --lang typescript</span>
+              <code role="tabpanel" aria-labelledby="ts" id="typescript-commands" tabindex="0" hidden><span>groot new books --template books --lang typescript</span>
 <span>cd books &amp;&amp; groot dev</span></code>
-              <button type="button" aria-label="Copy commands" title="Copy commands" hidden>
+              <button type="button" aria-label="Copy command" title="Copy command" hidden>
                 <i class="icon copy" aria-hidden="true"></i>
               </button>
               <span class="status" role="status"></span>

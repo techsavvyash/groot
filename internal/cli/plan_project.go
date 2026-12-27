@@ -63,7 +63,7 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 	}
 	defer os.RemoveAll(stage)
 	if app.Template != "" {
-		framework, err := toolkit.Find("")
+		framework, err := toolkit.FindForLanguage("", app.Language)
 		if err != nil {
 			return planning.Plan{}, err
 		}
@@ -117,7 +117,7 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 		if !bytes.Equal(initialLock, reviewedLock) {
 			// Native plan verification installs a changed lock in its own
 			// checkout. Install it again in the project being published.
-			cmd := exec.Command("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund")
+			cmd := exec.Command("npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund")
 			cmd.Dir, cmd.Env = projectDir, bootstrapEnvironment()
 			if output, err := cmd.CombinedOutput(); err != nil {
 				return planning.Plan{}, fmt.Errorf("install reviewed TypeScript dependencies: %w\n%s", err, output)

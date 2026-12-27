@@ -52,6 +52,25 @@ for (const language of ["go", "typescript"]) {
   assert.equal(text(home.get(language + "-commands")),
     "groot new books --template books --lang " + language + "\ncd books && groot dev")
 }
+assert.equal(text(home.get("install-script")), "curl -fsSL https://groot-docs.vercel.app/install.sh | sh")
+assert.equal(text(home.get("install-go")), "go install github.com/techsavvyash/groot/cmd/groot@latest")
+const attrs = node => Object.fromEntries(node.attrs.map(a => [a.name, a.value]))
+const tabs = [...home.values()].filter(node => attrs(node).role === "tab")
+assert.deepEqual(tabs.map(text), ["curl", "go install", "Go", "Effect TypeScript"])
+for (const [index, tab] of tabs.entries()) {
+  const { id, "aria-controls": panelId, "aria-selected": selected, tabindex } = attrs(tab)
+  const panel = attrs(home.get(panelId))
+  assert.equal(selected, String(index === 0))
+  assert.equal(tabindex ?? "0", index === 0 ? "0" : "-1")
+  assert.equal(panel.role, "tabpanel")
+  assert.equal(panel["aria-labelledby"], id)
+  assert.equal("hidden" in panel, index !== 0)
+}
+const installer = read("install.sh")
+assert.equal(installer, readFileSync(new URL("../scripts/install-binary.sh", import.meta.url), "utf8"))
+assert.match(installer, /^version=v\d+\.\d+\.\d+$/m)
+const platforms = [...installer.matchAll(/platform=([\w-]+); expected='[0-9a-f]{64}'/g)].map(match => match[1])
+assert.deepEqual(platforms.sort(), ["darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64"])
 const search = JSON.parse(read("static/contentIndex.json"))
 assert(search.documentation && search.index?.title === "Groot homepage", "Missing search entries")
 console.log("Verified homepage commands and links across " + ids.size + " HTML pages")

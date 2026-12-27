@@ -19,6 +19,22 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [Books developer experience and language parity](https://github.com/techsavvyash/groot/issues/11)
 - [IR stability and fuzz testing](https://github.com/techsavvyash/groot/issues/12)
 - [Heimdall authentication and authorization](https://github.com/techsavvyash/groot/issues/13) and [scoped Effect integration](https://github.com/techsavvyash/groot/issues/14)
+- [Standalone CLI, Go install and binary distribution](https://github.com/techsavvyash/groot/issues/15)
+
+## Verify a standalone release
+
+The [two install methods](quickstart.md#install-groot) distribute the same toolkit. The binary contains a source archive so that the Go runtime and Books starter survive Go's exclusion of nested modules. `groot version --json` reports the CLI tag and a separate SHA-256 digest of that archive. The CLI verifies cached starter and runtime sources against the embedded files before reuse. It records the first TypeScript build's output hashes in a local manifest.
+
+From a checkout, download each CLI into its own temporary directory and run the [standalone test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/standalone.py). It compares release metadata, checks the offline catalog, exercises a failed setup and builds detached Books services. It blocks Node.js during the Go run and Go during the TypeScript run.
+
+```sh
+work=$(mktemp -d)
+GOBIN="$work/go" go install github.com/techsavvyash/groot/cmd/groot@latest
+curl -fsSL https://groot-docs.vercel.app/install.sh | GROOT_INSTALL_DIR="$work/bin" sh
+python3 tests/delivery/standalone.py --cli "$work/bin/groot" --peer "$work/go/groot"
+```
+
+For a specific source revision, contributors can still run `./scripts/install.sh --prefix "$HOME/.local" --revision HEAD` from a checkout with Git, Go, Node.js, npm and tar. That installer keeps `bin/groot` and its matching `lib/groot` tree together under the prefix.
 
 ## Which design applies?
 

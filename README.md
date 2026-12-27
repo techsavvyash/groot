@@ -6,16 +6,19 @@ Build microservices in Go and Effect TypeScript with hexagonal architecture. Def
 
 ## Install Groot
 
-With Git, Go 1.25+, Node.js 22.19+, npm and tar on Linux or macOS, run the installer from a clone. Choose a Git revision you trust.
+On macOS or Linux (arm64 or amd64), download a [release binary](https://github.com/techsavvyash/groot/releases/latest) and verify its checksum in one step.
 
 ```sh
-git clone https://github.com/techsavvyash/groot.git
-./groot/scripts/install.sh --prefix "$HOME/.local" --revision HEAD
-export PATH="$HOME/.local/bin:$PATH"
-groot version --json
+curl -fsSL https://groot-docs.vercel.app/install.sh | sh
 ```
 
-The installed CLI and language tools move together under the prefix. The source checkout can be removed after installation.
+Or install with Go 1.25+.
+
+```sh
+go install github.com/techsavvyash/groot/cmd/groot@latest
+```
+
+Run `groot version` to check your installation. Both methods install one binary with the starters included. Go projects need Go 1.25+. Effect TypeScript projects need Node.js 22.19+ and npm. See the [installation guide](docs/quickstart.md#install-groot) for PATH setup and version pinning.
 
 ## Compare a working service in two languages
 
@@ -108,6 +111,20 @@ GROOT_ACCEPTANCE=1 go test -count=1 -timeout 40m ./tests/acceptance
 Run `./scripts/verify.sh --clean` for the full checkout test on Unix. Use `./scripts/verify.sh --published` to repeat it against the same revision cloned from GitHub in a temporary directory. For database tests, put PostgreSQL server tools on PATH or set `GROOT_PG_BINDIR`. Set `GROOT_VERIFY_POSTGRES=1` to require those tools. The [storage tests](tests/storage/README.md) start disposable, private clusters.
 
 The [IR stability tests](docs/implementation.md#run-ir-fuzzing) replay regression cases during ordinary Go tests. Run `./scripts/fuzz-ir.sh 30s` to explore new inputs for 30 seconds per target, or `./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility` for a focused run. The TypeScript backend runs its seeded transport mutations in `npm test`.
+
+## Build a CLI release
+
+If the Go runtime changed, publish its nested module tag (`runtimes/go/vX.Y.Z`) first and update the root requirement and checksums with `GOWORK=off`. The development workspace continues to use the checkout. Regenerate the embedded archive after changes to either runtime, the TypeScript backend, the starter files or their dependency manifests.
+
+```sh
+go run ./internal/toolkit/cmd/pack
+go test ./internal/toolkit/...
+GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.1.0 dist/v0.1.0 --update-installer
+python3 tests/delivery/install_binary.py
+./site/build.sh
+```
+
+Use the intended tag and a new output directory. The build produces four binaries and `SHA256SUMS`. Omit `--update-installer` to compare a rebuild with the committed checksums. Commit the archive and installer pins with the release, tag that commit, then upload the files to its GitHub release. Verify the assets before deploying the site. Run the [standalone checks](docs/implementation.md#verify-a-standalone-release) after deployment.
 
 ## Commands and checks
 

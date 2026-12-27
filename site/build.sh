@@ -26,6 +26,7 @@ cp -R quartz/static/. public/static/
 cp LICENSE.txt public/static/quartz-license.txt
 # Quartz indexes docs/index.md for search. The same URL serves the interactive homepage.
 cp ../site/homepage/index.html public/
+cp ../scripts/install-binary.sh public/install.sh
 mkdir -p public/home
 cp -R ../site/homepage/{art,vendor,home.css,home.js} public/home/
 for schema in ../spec/*/v*/*.schema.json; do
