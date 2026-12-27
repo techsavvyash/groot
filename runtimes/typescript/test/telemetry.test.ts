@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { once } from "node:events"
-import { Effect, Metric } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Metric } from "effect"
+import { Telemetry } from "../src/index.ts"
 import { duration, observe } from "../src/telemetry.ts"
 
 test("records one bounded observation for success and failure", async () => {
@@ -114,4 +115,64 @@ test("interrupted operation ends its span exactly once", async () => {
   })
   const spans = await Effect.runPromise(Effect.provide(program, layer))
   assert.equal(spans.length,1); assert.equal(spans[0]?.name,"groot.operation"); assert.equal(spans[0]?.attributes["error.type"],"groot.internal"); assert.doesNotMatch(JSON.stringify(spans),/secret/)
+})
+
+test("workflow and storage boundaries nest under an operation and sanitize exports", async () => {
+  const NodeSdk = await import("@effect/opentelemetry/NodeSdk")
+  const { InMemorySpanExporter, SimpleSpanProcessor } = await import("@opentelemetry/sdk-trace")
+  const exporter = new InMemorySpanExporter()
+  const layer = NodeSdk.layer(() => ({ resource: { serviceName: "boundary-test" }, spanProcessor: new SimpleSpanProcessor({ exporter }) }))
+  const registry = new Map()
+  const failure = { message: "private-sql" }
+  const defect = new Error("private-dsn")
+  const program = Effect.gen(function* () {
+    assert.equal(yield* Telemetry.withStorage("storage:orphan", "read", Effect.succeed(42)), 42)
+    yield* observe("operation:payments/create", "http", Effect.gen(function* () {
+      yield* Telemetry.withStep("workflow:payments/create", "step:payments/create/store", Effect.gen(function* () {
+        assert.equal(yield* Telemetry.withStorage("storage:payments/ledger", "read", Effect.succeed("private-result")), "private-result")
+        const failed = yield* Effect.exit(Telemetry.withStorage("storage:payments/ledger", "write", Effect.fail(failure)))
+        assert.ok(Exit.isFailure(failed))
+        const reason = failed.cause.reasons[0]!
+        assert.ok(Cause.isFailReason(reason))
+        assert.equal(reason.error, failure)
+        const died = yield* Effect.exit(Telemetry.withStorage("storage:payments/defect", "read", Effect.die(defect)))
+        assert.ok(Exit.isFailure(died))
+        const defectReason = died.cause.reasons[0]!
+        assert.ok(Cause.isDieReason(defectReason))
+        assert.equal(defectReason.defect, defect)
+        const started = yield* Deferred.make<void>()
+        const fiber = yield* Effect.forkChild(Telemetry.withStorage("storage:payments/slow", "write", Effect.andThen(Deferred.succeed(started, undefined), Effect.never)))
+        yield* Deferred.await(started)
+        yield* Fiber.interrupt(fiber)
+        const exit = yield* Fiber.await(fiber)
+        assert.ok(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+      }))
+      const invalid = Effect.succeed("private-invalid")
+      assert.equal(Telemetry.withStep("workflow:payments", "step:private\n", invalid), invalid)
+      assert.equal(Telemetry.withStorage("storage:" + "x".repeat(153), "read", invalid), invalid)
+      assert.equal(Telemetry.withStorage("workflow:payments", "read", invalid), invalid)
+      assert.equal(Telemetry.withStorage("storage:payments", "delete" as "write", invalid), invalid)
+      assert.equal(yield* Telemetry.withStep("invalid", "step:payments/create", invalid), "private-invalid")
+    }), () => ({ code: "groot.internal", message: "Internal error", status: 500, outcome: "failed" }))
+    const metric = yield* Metric.value(Metric.withAttributes(duration, { "operation.id": "operation:payments/create", transport: "http", outcome: "success" }))
+    return { metric, spans: exporter.getFinishedSpans() }
+  })
+  const { metric, spans } = await Effect.runPromise(Effect.provide(Effect.provideService(program, Metric.MetricRegistry, registry), layer))
+  assert.equal(metric.count, 1)
+  assert.equal(registry.size, 1)
+  assert.equal(spans.length, 6)
+  const operation = spans.find(span => span.name === "groot.operation")!
+  const step = spans.find(span => span.name === "groot.workflow.step")!
+  assert.deepEqual({ ...step.attributes }, { "workflow.id": "workflow:payments/create", "step.id": "step:payments/create/store", outcome: "success" })
+  assert.equal(step.parentSpanContext?.spanId, operation.spanContext().spanId)
+  const storage = spans.filter(span => span.name === "groot.storage")
+  assert.equal(storage.length, 4)
+  assert.deepEqual(storage.map(span => span.attributes.outcome), ["success", "failed", "failed", "failed"])
+  assert.deepEqual(storage.map(span => span.attributes["storage.action"]), ["read", "write", "read", "write"])
+  for (const span of storage) assert.equal(span.parentSpanContext?.spanId, step.spanContext().spanId)
+  for (const span of spans) {
+    assert.equal(span.spanContext().traceId, operation.spanContext().traceId)
+    assert.equal(span.events.length, 0)
+    assert.doesNotMatch(JSON.stringify({ attributes: span.attributes, status: span.status }), /private-/)
+  }
 })

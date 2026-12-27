@@ -1,5 +1,5 @@
 import { createWriteStream, type WriteStream } from "node:fs"
-import { Cause, Clock, Effect, Exit, Metric, Result } from "effect"
+import { Cause, Clock, Effect, Exit, Metric, Option, Result } from "effect"
 import * as Fault from "./fault.ts"
 
 export type Transport = "http" | "mcp"
@@ -46,3 +46,38 @@ export function classifyCause<E>(cause: Cause.Cause<E>, definitions: readonly Fa
   const failure = Cause.findFail(cause)
   return Fault.classify(Result.isSuccess(failure) ? failure.success.error : undefined, definitions, declared)
 }
+
+const boundaryID = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*(?![\s\S])/
+
+function validBoundaryID(id: string, prefix: string): boolean {
+  return typeof id === "string" && id.length <= 160 && id.startsWith(prefix) && boundaryID.test(id.slice(prefix.length))
+}
+
+function withBoundary<A, E, R>(name: string, attributes: Record<string, string>, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
+  return Effect.uninterruptibleMask(restore => Effect.gen(function* () {
+    const parent = yield* Effect.option(Effect.currentParentSpan)
+    if (Option.isNone(parent)) return yield* restore(effect)
+    const span = yield* Effect.makeSpan(name, { attributes, parent: parent.value })
+    const result = yield* Effect.exit(restore(Effect.withParentSpan(effect, span)))
+    const succeeded = Exit.isSuccess(result)
+    span.attribute("outcome", succeeded ? "success" : "failed")
+    const now = yield* Clock.currentTimeNanos
+    // Keep business results and failure details out of the tracer.
+    span.end(now, succeeded ? Exit.succeed(undefined) : Exit.failCause(Cause.empty))
+    return yield* result
+  }))
+}
+
+/** Trace a declared workflow step under the current span. */
+export function withStep<A, E, R>(workflowID: string, stepID: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
+  if (!validBoundaryID(workflowID, "workflow:") || !validBoundaryID(stepID, "step:")) return effect
+  return withBoundary("groot.workflow.step", { "workflow.id": workflowID, "step.id": stepID }, effect)
+}
+
+/** Trace an adapter's declared read or write under the current span. */
+export function withStorage<A, E, R>(storageID: string, action: "read" | "write", effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
+  if (!validBoundaryID(storageID, "storage:") || (action !== "read" && action !== "write")) return effect
+  return withBoundary("groot.storage", { "storage.id": storageID, "storage.action": action }, effect)
+}
+
+export const Telemetry = Object.freeze({ withStep, withStorage })

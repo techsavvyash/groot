@@ -18,3 +18,5 @@ export { Http, Mcp, Custom, type CustomTransport } from "./transports.ts"
 export { materializeSchema, type SchemaNode } from "./schema.ts"
 
 export * as Access from "./access.ts"
+
+export { Telemetry } from "./telemetry.ts"
