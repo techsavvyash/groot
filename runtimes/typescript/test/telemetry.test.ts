@@ -48,14 +48,28 @@ test("native Effect telemetry exports bounded spans and metrics to in-memory Ope
   let retries = 0
   const program = Effect.gen(function* () {
     yield* observe("operation:payments/create", "http", Effect.retry(Effect.suspend(() => ++retries < 3 ? Effect.fail("private-retry") : Effect.succeed("ok")), { times: 2 }), () => fault)
+    yield* Effect.ignore(observe("operation:payments/reject", "http", Effect.fail("private-request"), () => ({
+      code: "payments.invalid", message: "Invalid payment", status: 400, outcome: "rejected" as const
+    })))
     yield* Effect.ignore(observe("operation:payments/create", "mcp", Effect.fail("groot.internal"), () => fault))
     yield* Effect.promise(() => reader.forceFlush())
     return { spans: spans.getFinishedSpans(), metrics: metrics.getMetrics() }
   })
   const data = await Effect.runPromise(Effect.provide(program, layer))
   assert.equal(retries, 3)
-  assert.equal(data.spans.filter(span => span.name === "groot.operation").length, 2)
+  assert.equal(data.spans.filter(span => span.name === "groot.operation").length, 3)
+  const success = data.spans.find(span => span.attributes.outcome === "success")!
+  assert.equal(success.attributes["operation.id"], "operation:payments/create")
+  assert.equal(success.attributes["error.code"], undefined)
+  assert.equal(success.attributes["error.type"], undefined)
+  const rejected = data.spans.find(span => span.attributes.outcome === "rejected")!
+  assert.equal(rejected.attributes["operation.id"], "operation:payments/reject")
+  assert.equal(rejected.attributes["error.code"], "payments.invalid")
+  assert.equal(rejected.attributes["error.type"], undefined)
+  assert.notEqual(rejected.status.code, 2)
   const failed = data.spans.find(span => span.attributes.transport === "mcp")!
+  assert.equal(failed.attributes.outcome, "failed")
+  assert.equal(failed.attributes["error.code"], "groot.internal")
   assert.equal(failed.attributes["error.type"], "groot.internal")
   assert.equal(failed.status.code, 2)
   assert.ok(failed.events.length <= 1)

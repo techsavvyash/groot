@@ -65,8 +65,24 @@ def check():
         (["incomplete"], ["ports", "ports"]),
         (["diagnostics"], [{"message": "missing severity and rule"}]),
     ]
+    span_mutations = (
+        ("id", "telemetry:other"), ("name", "custom.span"), ("kind", "counter"), ("unit", "s"),
+        ("attributes", ["transport", "operation.id", "outcome", "error.code", "customer_id"]),
+    )
     for sample in (go, ts):
         validator.validate(sample)
+        instrumented = deepcopy(sample)
+        span = {"id": "telemetry:operation-span", "name": "groot.operation", "kind": "span",
+                "attributes": sample["telemetry"][0]["attributes"],
+                "operationIds": [sample["operations"][0]["id"]]}
+        instrumented["telemetry"].append(span)
+        instrumented["telemetry"].append({"id": "telemetry:custom", "name": "checkout.process",
+                                           "kind": "span", "attributes": ["queue"]})
+        validator.validate(instrumented)
+        for field, value in span_mutations:
+            invalid = deepcopy(instrumented)
+            invalid["telemetry"][-2][field] = value
+            assert not validator.is_valid(invalid), f"accepted span {field} = {value}"
         for path, value in paths:
             mutated = deepcopy(sample)
             target = mutated
@@ -79,7 +95,7 @@ def check():
             del missing[key]
             assert not validator.is_valid(missing), f"accepted missing section {key}"
         assert not validator.is_valid({**sample, "unknown": 1})
-    print(f"IR 2.0 public schema passed for both languages ({2*(len(paths)+len(go)+2)} cases)")
+    print(f"IR 2.0 public schema passed for both languages ({2*(len(paths)+len(go)+len(span_mutations)+3)} cases)")
 
 
 if __name__ == "__main__":

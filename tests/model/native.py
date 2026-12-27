@@ -86,10 +86,13 @@ def exercise(cli, work, language):
     step = doc["workflows"][0]["steps"][0]
     assert step["source"]["file"] == model.relative_to(app).as_posix()
     assert "step:quote/start" in MODEL.splitlines()[step["source"]["line"] - 1]
-    duration, = doc["telemetry"]
+    duration, span = doc["telemetry"]
     assert duration == {"id": "telemetry:duration", "kind": "histogram", "name": "groot.operation.duration",
                         "evidence": "generated", "unit": "s", "operationIds": [op["id"]],
                         "attributes": ["transport", "operation.id", "outcome", "error.code", "error.type"]}
+    assert span == {"id": "telemetry:operation-span", "kind": "span", "name": "groot.operation",
+                    "evidence": "generated", "operationIds": [op["id"]],
+                    "attributes": duration["attributes"]}
     assert any(t["id"] == "type:shipping/Weight" for t in doc["types"])
     assert json.loads(invoke("inspect", "--json")) == v1
     for invalid in (

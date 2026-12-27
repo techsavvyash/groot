@@ -721,18 +721,30 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id","kind","name","attributes"],
-      "if": {"properties":{"name":{"const":"groot.operation.duration"}}},
-      "then": {
-        "required": ["unit"],
-        "properties": {
-          "unit": {"const":"s"},
-          "kind": {"const":"histogram"},
-          "attributes": {
-            "minItems":5, "maxItems":5,
-            "items":{"enum":["transport","operation.id","outcome","error.code","error.type"]}
+      "allOf": [
+        {
+          "if": {"properties":{"name":{"const":"groot.operation.duration"}}},
+          "then": {"required":["unit"],"properties":{"kind":{"const":"histogram"},"unit":{"const":"s"}}}
+        },
+        {
+          "if": {"anyOf":[
+            {"properties":{"name":{"const":"groot.operation"}}},
+            {"properties":{"id":{"const":"telemetry:operation-span"}}}
+          ]},
+          "then": {
+            "required":["operationIds"],
+            "not":{"required":["unit"]},
+            "properties":{"id":{"const":"telemetry:operation-span"},"name":{"const":"groot.operation"},"kind":{"const":"span"}}
           }
+        },
+        {
+          "if":{"properties":{"name":{"enum":["groot.operation.duration","groot.operation"]}}},
+          "then":{"properties":{"attributes":{
+            "minItems":5,"maxItems":5,
+            "items":{"enum":["transport","operation.id","outcome","error.code","error.type"]}
+          }}}
         }
-      },
+      ],
       "properties": {
         "id": {"type":"string","pattern":"^telemetry:[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"},
         "kind": {"enum":["histogram","counter","gauge","span"]},

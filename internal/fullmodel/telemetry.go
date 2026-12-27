@@ -1,15 +1,15 @@
 package fullmodel
 
 import (
-	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/techsavvyash/groot/runtimes/go/telemetry"
 )
 
-// Duration is a property of the common operation boundary. Keep the telemetry
-// section incomplete for custom instruments that a backend cannot discover.
+// Both standard instruments cover the registered operation boundary. The
+// telemetry section remains incomplete for undiscovered custom instruments.
 func registeredOperations(model row) []string {
 	operations := map[string]bool{}
 	for _, section := range []string{"routes", "tools"} {
@@ -31,37 +31,53 @@ func projectRuntimeTelemetry(model row) {
 	if len(operations) == 0 {
 		return
 	}
-	for _, entry := range rows(model, "telemetry") {
-		if text(entry, "name") == telemetry.DurationMetric {
-			if _, present := entry["operationIds"]; !present {
-				entry["operationIds"] = operations
+	for _, instrument := range []struct{ id, name, kind, unit string }{
+		{"telemetry:duration", telemetry.DurationMetric, "histogram", "s"},
+		{"telemetry:operation-span", telemetry.OperationSpan, "span", ""},
+	} {
+		var existing row
+		for _, entry := range rows(model, "telemetry") {
+			if text(entry, "name") == instrument.name {
+				existing = entry
+				break
 			}
-			return
 		}
+		if existing != nil {
+			if _, present := existing["operationIds"]; !present {
+				existing["operationIds"] = operations
+			}
+			continue
+		}
+		entry := row{
+			"id": instrument.id, "name": instrument.name, "kind": instrument.kind, "operationIds": operations,
+			"attributes": []string{"transport", "operation.id", "outcome", "error.code", "error.type"},
+			"evidence":   "generated",
+		}
+		if instrument.unit != "" {
+			entry["unit"] = instrument.unit
+		}
+		instruments = append(instruments, entry)
 	}
-	model["telemetry"] = append(instruments, row{
-		"id": "telemetry:duration", "name": telemetry.DurationMetric,
-		"kind": "histogram", "unit": "s", "operationIds": operations,
-		"attributes": []string{"transport", "operation.id", "outcome", "error.code", "error.type"},
-		"evidence":   "generated",
-	})
+	model["telemetry"] = instruments
 }
 
 func validateTelemetry(model row) error {
-	found := false
+	seen := map[string]bool{}
+	operations := registeredOperations(model)
 	for _, entry := range rows(model, "telemetry") {
-		if text(entry, "name") != telemetry.DurationMetric {
+		name := text(entry, "name")
+		if name != telemetry.DurationMetric && name != telemetry.OperationSpan {
 			continue
 		}
-		if found {
-			return errors.New("duplicate groot.operation.duration instrument")
+		if seen[name] {
+			return fmt.Errorf("duplicate %s instrument", name)
 		}
-		found = true
+		seen[name] = true
 		if _, supplied := entry["operationIds"]; supplied {
 			declared := stringsField(entry, "operationIds")
 			slices.Sort(declared)
-			if !slices.Equal(declared, registeredOperations(model)) {
-				return errors.New("groot.operation.duration must cover registered HTTP and MCP operations")
+			if !slices.Equal(declared, operations) {
+				return fmt.Errorf("%s must cover registered HTTP and MCP operations", name)
 			}
 		}
 	}

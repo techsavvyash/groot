@@ -112,9 +112,19 @@ func TestDurationEvidence(t *testing.T) {
 	}
 	delete(duration, "operationIds")
 	projectRuntimeTelemetry(model)
-	if err := Validate(model); err != nil || len(rows(model, "telemetry")) != 1 {
-		t.Fatalf("a matching declaration should yield one instrument: %v", err)
+	projectRuntimeTelemetry(model)
+	if err := Validate(model); err != nil || len(rows(model, "telemetry")) != 2 {
+		t.Fatalf("a matching declaration should yield exactly two instruments: %v", err)
 	}
+	span := rows(model, "telemetry")[1]
+	if span["name"] != "groot.operation" || span["id"] != "telemetry:operation-span" || span["kind"] != "span" {
+		t.Fatalf("wrong operation span: %v", span)
+	}
+	span["operationIds"] = []any{}
+	if err := Validate(model); err == nil {
+		t.Fatal("span omitted a registered operation")
+	}
+
 }
 
 func TestBuildAndAuthoredModel(t *testing.T) {

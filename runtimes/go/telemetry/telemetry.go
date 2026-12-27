@@ -16,6 +16,7 @@ import (
 
 const (
 	DurationMetric = "groot.operation.duration"
+	OperationSpan  = "groot.operation"
 	scope          = "github.com/techsavvyash/groot/runtimes/go"
 )
 
@@ -70,7 +71,7 @@ func New(options Options) (*Recorder, error) {
 func (r *Recorder) Start(ctx context.Context, transport, operation string) (context.Context, func(Outcome, string)) {
 	started := time.Now()
 	labels := []attribute.KeyValue{attribute.String("transport", transport), attribute.String("operation.id", operation)}
-	ctx, span := r.tracer.Start(ctx, "groot.operation", trace.WithAttributes(labels...))
+	ctx, span := r.tracer.Start(ctx, OperationSpan, trace.WithAttributes(labels...))
 	var finished sync.Once
 	return ctx, func(outcome Outcome, code string) {
 		finished.Do(func() {
