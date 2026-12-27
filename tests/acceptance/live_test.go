@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/techsavvyash/groot/internal/live"
 )
 
 // Exercise the CLI and both native hosts through their public APIs. The same
@@ -79,6 +80,16 @@ func TestLiveOperationOverlay(t *testing.T) {
 			args := []string{"inspect", "service", "shipping/quote", "--live", "--json"}
 			run(true, args...)
 			static := run(false, "inspect", "--full", "--json")
+			var model map[string]any
+			decoder := json.NewDecoder(bytes.NewReader(static))
+			decoder.UseNumber()
+			if err := decoder.Decode(&model); err != nil {
+				t.Fatal(err)
+			}
+			fingerprint, err := live.Fingerprint(model)
+			if err != nil {
+				t.Fatal(err)
+			}
 			path := filepath.Join(dir, ".groot", "live.json")
 			t.Run("active", func(t *testing.T) {
 				base := startProfile(t, dir, []string{cli, "dev"}, env)
@@ -156,9 +167,16 @@ func TestLiveOperationOverlay(t *testing.T) {
 				if err != nil || info.Mode().Perm()&0077 != 0 {
 					t.Fatal("summary must be private")
 				}
-				var report struct{ Live summary }
+				var report struct {
+					Live      summary
+					IRVersion string `json:"irVersion"`
+					IRSHA256  string `json:"irSha256"`
+				}
 				if err := json.Unmarshal(run(false, args...), &report); err != nil {
 					t.Fatal(err)
+				}
+				if report.IRVersion != "2.0" || report.IRSHA256 != fingerprint {
+					t.Fatalf("live model fingerprint mismatch: %+v", report)
 				}
 				r := report.Live
 				if r.ID != "operation:shipping/quote" || r.Requests != 5 || r.Success != 2 || r.Rejected != 2 || r.Failed != 1 || r.SuccessRate != 0.4 || r.RequestsPerMinute != 5 || r.P50Seconds < 0 || r.P95Seconds < r.P50Seconds || r.P99Seconds < r.P95Seconds || len(r.Errors) == 0 {
@@ -168,6 +186,23 @@ func TestLiveOperationOverlay(t *testing.T) {
 					t.Fatal("live state entered static IR")
 				}
 			})
+			data, err = os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stale map[string]any
+			if err := json.Unmarshal(data, &stale); err != nil {
+				t.Fatal(err)
+			}
+			stale["irSha256"] = strings.Repeat("0", 64)
+			data, err = json.Marshal(stale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			run(true, args...)
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
 			}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -146,10 +147,10 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 	var workers sync.WaitGroup
 	metrics := live.New(manifest.Name)
 	activate := func(revision *devRevision) {
-		metrics.Activate(revision.catalog)
+		generation := metrics.Activate(revision.catalog)
 		if revision.observations != nil {
 			workers.Add(1)
-			go func() { defer workers.Done(); metrics.Read(revision.observations) }()
+			go func() { defer workers.Done(); metrics.ReadGeneration(revision.observations, generation) }()
 		}
 	}
 
@@ -248,10 +249,10 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 				continue
 			}
 			// Publish the ready address before draining the prior native host.
-			target.Store(result.revision.target)
 			previous := active
 			active = result.revision
 			activate(active)
+			target.Store(result.revision.target)
 			writeLive()
 			workers.Add(1)
 			go func() { defer workers.Done(); previous.stop() }()
@@ -345,7 +346,9 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 		return fail(fmt.Errorf("inspect candidate operation identifiers: %w", err))
 	}
 	var model modelquery.Record
-	if err := json.Unmarshal(projection, &model); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(projection))
+	decoder.UseNumber()
+	if err := decoder.Decode(&model); err != nil {
 		return fail(errors.New("invalid candidate operation projection"))
 	}
 	if err := launch.validateHosts(model); err != nil {
@@ -487,7 +490,8 @@ func devBuildInput(path string) bool {
 }
 
 func liveCatalog(model modelquery.Record) live.Catalog {
-	catalog := live.Catalog{Project: modelquery.Text(model, "name")}
+	fingerprint, _ := live.Fingerprint(model)
+	catalog := live.Catalog{Project: modelquery.Text(model, "name"), IRVersion: modelquery.Text(model, "irVersion"), IRSHA256: fingerprint}
 	for _, operation := range modelquery.Rows(model, "operations") {
 		catalog.Operations = append(catalog.Operations, modelquery.Text(operation, "id"))
 	}

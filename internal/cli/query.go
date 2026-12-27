@@ -529,7 +529,9 @@ func inspectLiveOperation(model modelquery.Record, id string, operation modelque
 		return writeConfigJSON(struct {
 			Operation modelquery.Record `json:"operation"`
 			Live      summary           `json:"live"`
-		}{operation, summary{record, rate, record.Requests}})
+			IRVersion string            `json:"irVersion,omitempty"`
+			IRSHA256  string            `json:"irSha256,omitempty"`
+		}{operation, summary{record, rate, record.Requests}, snapshot.IRVersion, snapshot.IRSHA256})
 	}
 	return errors.New("operation has no live development observations")
 }

@@ -4,6 +4,8 @@ package live
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -54,6 +56,8 @@ type Operation struct {
 
 type Snapshot struct {
 	Version       int         `json:"version"`
+	IRVersion     string      `json:"irVersion,omitempty"`
+	IRSHA256      string      `json:"irSha256,omitempty"`
 	Project       string      `json:"project"`
 	GeneratedAt   time.Time   `json:"generatedAt"`
 	WindowSeconds int         `json:"windowSeconds"`
@@ -61,6 +65,8 @@ type Snapshot struct {
 }
 
 type Catalog struct {
+	IRVersion  string
+	IRSHA256   string
 	Project    string
 	Operations []string
 	Codes      []string
@@ -74,6 +80,9 @@ type bucket struct {
 }
 
 type Metrics struct {
+	generation  uint64
+	irVersion   string
+	irSHA256    string
 	mu          sync.Mutex
 	project     string
 	active      map[string]map[int64]*bucket
@@ -84,11 +93,13 @@ func New(project string) *Metrics {
 	return &Metrics{project: project, active: map[string]map[int64]*bucket{}}
 }
 
-func (metrics *Metrics) Activate(catalog Catalog) {
+func (metrics *Metrics) Activate(catalog Catalog) uint64 {
 	metrics.mu.Lock()
 	defer metrics.mu.Unlock()
-	if catalog.Project != "" && metrics.project != catalog.Project {
-		metrics.project = catalog.Project
+	if (catalog.Project != "" && metrics.project != catalog.Project) || metrics.irVersion != catalog.IRVersion || metrics.irSHA256 != catalog.IRSHA256 {
+		if catalog.Project != "" {
+			metrics.project = catalog.Project
+		}
 		metrics.active = map[string]map[int64]*bucket{}
 	}
 	next := map[string]map[int64]*bucket{}
@@ -101,6 +112,9 @@ func (metrics *Metrics) Activate(catalog Catalog) {
 	}
 	metrics.active = next
 	metrics.activeCodes = catalogCodes(catalog)
+	metrics.irVersion, metrics.irSHA256 = catalog.IRVersion, catalog.IRSHA256
+	metrics.generation++
+	return metrics.generation
 }
 
 func catalogCodes(catalog Catalog) map[string]bool {
@@ -131,6 +145,10 @@ func validCode(code string) bool {
 }
 
 func (metrics *Metrics) Record(event Event, now time.Time) {
+	metrics.record(event, now, 0)
+}
+
+func (metrics *Metrics) record(event Event, now time.Time, generation uint64) {
 	if event.Transport != "http" && event.Transport != "mcp" || math.IsNaN(event.DurationSeconds) || math.IsInf(event.DurationSeconds, 0) ||
 		event.DurationSeconds < 0 || event.DurationSeconds > 3600 {
 		return
@@ -140,6 +158,9 @@ func (metrics *Metrics) Record(event Event, now time.Time) {
 	}
 	metrics.mu.Lock()
 	defer metrics.mu.Unlock()
+	if generation != 0 && generation != metrics.generation {
+		return
+	}
 	operation := metrics.active[event.Operation]
 	if operation == nil {
 		return
@@ -174,7 +195,14 @@ func (metrics *Metrics) Record(event Event, now time.Time) {
 	}
 }
 
-func (metrics *Metrics) Read(input io.Reader) {
+func (metrics *Metrics) Read(input io.Reader) { metrics.read(input, 0) }
+
+// ReadGeneration accepts observations only while their process remains active.
+func (metrics *Metrics) ReadGeneration(input io.Reader, generation uint64) {
+	metrics.read(input, generation)
+}
+
+func (metrics *Metrics) read(input io.Reader, generation uint64) {
 	reader := bufio.NewReaderSize(input, maxLine)
 	oversize := false
 	for {
@@ -194,7 +222,7 @@ func (metrics *Metrics) Read(input io.Reader) {
 			decoder := json.NewDecoder(bytes.NewReader(line))
 			decoder.DisallowUnknownFields()
 			if decoder.Decode(&incoming) == nil && incoming.DurationSeconds != nil && decoder.Decode(new(any)) == io.EOF {
-				metrics.Record(Event{incoming.Operation, incoming.Transport, incoming.Outcome, incoming.Code, *incoming.DurationSeconds}, time.Now())
+				metrics.record(Event{incoming.Operation, incoming.Transport, incoming.Outcome, incoming.Code, *incoming.DurationSeconds}, time.Now(), generation)
 			}
 
 		}
@@ -208,7 +236,7 @@ func (metrics *Metrics) Read(input io.Reader) {
 func (metrics *Metrics) Snapshot(now time.Time) Snapshot {
 	metrics.mu.Lock()
 	defer metrics.mu.Unlock()
-	result := Snapshot{Version: 1, Project: metrics.project, GeneratedAt: now.UTC(), WindowSeconds: window, Operations: []Operation{}}
+	result := Snapshot{Version: 1, IRVersion: metrics.irVersion, IRSHA256: metrics.irSHA256, Project: metrics.project, GeneratedAt: now.UTC(), WindowSeconds: window, Operations: []Operation{}}
 	for _, id := range slices.Sorted(maps.Keys(metrics.active)) {
 		record := Operation{ID: id, Errors: []Code{}}
 		codes := map[string]int{}
@@ -289,7 +317,20 @@ var snapshotSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 	return model.Resolve(nil)
 })
 
+// Fingerprint hashes the same indented JSON bytes used for the delivery IR.
+func Fingerprint(model any) (string, error) {
+	data, err := json.MarshalIndent(model, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(append(data, '\n'))
+	return hex.EncodeToString(sum[:]), nil
+}
+
 func CheckCatalog(snapshot Snapshot, catalog Catalog) error {
+	if catalog.IRVersion != "" && (snapshot.IRVersion != catalog.IRVersion || snapshot.IRSHA256 != catalog.IRSHA256) {
+		return errors.New("live development snapshot does not match the current application model")
+	}
 	codes := catalogCodes(catalog)
 	ids := map[string]bool{}
 	for _, id := range catalog.Operations {
