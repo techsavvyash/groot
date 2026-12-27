@@ -112,6 +112,37 @@ The [inventory fixture](https://github.com/techsavvyash/groot/tree/main/tests/st
 
 Use the [shared DDL](https://github.com/techsavvyash/groot/blob/main/runtimes/go/storage/postgres.sql) as a reviewed migration for the delivery helpers in either language. It is also available from `storage.PostgresSchema()` in Go. An application supplies the publisher, its retry policy and a worker to call `Relay.RunOnce` or `relayOnce`. Publish outside the claim transaction and acknowledge only after durable confirmation. Expiring leases can cause redelivery. Preserve the event ID. A consumer can use `storage.Consume` or `consume` to commit its inbox record and local change together.
 
+### Schedule a reminder
+
+To send an invoice reminder after its due date, compute an absolute instant in application code. Pass it to the outbox adapter inside the transaction that records the invoice. A rollback removes both writes. The event delivered to the consumer has the same envelope as an immediate event.
+
+In Go, import `github.com/techsavvyash/groot/runtimes/go/storage`. Inside the transaction callback, `tx` is a `*sql.Tx`, `reminder` is a `storage.Event` with a stable ID, and `due` is a `time.Time`.
+
+```go
+return storage.Enqueue(ctx, tx, reminder, storage.EnqueueOptions{
+    DeliverAfter: due,
+})
+```
+
+In Effect, use the transaction's SQL client. `deliverAfter` accepts an Effect `DateTime` or a JavaScript `Date`. Groot snapshots the instant when you construct the Effect and rejects invalid dates before issuing SQL.
+
+```ts
+import { DateTime } from "effect"
+import { enqueue } from "@groot/typescript-storage"
+
+const due = DateTime.makeUnsafe("2030-05-01T09:00:00+05:30")
+// Inside the same transaction as the invoice write
+yield* enqueue(sql, reminder, { deliverAfter: due })
+```
+
+Omit the options for immediate delivery. A past time or Go's zero time also makes the event eligible on commit. Go rounds fractional microseconds up so the database cannot release an event early. Effect uses millisecond precision.
+
+The existing `groot_outbox.available_at` column and pending index already support scheduling. Services using the shared schema need no migration. The relay checks [PostgreSQL statement time](https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) when claiming work. A future event takes no lease and counts no attempts, even after a worker restarts. The first successful poll after the deadline can pick it up. Worker availability and polling frequency determine when it actually runs.
+
+Use a separate event ID for each intended reminder. If the invoice can be paid or cancelled before the deadline, recheck its current state in the consumer before sending. The [cross-language test](https://github.com/techsavvyash/groot/blob/main/tests/storage/cross.py) schedules in each runtime, exits and checks the first claim in a fresh process.
+
+### Retries and reconciliation
+
 The relay reserves the final quarter of a lease, up to one second, to persist a fenced acknowledgement or failure. A publisher deadline leaves the outcome uncertain. If the database remains available and the lease is still valid, the relay writes `delivery.uncertain` before waiting for publisher cleanup. Worker loss or loss of the database before this transition can still lead to redelivery. Use a stable downstream idempotency key.
 
 | Operator evidence | Action |

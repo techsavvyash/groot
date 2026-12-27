@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import type { SqlClient } from "effect/sql"
@@ -24,15 +25,39 @@ export class LeaseLost extends Error {}
 export class NotReplayable extends Error {}
 export type Reconciliation = "confirmed-applied" | "confirmed-not-applied"
 
-export function enqueue(sql: SqlClient.SqlClient, event: Event) {
+export interface EnqueueOptions {
+  /** Earliest first claim. Omit or pass a past instant for immediate eligibility on commit. */
+  readonly deliverAfter?: DateTime.DateTime | Date
+}
+
+function deliveryTime(options: EnqueueOptions): string | null | Error {
+  if (!options || typeof options !== "object" || Array.isArray(options) || options instanceof Date ||
+      DateTime.isDateTime(options) || Object.keys(options).some(key => key !== "deliverAfter"))
+    return new Error("Outbox enqueue expects an options object with an optional deliverAfter")
+  const at = options.deliverAfter
+  if (at === undefined) return null
+  const epoch = DateTime.isDateTime(at) ? DateTime.toEpochMillis(at) : at instanceof Date ? at.getTime() : NaN
+  const instant = new Date(epoch)
+  const year = instant.getUTCFullYear()
+  if (!Number.isSafeInteger(epoch) || !(year >= 1 && year <= 9999))
+    return new Error("Outbox deliverAfter must be a valid instant in UTC years 1 through 9999")
+  return instant.toISOString()
+}
+
+/** Schedule the first claim in the caller's transaction without changing the event envelope. */
+export function enqueue(sql: SqlClient.SqlClient, event: Event, options: EnqueueOptions = {}) {
+  // Snapshot native Date values before returning the lazy Effect.
+  const after = deliveryTime(options)
   return Effect.suspend(() => {
+    if (after instanceof Error) return Effect.fail(after)
     if (!event.id.trim() || !event.workspace.trim() || !event.type.trim() ||
         !Number.isSafeInteger(event.version) || event.version < 1 ||
         !event.payload || Array.isArray(event.payload) || typeof event.payload !== "object")
       return Effect.fail(new Error("Invalid outbox envelope"))
     return Effect.asVoid(sql`
-      INSERT INTO groot_outbox(event_id,workspace,event_type,event_version,payload)
-      VALUES (${event.id},${event.workspace},${event.type},${event.version},${JSON.stringify(event.payload)}::jsonb)
+      INSERT INTO groot_outbox(event_id,workspace,event_type,event_version,payload,available_at)
+      VALUES (${event.id},${event.workspace},${event.type},${event.version},${JSON.stringify(event.payload)}::jsonb,
+              GREATEST(CURRENT_TIMESTAMP,${after}::timestamptz))
     `)
   })
 }

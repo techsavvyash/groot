@@ -25,6 +25,69 @@ func enqueue(t *testing.T, db *sql.DB, event storage.Event) {
 	}
 }
 
+func TestOutboxScheduledFirstDelivery(t *testing.T) {
+	db := testDatabase(t, nil)
+	ctx := t.Context()
+	unit := storage.NewSQL(db, sql.TxOptions{}, func(tx *sql.Tx) *sql.Tx { return tx })
+	queue := storage.NewOutbox(db)
+	event := outboxEvent("reminder", "north", 1)
+	// Include a non-UTC offset and a fractional microsecond that crosses a second.
+	at := time.Date(2099, 5, 1, 12, 0, 0, 999999999, time.FixedZone("IST", 19800))
+	schedule := func(ctx context.Context, tx *sql.Tx) error {
+		return storage.Enqueue(ctx, tx, event, storage.EnqueueOptions{DeliverAfter: at})
+	}
+	abort := errors.New("abort scheduled transaction")
+	if err := unit.With(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := schedule(ctx, tx); err != nil {
+			return err
+		}
+		return abort
+	}); !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	// The same ID can be inserted after a rollback.
+	if err := unit.With(ctx, schedule); err != nil {
+		t.Fatal(err)
+	}
+	if err := unit.With(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return storage.Enqueue(ctx, tx, outboxEvent("past", "north", 2), storage.EnqueueOptions{DeliverAfter: time.Unix(0, 0)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enqueue(t, db, outboxEvent("now", "north", 3))
+	due, err := queue.Claim(ctx, 10, time.Minute)
+	if err != nil || len(due) != 2 || due[0].Event.ID == event.ID || due[1].Event.ID == event.ID {
+		t.Fatalf("claims before scheduled time = %+v %v", due, err)
+	}
+	for _, lease := range due {
+		if err := queue.Acknowledge(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := queue.Replay(ctx, event.ID, "operator", "test"); !errors.Is(err, storage.ErrNotReplayable) {
+		t.Fatalf("replay bypassed schedule: %v", err)
+	}
+	var saved time.Time
+	var attempts int
+	var untouched bool
+	err = db.QueryRowContext(ctx, `SELECT available_at,attempts,lease_token IS NULL AND lease_until IS NULL FROM groot_outbox WHERE event_id=$1`, event.ID).Scan(&saved, &attempts, &untouched)
+	if err != nil || !saved.Equal(at.Add(time.Nanosecond)) || attempts != 0 || !untouched {
+		t.Fatalf("scheduled row = %v %d %t %v", saved, attempts, untouched, err)
+	}
+	execSQL(t, db, `UPDATE groot_outbox SET available_at=statement_timestamp() WHERE event_id='reminder'`)
+	next := storage.NewOutbox(db)
+	due, err = next.Claim(ctx, 10, time.Minute)
+	if err != nil || len(due) != 1 || due[0].Attempts != 1 || due[0].Event.ID != event.ID {
+		t.Fatalf("first delivery after restart = %+v %v", due, err)
+	}
+	if err := next.Fail(ctx, due[0], storage.Failure{Code: "delivery.retry", Delay: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := next.Claim(ctx, 1, time.Minute); err != nil || len(again) != 0 {
+		t.Fatalf("retry delay ignored: %+v %v", again, err)
+	}
+}
+
 func TestOutboxLeaseFencesAndReplay(t *testing.T) {
 	db := testDatabase(t, nil)
 	queue := storage.NewOutbox(db)

@@ -31,7 +31,9 @@ The independent `cross.py` verifier checks the rows with SQL. It holds a row loc
 
 Run `npm ci` at the repository root before using the TypeScript probe. The harness alternates languages on the same database, swaps caller order and replays receipts after restoration. The standalone `generated.py` exercise also compiles an application, switches between a shared memory adapter and PostgreSQL and checks migration history through the CLI.
 
-Each probe reads a single JSON line containing `workspace`, `actor`, `authorized` and `intent`. It returns a JSON line with the stable outcome and, for a successful command or replay, the original available quantity and version. Probes use the test harness's private PostgreSQL socket.
+For delayed delivery, one probe enqueues a reminder with an absolute timestamp and exits. A fresh relay process in the other language must leave a future reminder untouched and claim due work. The harness compares PostgreSQL's recorded lease start with the requested instant and checks UTC offsets. Each language can also run the exercise on its own.
+
+For commands, each probe reads a single JSON line containing `workspace`, `actor`, `authorized` and `intent`. It returns a JSON line with the stable outcome and, for a successful command or replay, the original available quantity and version. Probes use the test harness's private PostgreSQL socket.
 
 ## Read and presentation contract
 

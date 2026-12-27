@@ -47,7 +47,7 @@ export function transaction<Ports>(client: SqlClient.SqlClient, bind: (client: S
 
 export { connectPostgres } from "./postgres.ts"
 export { consume, enqueue, LeaseLost, NotReplayable, outbox } from "./outbox.ts"
-export type { DeliveryFailure, Event, Lease, Reconciliation } from "./outbox.ts"
+export type { DeliveryFailure, EnqueueOptions, Event, Lease, Reconciliation } from "./outbox.ts"
 export { InvalidEvent, relayOnce, UncertainEffect } from "./relay.ts"
 export type { Queue, RelayOptions, RetryPolicy } from "./relay.ts"
 export { cursorCodec, InvalidCursor, readThrough } from "./read.ts"

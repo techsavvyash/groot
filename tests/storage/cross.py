@@ -69,14 +69,18 @@ def verify_facts(server, committed, db="groot"):
         assert all(row[k] == v for k, v in payload.items()), "mismatched receipt and audit values"
 
 
-def run(probe, case, env):
-    keys = ("workspace", "actor", "authorized", "intent", "query", "canReserve")
-    request = {key: case[key] for key in keys if key in case}
+def execute(probe, request, env):
     result = subprocess.run(probe, env=env, input=json.dumps(request) + "\n",
                             text=True, capture_output=True, timeout=40, cwd=HERE)
     if result.returncode or len(result.stdout.splitlines()) != 1:
         raise AssertionError(f"{Path(probe[0]).name} probe failed or violated its JSON stream contract (exit {result.returncode})")
-    actual = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def run(probe, case, env):
+    keys = ("workspace", "actor", "authorized", "intent", "query", "canReserve")
+    request = {key: case[key] for key in keys if key in case}
+    actual = execute(probe, request, env)
     public = {"outcome", "mode", "data", "screen", "tool"} if "query" in request else {"outcome", "available", "version"}
     assert set(actual).issubset(public), "unexpected detail in public result"
     return actual
@@ -231,6 +235,32 @@ def check_reads(server, probes):
     print("Scoped read, freshness, ordering and all three presentations agreed", flush=True)
 
 
+def check_reminders(server, probes):
+    """Commit with one client, restart in the other language, use real database time."""
+    for i, writer in enumerate(probes):
+        prepare(server)
+        relay = probes[(i + 1) % len(probes)]
+        later = {"id": "later", "after": "2099-06-01T18:50:00.345+05:30"}
+        assert execute(writer, {"schedule": later}, server.env) == "later"
+        assert execute(relay, {"claim": True}, server.env) == []
+        # A slow process startup can cross the deadline. The stored lease records
+        # the exact PostgreSQL statement time, independently of client clocks.
+        after = server.sql("""SELECT to_char((statement_timestamp() + interval '600 milliseconds')
+                              AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')""")
+        assert execute(writer, {"schedule": {"id": "due", "after": after}}, server.env) == "due"
+        deadline = time.monotonic() + 15
+        while not (claimed := execute(relay, {"claim": True}, server.env)):
+            assert time.monotonic() < deadline, "scheduled delivery never became due"
+            time.sleep(0.05)
+        assert claimed == ["due"], claimed
+        assert server.sql(f"""SELECT attempts, available_at = GREATEST(created_at, '{after}'::timestamptz),
+                             lease_until - interval '30 seconds' >= available_at
+                             FROM groot_outbox WHERE event_id='due'""") == "1|t|t"
+        assert server.sql("""SELECT attempts, available_at = '2099-06-01T13:20:00.345Z'::timestamptz,
+                            lease_token IS NULL FROM groot_outbox WHERE event_id='later'""") == "0|t|t"
+    print("Fresh relay processes respect scheduled instants and skip future work", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", choices=("go", "typescript", "both"), default="both")
@@ -260,6 +290,7 @@ def main():
                 assert server.compare_restore() >= 8
                 print("Inventory migration, seed, row locking and restore passed")
                 return
+            check_reminders(server, probes)
             contend(server, probes)
             rollback(server, probes)
             committed = ordered(server, probes)

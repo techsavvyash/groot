@@ -32,13 +32,38 @@ func (event Event) Validate() error {
 	return nil
 }
 
-// Enqueue appends an event in an application-owned transaction.
-func Enqueue(ctx context.Context, tx *sql.Tx, event Event) error {
+// EnqueueOptions controls first delivery without changing the published event.
+type EnqueueOptions struct {
+	// DeliverAfter is the earliest instant the relay may claim the event.
+	// Zero or a past time makes it eligible as soon as the transaction commits.
+	DeliverAfter time.Time
+}
+
+// Enqueue appends an event in an application-owned transaction. Supply at most
+// one set of options. Retries use the relay's normal backoff.
+func Enqueue(ctx context.Context, tx *sql.Tx, event Event, options ...EnqueueOptions) error {
 	if err := event.Validate(); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO groot_outbox(event_id,workspace,event_type,event_version,payload)
-		VALUES ($1,$2,$3,$4,$5::jsonb)`, event.ID, event.Workspace, event.Type, event.Version, []byte(event.Payload))
+	if len(options) > 1 {
+		return errors.New("outbox enqueue accepts at most one options value")
+	}
+	var after *time.Time
+	if len(options) == 1 && !options[0].DeliverAfter.IsZero() {
+		at := options[0].DeliverAfter.UTC()
+		// PostgreSQL stores microseconds. Do not let driver truncation make a
+		// reminder eligible before the requested instant.
+		if base := at.Truncate(time.Microsecond); base.Before(at) {
+			at = base.Add(time.Microsecond)
+		}
+		if at.Year() < 1 || at.Year() > 9999 {
+			return errors.New("outbox deliver-after must be in UTC years 1 through 9999")
+		}
+		after = &at
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO groot_outbox(event_id,workspace,event_type,event_version,payload,available_at)
+		VALUES ($1,$2,$3,$4,$5::jsonb,GREATEST(CURRENT_TIMESTAMP,$6::timestamptz))`,
+		event.ID, event.Workspace, event.Type, event.Version, []byte(event.Payload), after)
 	return err
 }
 

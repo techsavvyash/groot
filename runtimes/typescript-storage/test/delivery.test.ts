@@ -4,6 +4,7 @@ import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import * as Cause from "effect/Cause"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { PgClient } from "@effect/sql-pg"
@@ -12,6 +13,16 @@ import { projectInventory } from "../../../tests/storage/typescript/projection.t
 import { fromDSN } from "../../../tests/storage/typescript/postgres.ts"
 
 const dsn = process.env.GROOT_TEST_POSTGRES
+
+test("enqueue rejects invalid timestamps and misspelled options before any SQL", () => {
+  const event = { id: "invalid", workspace: "north", type: "reminder", version: 1, payload: {} }
+  const invalidTimes = [new Date(NaN), new Date("0000-01-01T00:00:00Z"), new Date("+010000-01-01T00:00:00Z"), null, "tomorrow"]
+  for (const options of [...invalidTimes.map(deliverAfter => ({ deliverAfter })), { deliveryAfter: new Date() }, new Date(), null]) {
+    // Exercise the untyped JavaScript entry point without an available driver.
+    const result = Effect.runSync(Effect.result(enqueue(undefined as never, event, options as never)))
+    assert.ok(Result.isFailure(result) && result.failure.message.includes("deliverAfter"))
+  }
+})
 
 test("PostgreSQL delivery fences leases, audits reconciliation and consumes exactly once locally", { skip: !dsn }, async () => {
   assert.ok(dsn)
@@ -44,6 +55,34 @@ test("PostgreSQL delivery fences leases, audits reconciliation and consumes exac
       const queue = outbox(sql)
       const first = { id: "item-1", workspace: "north", type: "inventory.reserved", version: 1, payload: { sku: "red" } }
       const second = { ...first, id: "item-2" }
+      // A rollback must discard the schedule together with the event. Snapshot
+      // native Dates so a mutation before the Effect is run cannot send it early.
+      const scheduled = { ...first, id: "scheduled" }
+      const instant = new Date("2099-05-01T12:00:00.654+05:30")
+      const expected = instant.toISOString()
+      const schedule = enqueue(sql, scheduled, { deliverAfter: instant })
+      instant.setTime(0)
+      const aborted = yield* Effect.result(sql.withTransaction(Effect.andThen(schedule, Effect.fail(new Error("abort")))))
+      assert.ok(Result.isFailure(aborted))
+      yield* sql.withTransaction(schedule)
+      yield* enqueue(sql, { ...first, id: "past" }, { deliverAfter: DateTime.makeUnsafe(0) })
+      const early = yield* queue.claim(10, 10_000)
+      assert.deepEqual(early.map(lease => lease.event.id), ["past"])
+      yield* queue.acknowledge(early[0]!)
+      const replay = yield* Effect.result(queue.replay(scheduled.id, "operator", "probe"))
+      assert.ok(Result.isFailure(replay) && replay.failure instanceof NotReplayable)
+      const [saved] = yield* sql`
+        SELECT available_at=${expected}::timestamptz AS exact, attempts, lease_token IS NULL AND lease_until IS NULL AS untouched
+        FROM groot_outbox WHERE event_id=${scheduled.id}`
+      assert.deepEqual(saved, { exact: true, attempts: 0, untouched: true })
+      yield* sql`UPDATE groot_outbox SET available_at=statement_timestamp() WHERE event_id=${scheduled.id}`
+      const [ready] = yield* outbox(sql).claim(1, 10_000)
+      assert.ok(ready)
+      assert.equal(ready.attempts, 1)
+      assert.deepEqual(ready.event, scheduled)
+      yield* queue.fail(ready, { code: "delivery.retry", quarantine: false, delayMilliseconds: 3_600_000 })
+      assert.deepEqual(yield* queue.claim(1, 10_000), [])
+
       yield* enqueue(sql, first)
       const [expired] = yield* queue.claim(1, 10_000)
       assert.ok(expired)
