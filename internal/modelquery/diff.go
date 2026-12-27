@@ -1,6 +1,7 @@
 package modelquery
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -282,19 +283,55 @@ func equalScalarSet(left, right any) bool {
 	}
 	counts := make(map[any]int, len(a))
 	for _, value := range a {
-		if !reflect.ValueOf(value).Comparable() {
+		if value != nil && !reflect.ValueOf(value).Comparable() {
 			return reflect.DeepEqual(left, right)
 		}
 		counts[value]++
 	}
 	for _, value := range b {
-		if !reflect.ValueOf(value).Comparable() {
+		if value != nil && !reflect.ValueOf(value).Comparable() {
 			return reflect.DeepEqual(left, right)
 		}
 		if counts[value] == 0 {
 			return false
 		}
 		counts[value]--
+	}
+	return true
+}
+
+// Index declaration order is irrelevant, but index fields and duplicate
+// declarations remain significant. Compare full records as a multiset.
+func equalIndexSet(left, right any) bool {
+	a, aok := left.([]any)
+	b, bok := right.([]any)
+	if !aok || !bok {
+		return reflect.DeepEqual(left, right)
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	groups := make(map[string][]any, len(a))
+	for _, item := range a {
+		data, err := json.Marshal(item)
+		if err != nil {
+			return reflect.DeepEqual(left, right)
+		}
+		key := string(data)
+		groups[key] = append(groups[key], item)
+	}
+	for _, item := range b {
+		data, err := json.Marshal(item)
+		if err != nil {
+			return reflect.DeepEqual(left, right)
+		}
+		key := string(data)
+		group := groups[key]
+		index := slices.IndexFunc(group, func(candidate any) bool { return reflect.DeepEqual(candidate, item) })
+		if index < 0 {
+			return false
+		}
+		groups[key] = append(group[:index:index], group[index+1:]...)
 	}
 	return true
 }
@@ -634,8 +671,13 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 	if old == nil {
 		add("storage", id, "added storage contract", false)
 	} else {
-		for _, key := range []string{"portId", "key", "scope", "guarantees", "consistency", "recordTypeId", "atomicWith"} {
+		for _, key := range []string{"portId", "key", "scope", "consistency", "recordTypeId"} {
 			if !reflect.DeepEqual(old[key], next[key]) {
+				add("storage", id, "changed "+key, true)
+			}
+		}
+		for _, key := range []string{"guarantees", "atomicWith"} {
+			if !equalStringSet(old, next, key) {
 				add("storage", id, "changed "+key, true)
 			}
 		}
@@ -659,10 +701,13 @@ func compareStorage(add func(string, string, string, bool), id string, old, next
 		if !reflect.DeepEqual(item["schemaVersion"], following["schemaVersion"]) {
 			add("storage", id, "changed "+provider+" schemaVersion", false)
 		}
-		for _, key := range []string{"engine", "object", "recordTypeId", "indexes"} {
+		for _, key := range []string{"engine", "object", "recordTypeId"} {
 			if !reflect.DeepEqual(item[key], following[key]) {
 				add("storage", id, "changed "+provider+" "+key, true)
 			}
+		}
+		if !equalIndexSet(item["indexes"], following["indexes"]) {
+			add("storage", id, "changed "+provider+" indexes", true)
 		}
 	}
 	for provider, item := range after {
@@ -707,9 +752,21 @@ func sameStoredProperty(old, next Record, key string) bool {
 	case "constraints":
 		narrows, widens := constraintChanges(old, next)
 		return !narrows && !widens
+	case "values":
+		return equalScalarSet(old[key], next[key])
+	case "memberTypeIds":
+		if unorderedStoredMembers(old, next) {
+			return equalScalarSet(old[key], next[key])
+		}
+		return reflect.DeepEqual(old[key], next[key])
 	default:
 		return reflect.DeepEqual(old[key], next[key])
 	}
+}
+
+func unorderedStoredMembers(old, next Record) bool {
+	kind := Text(old, "kind")
+	return kind == Text(next, "kind") && slices.Contains([]string{"union", "intersection", "discriminatedUnion"}, kind)
 }
 
 // storageShape compares persistent definitions without the direction-dependent
@@ -743,8 +800,21 @@ func storageShape(before, after map[string]Record, id string, seen map[string]bo
 	for _, key := range []string{"argumentTypeIds", "memberTypeIds"} {
 		previous, _ := old[key].([]any)
 		following, _ := next[key].([]any)
+		unordered := key == "memberTypeIds" && unorderedStoredMembers(old, next)
+		members := map[string]bool{}
+		if unordered {
+			for _, value := range following {
+				if ref, ok := value.(string); ok {
+					members[ref] = true
+				}
+			}
+		}
 		for i, value := range previous {
-			if ref, ok := value.(string); ok && i < len(following) && ref == following[i] {
+			ref, ok := value.(string)
+			if !ok {
+				continue
+			}
+			if unordered && members[ref] || !unordered && i < len(following) && ref == following[i] {
 				storageShape(before, after, ref, seen, report)
 			}
 		}

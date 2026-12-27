@@ -214,14 +214,29 @@ func FuzzLinkAcceptancePermutations(f *testing.F) {
 			}
 		}
 		build := func() Record {
-			return Record{
-				"links":         []any{Record{"id": "link:shop/save", "fromId": "operation:shop/pay", "toId": "operation:remote/save", "toService": "remote", "transport": "http", "accepts": []any{"1", int64(1), true, false, int64(-1)}}},
-				"operations":    []any{Record{"id": "operation:shop/pay", "portIds": []any{"port:shop/inbound/A", "port:shop/inbound/B", "port:shop/inbound/C"}, "permissions": []any{"read", "write", "review"}, "errorIds": []any{"error:shop/one", "error:shop/two"}, "middleware": []any{"first", "second"}}},
-				"events":        []any{Record{"id": "event:shop/change", "consumers": []any{"operation:shop/a", "operation:shop/b", "operation:shop/c"}}},
-				"telemetry":     []any{Record{"id": "telemetry:shop/duration", "attributes": []any{"one", "two", "three"}, "operationIds": []any{"operation:shop/a", "operation:shop/b"}}},
-				"configuration": []any{Record{"key": "shop.backend", "type": "provider", "lifecycle": "startup", "values": []any{"memory", "postgres", "other"}, "aliases": []any{"shop.old", "GROOT_LEGACY", "shop.previous"}}},
-				"storage":       []any{Record{"id": "storage:shop/orders", "key": []any{"tenant", "order"}}},
-			}
+			model := storageSetModel()
+			model["links"] = []any{Record{
+				"id": "link:shop/save", "fromId": "operation:shop/pay",
+				"toId": "operation:remote/save", "toService": "remote", "transport": "http",
+				"accepts": []any{"1", int64(1), true, false, int64(-1)},
+			}}
+			model["operations"] = []any{Record{
+				"id": "operation:shop/pay", "portIds": []any{"port:shop/inbound/A", "port:shop/inbound/B", "port:shop/inbound/C"},
+				"permissions": []any{"read", "write", "review"}, "errorIds": []any{"error:shop/one", "error:shop/two"},
+				"middleware": []any{"first", "second"},
+			}}
+			model["events"] = []any{Record{
+				"id": "event:shop/change", "consumers": []any{"operation:shop/a", "operation:shop/b", "operation:shop/c"},
+			}}
+			model["telemetry"] = []any{Record{
+				"id": "telemetry:shop/duration", "attributes": []any{"one", "two", "three"},
+				"operationIds": []any{"operation:shop/a", "operation:shop/b"},
+			}}
+			model["configuration"] = []any{Record{
+				"key": "shop.backend", "type": "provider", "lifecycle": "startup",
+				"values": []any{"memory", "postgres", "other"}, "aliases": []any{"shop.old", "GROOT_LEGACY", "shop.previous"},
+			}}
+			return model
 		}
 		before, after := build(), build()
 		link := Rows(after, "links")[0]
@@ -238,6 +253,19 @@ func FuzzLinkAcceptancePermutations(f *testing.F) {
 		configuration := Rows(after, "configuration")[0]
 		for _, key := range []string{"values", "aliases"} {
 			permute(configuration[key].([]any))
+		}
+		storage := Rows(after, "storage")[0]
+		for _, key := range []string{"guarantees", "atomicWith"} {
+			permute(storage[key].([]any))
+		}
+		permute(Rows(storage, "implementations")[0]["indexes"].([]any))
+		for _, item := range Rows(after, "types") {
+			if item["kind"] == "union" {
+				permute(item["memberTypeIds"].([]any))
+			}
+			if item["kind"] == "enum" {
+				permute(item["values"].([]any))
+			}
 		}
 		if diff := Compare(before, after); diff.Breaking || len(diff.Changes) != 0 {
 			t.Fatalf("set reorder reported change: %+v", diff)

@@ -82,7 +82,7 @@ A local file takes precedence over a Git reference with the same name. `REF:path
 
 Inspect the `section` of each change in JSON output. A breaking `analysis` result means the comparison lost evidence. A breaking `wire` result identifies a contract change. An unchanged partial model still compares equal to itself, so review `incomplete` in both snapshots. Repeated references to a shared type report the changed definition at the first deterministic path for each contract and direction.
 
-Groot also treats configuration aliases and allowed values as sets. Reordering them leaves the report unchanged. Order still matters for middleware, tuple members and composite storage keys.
+Groot also treats configuration aliases, allowed values, storage guarantees and `atomicWith` references as sets. Reordering them leaves the report unchanged. Moving an index within a list of index definitions is safe. Changing the order of columns within that index can break a storage contract. Order also matters for middleware, tuple members and composite storage keys.
 
 Use `groot storage check` to validate the logical record, port, scope, key fields, physical representation, indexes and migration references when declared. Use a storage ID or its outbound port ID to check a specific store. Unknown IDs, ambiguous matches and an empty incomplete inventory fail the check. An explicitly complete empty inventory is valid. This is a structural check. A real storage adapter still needs contract tests, concurrent writes and recovery exercises.
 

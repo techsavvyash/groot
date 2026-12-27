@@ -60,7 +60,7 @@ def check_ir(ir):
 
 
 def check_compatibility(cli, source, env, snapshot):
-    """Distinguish redundant list bounds from a real strict input change."""
+    """Distinguish equivalent bounds and declaration order from contract changes."""
     command = [cli, "diff", "--json", "--fail-on", "breaking", "--base"]
     unchanged = subprocess.check_output([*command, snapshot], cwd=source, env=env, timeout=90)
     assert json.loads(unchanged) == {"breaking": False, "changes": []}, unchanged
@@ -72,6 +72,18 @@ def check_compatibility(cli, source, env, snapshot):
     bounds = counts.get("constraints") or records[counts["typeId"]]["constraints"]
     assert bounds["maxLength"] == 120 and bounds.get("minLength", 0) == 0, bounds
     bounds.update(minLength=0, unique=False)
+    # Registrations and sets are compared by identity. In particular, Books
+    # gives the same storage guarantees in any declaration order.
+    store, = equivalent["storage"]
+    assert len(store["guarantees"]) > 1
+    for section in ("providers", "operations", "routes", "tools", "types", "storage",
+                    "telemetry", "configuration", "families"):
+        equivalent[section].reverse()
+        for item in equivalent[section]:
+            for key in ("portIds", "errorIds", "guarantees", "implementations", "attributes",
+                        "operationIds", "values", "candidates"):
+                if key in item:
+                    item[key].reverse()
     with TemporaryDirectory() as temporary:
         baseline = Path(temporary) / "equivalent.json"
         baseline.write_text(json.dumps(equivalent))
@@ -80,6 +92,7 @@ def check_compatibility(cli, source, env, snapshot):
 
     # The live transports below reject a removed field from an old client.
     old = json.loads(snapshot.read_text())
+    old["storage"][0]["guarantees"].append("older-guarantee")
     targets = {"route:invoices/preview", "tool:invoices/preview-plan"}
     requests = {op["inputTypeId"] for op in old["routes"] + old["tools"] if op["id"] in targets}
     for record in old["types"]:
@@ -94,6 +107,8 @@ def check_compatibility(cli, source, env, snapshot):
     report = json.loads(result.stdout)
     flagged = {c["id"] for c in report["changes"] if c["breaking"] and c["change"] == "input.old_quantity removed"}
     assert report["breaking"] and targets <= flagged, report
+    assert any(c["id"] == store["id"] and c["change"] == "changed guarantees" and c["breaking"]
+               for c in report["changes"]), report
 
 
 def check_errors(entries, codes):
