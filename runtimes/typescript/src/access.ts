@@ -79,7 +79,19 @@ export function authorize(policy: Policy, principal: Principal, operations: read
   })
 }
 
-export interface Limits { readonly bodyBytes?: number; readonly concurrent?: number; readonly requestTimeoutMs?: number; readonly readyTimeoutMs?: number; readonly drainTimeoutMs?: number }
+/** Omitted route fields inherit the service-wide budget. */
+export interface RequestLimits {
+  readonly bodyBytes?: number
+  readonly requestTimeoutMs?: number
+}
+
+export interface Limits extends RequestLimits {
+  readonly concurrent?: number
+  readonly readyTimeoutMs?: number
+  readonly drainTimeoutMs?: number
+  /** Each key is an exact registered method and path template, e.g. POST /bills/:id/files. */
+  readonly httpRoutes?: Readonly<Record<string, RequestLimits>> | undefined
+}
 export type ReadyCheck = Effect.Effect<void, unknown>
 
 export type HeimdallActor = { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }

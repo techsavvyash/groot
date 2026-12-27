@@ -1,6 +1,6 @@
 import { createServer, IncomingMessage } from "node:http"
 import { NodeHttpServer, NodeRuntime, NodeStdio } from "@effect/platform-node"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema, SchemaAST, SchemaGetter, SchemaIssue, Stdio } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema, SchemaAST, SchemaGetter, SchemaIssue, Stdio, Stream } from "effect"
 import * as Fault from "./fault.ts"
 import { integerInputFields, mcpIntegerGuard } from "./json-integers.ts"
 import { guardMcpFrames } from "./mcp-frames.ts"
@@ -13,8 +13,10 @@ import { stdioEnabled } from "./project.ts"
 import { observe, classifyCause, type Transport } from "./telemetry.ts"
 import type { Scope } from "effect"
 import type { CustomTransport } from "./transports.ts"
+import type { HttpMiddleware } from "effect/http/HttpMiddleware"
+import { corsSnapshot, routeLimitsSnapshot, type HttpCors, type CorsSnapshot } from "./http-options.ts"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
-import { FindMyWay, Headers, HttpEffect, HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { FindMyWay, Headers, HttpEffect, HttpIncomingMessage, HttpRouter, HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
 import * as ByteSize from "effect/ByteSize"
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 
@@ -478,10 +480,27 @@ function localHost(host: string): boolean {
 }
 
 type RuntimeState = { inflight: number; draining: boolean; bodyBytes: number; concurrent: number; requestTimeoutMs: number; drainTimeoutMs: number; shutdown: Deferred.Deferred<void> }
+type RouteRule = { readonly guest: boolean; readonly bodyBytes: number; readonly requestTimeoutMs: number; readonly operation?: string | undefined }
+function withVary(response: HttpServerResponse.HttpServerResponse, ...values: string[]) {
+  const current = response.headers.vary ?? ""
+  const parts = current.split(",").map(value => value.trim()).filter(Boolean)
+  if (!parts.includes("*")) for (const value of values) if (!parts.some(part => part.toLowerCase() === value.toLowerCase())) parts.push(value)
+  return parts.length ? HttpServerResponse.setHeader(response, "vary", parts.join(", ")) : response
+}
+function corsHeaders(response: HttpServerResponse.HttpServerResponse, cors: CorsSnapshot, origin: string, preflight: boolean, requestedMethod?: string, requestedHeaders: readonly string[] = []) {
+  let result = HttpServerResponse.setHeader(response, "access-control-allow-origin", origin)
+  if (cors.allowCredentials) result = HttpServerResponse.setHeader(result, "access-control-allow-credentials", "true")
+  if (preflight) {
+    result = HttpServerResponse.setHeader(result, "access-control-allow-methods", requestedMethod!)
+    if (requestedHeaders.length) result = HttpServerResponse.setHeader(result, "access-control-allow-headers", [...new Set(requestedHeaders)].map(name => name.split("-").map(part => part ? part[0]!.toUpperCase() + part.slice(1) : "").join("-")).join(", "))
+    if (cors.maxAgeSeconds) result = HttpServerResponse.setHeader(result, "access-control-max-age", String(cors.maxAgeSeconds))
+  } else if (cors.exposedHeaders.length) result = HttpServerResponse.setHeader(result, "access-control-expose-headers", cors.exposedHeaders.join(", "))
+  return result
+}
 const mcpRoute = FindMyWay.make<boolean>()
 mcpRoute.on(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], "/mcp", true)
 function admission(policy: Access.Policy | undefined, state: RuntimeState, profile: Startup, publicTools: boolean,
-  custom: readonly CustomTransport[], guard?: (text: string) => string) {
+  custom: readonly CustomTransport[], guard?: (text: string) => string, cors?: CorsSnapshot, middlewares: readonly HttpMiddleware[] = [], overrides: NonNullable<Access.Limits["httpRoutes"]> = {}) {
   const { sessionCookie, mcpResource } = Access.transport(policy)
   const resource = profile.mcp ? mcpResource : undefined
   const tools = new Map(profile.operations.filter(op => op.mcp)
@@ -490,16 +509,26 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
   // and custom handler also check their own full set of required operations.
   // Register protected paths as well so a public parameter such as /:id
   // cannot outrank a more specific, protected literal such as /me.
-  const routes = FindMyWay.make<boolean>()
-  const prefixes: Array<[string, `/${string}`, boolean]> = []
-  function register(method: string, path: `/${string}`, guest: boolean) {
-    routes.on(method, path, guest)
-    if (path.endsWith("/*")) prefixes.push([method, (path.slice(0,-2) || "/") as `/${string}`, guest])
+  const routes = FindMyWay.make<RouteRule>()
+  const prefixes: Array<[string, `/${string}`, RouteRule]> = []
+  const registered = new Set<string>()
+  function register(method: string, path: `/${string}`, guest: boolean, operation?: string) {
+    const key = method + " " + path
+    registered.add(key)
+    const override = overrides[key]
+    const rule: RouteRule = {
+      guest,
+      bodyBytes: override?.bodyBytes ?? state.bodyBytes,
+      requestTimeoutMs: override?.requestTimeoutMs ?? state.requestTimeoutMs,
+      ...(operation ? { operation } : {}),
+    }
+    routes.on(method, path, rule)
+    if (path.endsWith("/*")) prefixes.push([method, (path.slice(0,-2) || "/") as `/${string}`, rule])
   }
   for (const op of profile.operations) {
     if (profile.http && op.http) {
       const path = op.contract?.path ?? ("/v1/" + op.feature + "/" + op.name) as `/${string}`
-      register(op.contract?.method ?? "POST", path, Access.isPublic(policy, requiredOperations(op)))
+      register(op.contract?.method ?? "POST", path, Access.isPublic(policy, requiredOperations(op)), `operation:${op.feature}/${op.name}`)
     }
   }
   for (const transport of custom) {
@@ -509,18 +538,34 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
   }
   // HttpRouter also serves a bare wildcard prefix. Install these last so
   // explicit routes keep precedence, including equivalent parameter patterns.
-  for (const [method, prefix, guest] of prefixes) {
-    try { routes.on(method, prefix, guest) }
+  for (const [method, prefix, rule] of prefixes) {
+    try { routes.on(method, prefix, rule) }
     catch (error) {
       if (!(error instanceof Error) || !error.message.includes("already declared for route")) throw error
     }
   }
+  for (const key of Object.keys(overrides)) if (!registered.has(key) && profile.http) throw new Error("unknown HTTP route limit")
   const owners = new SessionOwners()
-  return HttpRouter.middleware<{ provides: Access.Current }>()(effect => Effect.gen(function* () {
+  const bodyCounters = new WeakMap<object, { bytes: number }>()
+  const excluded = FindMyWay.make<boolean>()
+  for (const prefix of ["/healthz", "/readyz", "/openapi.json", "/docs", "/mcp", "/.well-known/oauth-protected-resource"] as const) {
+    excluded.on("GET", prefix, true)
+    excluded.on("GET", `${prefix}/*`, true)
+  }
+  const isExcluded = (url: string) => excluded.find("GET", url) !== undefined
+  const opaque = custom.some(entry => entry.layer !== undefined)
+  const routeFor = (method: string, url: string) => routes.find(method === "HEAD" ? "GET" : method, url)?.handler
+  return HttpRouter.middleware<{ provides: Access.Current }>()(effect => {
+  const core = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (resource && request.url.split("?", 1)[0] === metadataPath) return discovery(resource, request.method)
     // These reserved routes never consume Access.Current; no synthetic principal is installed.
-    if (request.method === "GET" && (request.url === "/healthz" || request.url === "/readyz")) return yield* (effect as Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, never>)
+    if (request.method === "GET" && (request.url.split("?", 1)[0] === "/healthz" || request.url.split("?", 1)[0] === "/readyz")) return yield* (effect as Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, never>)
+    const route = routeFor(request.method, request.url)
+    const isMcp = profile.mcp && mcpRoute.find(request.method, request.url) !== undefined
+    const bodyBytes = !isMcp && route ? route.bodyBytes : state.bodyBytes
+    const bodyCounter = request.source && typeof request.source === "object" ? bodyCounters.get(request.source) : undefined
+    const requestTimeoutMs = !isMcp && route ? route.requestTimeoutMs : state.requestTimeoutMs
     if (state.draining) return HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 })
     if (state.inflight >= state.concurrent) return HttpServerResponse.jsonUnsafe({ code: "groot.busy", message: "Too many requests" }, { status: 429 })
     state.inflight++
@@ -528,15 +573,15 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
     const headers = request.headers, peer = Option.getOrUndefined(request.peerAddress) ?? ""
     const proxied = Object.keys(headers).some(key => key === "forwarded" || key === "via" || key === "x-real-ip" || key.startsWith("x-forwarded-"))
     const length = Number(headers["content-length"] ?? 0)
-    if (Number.isFinite(length) && length > state.bodyBytes) return HttpServerResponse.jsonUnsafe({ code: "groot.invalid_request", message: "Request body too large" }, { status: 413 })
+    if (Number.isFinite(length) && length > bodyBytes) return HttpServerResponse.jsonUnsafe({ code: "groot.invalid_request", message: "Request body too large" }, { status: 413 })
     if (!policy) {
       const origin = headers.origin
-      let validOrigin = headers["sec-fetch-site"] !== "cross-site"
-      if (origin) { try { const parsed = new URL(origin); validOrigin &&= ["http:", "https:"].includes(parsed.protocol) && parsed.host.toLowerCase() === (headers.host ?? "").toLowerCase() } catch { validOrigin = false } }
+      const trustedOrigin = !!origin && !!cors && !isMcp && !isExcluded(request.url) && !!route && cors.origins.has(origin) && cors.methods.has(request.method)
+      let validOrigin = trustedOrigin || headers["sec-fetch-site"] !== "cross-site"
+      if (origin && !trustedOrigin) { try { const parsed = new URL(origin); validOrigin &&= ["http:", "https:"].includes(parsed.protocol) && parsed.host.toLowerCase() === (headers.host ?? "").toLowerCase() } catch { validOrigin = false } }
       if (!localHost(peer) || !localHost(headers.host ?? "") || proxied || !validOrigin) return HttpServerResponse.jsonUnsafe({ code: "groot.unauthenticated", message: "Authentication required" }, { status: 401 })
     }
     // Use the same URL normalization as Effect's router for both checks.
-    const isMcp = profile.mcp && mcpRoute.find(request.method, request.url) !== undefined
     let principal: Access.Principal | undefined = policy ? undefined : { subject: "local", workspace: "" }
     let cookieHandle = ""
     let owner: string | undefined
@@ -557,7 +602,7 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
         cookieHandle = cookie
       }
       const guest = isMcp ? publicTools && headers.authorization === undefined :
-        routes.find(request.method === "HEAD" ? "GET" : request.method, request.url)?.handler === true
+        route?.guest === true
       if (!guest) {
         const credentials = credentialsFromHeaders(headers, isMcp ? "mcp" : "http", peer, proxied)
         const decision = yield* Access.check(policy, cookieHandle ? { ...credentials, bearer: cookieHandle } : credentials, [])
@@ -572,6 +617,17 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
             jsonrpc: "2.0", id: null, error: { code: -32600, message: "Unknown or expired MCP session" },
           }, { status: 404 })
         }
+      }
+    }
+    // Validate cached bodies too: trusted middleware may have read them already.
+    if (middlewares.length > 0 && isMcp && request.method === "POST") {
+      const checked = yield* Effect.match(Effect.provideService(request.arrayBuffer, HttpIncomingMessage.MaxBodySize, ByteSize.bytes(bodyBytes)), {
+        onFailure: error => ({ ok: false as const, tooLarge: error.reason._tag === "RequestParseError" && error.reason.reason === "BodyTooLarge" }),
+        onSuccess: bytes => ({ ok: true as const, bytes }),
+      })
+      if (!checked.ok || checked.bytes.byteLength + (bodyCounter?.bytes ?? 0) > bodyBytes) {
+        const tooLarge = checked.ok || checked.tooLarge
+        return HttpServerResponse.jsonUnsafe({ code: "groot.invalid_request", message: tooLarge ? "Request body too large" : "Invalid request" }, { status: tooLarge ? 413 : 400 })
       }
     }
     // OAuth clients need HTTP challenges before the SDK decodes tool arguments.
@@ -598,7 +654,30 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
         }
       }
     }
-    const handler = (guard || buffered !== undefined) && request.method === "POST" && isMcp
+    let webRequest: HttpServerRequest.HttpServerRequest | undefined
+    if ((middlewares.length > 0 || Object.keys(overrides).length > 0) && !isMcp && (route || opaque) && ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
+      const read = yield* Effect.match(Effect.provideService(request.arrayBuffer, HttpIncomingMessage.MaxBodySize, ByteSize.bytes(bodyBytes)), {
+        onFailure: error => ({ ok: false as const, tooLarge: error.reason._tag === "RequestParseError" && error.reason.reason === "BodyTooLarge" }),
+        onSuccess: bytes => ({ ok: true as const, bytes }),
+      })
+      if (!read.ok || read.bytes.byteLength + (bodyCounter?.bytes ?? 0) > bodyBytes) {
+        const tooLarge = read.ok || read.tooLarge
+        const fault = { code: "groot.invalid_request", message: tooLarge ? "Request body too large" : "Invalid request", status: tooLarge ? 413 : 400, outcome: "rejected" as const }
+        const response = HttpServerResponse.jsonUnsafe({ code: fault.code, message: fault.message }, { status: fault.status })
+        return route?.operation ? yield* observe(route.operation, "http", Effect.succeed(response), () => fault, () => fault) : response
+      }
+      const bodyProperties = new Set(["arrayBuffer", "text", "json", "urlParamsBody", "stream", "multipart", "multipartStream"])
+      const replay = (original: HttpServerRequest.HttpServerRequest): HttpServerRequest.HttpServerRequest => {
+        const type = original.headers["content-type"]
+        const bufferedBody = HttpServerRequest.fromWeb(new Request("http://localhost/", { method: "POST", headers: type ? { "content-type": type } : {}, body: read.bytes }))
+        return new Proxy(original, { get(target, property) {
+          if (property === "modify") return (options: Parameters<typeof target.modify>[0]) => replay(target.modify(options))
+          return typeof property === "string" && bodyProperties.has(property) ? Reflect.get(bufferedBody, property, bufferedBody) : Reflect.get(target, property, target)
+        } })
+      }
+      webRequest = replay(request)
+    }
+    const handler = webRequest ? Effect.provideService(effect, HttpServerRequest.HttpServerRequest, webRequest) : (guard || buffered !== undefined) && request.method === "POST" && isMcp
       ? Effect.provideService(effect, HttpServerRequest.HttpServerRequest, new Proxy(request, {
         get(target, property) {
           if (property !== "text") return Reflect.get(target, property, target)
@@ -612,7 +691,7 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
       handler as Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, never>
     const response = yield* (sessionCookie && !isMcp
       ? Effect.provideService(scoped, BrowserSession, { cookie: sessionCookie, handle: cookieHandle }) : scoped)
-      .pipe(Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(state.bodyBytes)))
+      .pipe(Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(bodyBytes)))
     if (owner !== undefined) {
       const verified = owner
       // The SDK adds the initialization header in its pre-response callback.
@@ -628,9 +707,80 @@ function admission(policy: Access.Policy | undefined, state: RuntimeState, profi
     return response
     })
     const draining = Effect.as(Deferred.await(state.shutdown), HttpServerResponse.jsonUnsafe({ code: "groot.shutting_down", message: "Service is draining" }, { status: 503 }))
-    const timed = Effect.timeoutOrElse(Effect.raceFirst(Effect.interruptible(admitted), draining), { duration: state.requestTimeoutMs, orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })) })
+    const timed = Effect.timeoutOrElse(Effect.raceFirst(Effect.interruptible(admitted), draining), { duration: requestTimeoutMs, orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })) })
     return yield* Effect.ensuring(timed, Effect.sync(() => { state.inflight-- }))
-  }), { global: true })
+  })
+  const wrapped = middlewares.reduceRight((next, middleware) => middleware(next) as typeof core, core)
+  const bounded = middlewares.length === 0 ? core : Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const route = routeFor(request.method, request.url)
+    const isMcp = profile.mcp && mcpRoute.find(request.method, request.url) !== undefined
+    const bodyBytes = !isMcp && route ? route.bodyBytes : state.bodyBytes
+    const requestTimeoutMs = !isMcp && route ? route.requestTimeoutMs : state.requestTimeoutMs
+    const counter = { bytes: 0 }
+    if (request.source && typeof request.source === "object") bodyCounters.set(request.source, counter)
+    // Middleware is trusted application code, but ordinary body APIs still
+    // inherit the effective route bound before middleware can populate caches.
+    const limitRequest = (original: HttpServerRequest.HttpServerRequest): HttpServerRequest.HttpServerRequest => new Proxy(original, { get(target, property) {
+      if (property === "modify") return (options: Parameters<typeof target.modify>[0]) => limitRequest(target.modify(options))
+      if (property === "stream") {
+        return Stream.mapEffect(target.stream, bytes => {
+          counter.bytes += bytes.byteLength
+          return counter.bytes > bodyBytes ? Effect.fail(new HttpServerError.HttpServerError({ reason: new HttpServerError.RequestParseError({ request: target, reason: "BodyTooLarge" }) })) : Effect.succeed(bytes)
+        })
+      }
+      return Reflect.get(target, property, target)
+    } })
+    const protectedEffect = Effect.provideService(Effect.provideService(wrapped, HttpServerRequest.HttpServerRequest, limitRequest(request)), HttpIncomingMessage.MaxBodySize, ByteSize.bytes(bodyBytes))
+    const timed = Effect.timeoutOrElse(Effect.interruptible(protectedEffect), {
+      duration: requestTimeoutMs,
+      orElse: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.timeout", message: "Request timed out" }, { status: 504 })),
+    })
+    return yield* Effect.catch(timed, error => {
+      if (!HttpServerError.isHttpServerError(error) || error.reason._tag !== "RequestParseError" || error.reason.reason !== "BodyTooLarge") return Effect.fail(error)
+      return Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.invalid_request", message: "Request body too large" }, { status: 413 }))
+    })
+  })
+  if (!cors) return bounded
+  return Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    if (isExcluded(request.url)) return yield* bounded
+    const origin = request.headers.origin
+    let sameOrigin = false
+    if (origin) { try { const url = new URL(origin); sameOrigin = url.origin === origin && url.host.toLowerCase() === (request.headers.host ?? "").toLowerCase() && url.protocol === (request.protocol ?? "http") + ":" } catch { /* deny malformed origins */ } }
+    const rawMethod = request.headers["access-control-request-method"]
+    const rawHeaders = request.headers["access-control-request-headers"]
+    const preflight = request.method === "OPTIONS" && (rawMethod !== undefined || rawHeaders !== undefined || origin !== undefined && !sameOrigin)
+    const known = preflight ? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].some(method => !!routeFor(method, request.url)) : !!routeFor(request.method, request.url)
+    const fields = request.source instanceof IncomingMessage ? request.source.headersDistinct : undefined
+    const vary = (response: HttpServerResponse.HttpServerResponse) => preflight
+      ? withVary(response, "Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers") : withVary(response, "Origin")
+    const forbidden = () => vary(HttpServerResponse.jsonUnsafe({ code: "groot.forbidden", message: "Access denied" }, { status: 403 }))
+    if ((fields?.origin?.length ?? 0) > 1 || preflight && (fields?.["access-control-request-method"]?.length ?? 0) > 1) return forbidden()
+    if (preflight) {
+      const peer = Option.getOrUndefined(request.peerAddress) ?? ""
+      const proxied = Object.keys(request.headers).some(key => key === "forwarded" || key === "via" || key === "x-real-ip" || key.startsWith("x-forwarded-"))
+      if (!policy && (!localHost(peer) || !localHost(request.headers.host ?? "") || proxied)) return forbidden()
+      const requestedHeaders = rawHeaders === undefined ? [] : rawHeaders.split(",").map(value => value.trim().toLowerCase())
+      if (!origin || !cors.origins.has(origin) || !known || !rawMethod || !cors.methods.has(rawMethod) || !routeFor(rawMethod, request.url) || requestedHeaders.some(value => !value || !cors.headers.has(value))) return forbidden()
+      return corsHeaders(vary(HttpServerResponse.empty({ status: 204 })), cors, origin, true, rawMethod, requestedHeaders)
+    }
+    if (!known) {
+      if (opaque && origin && !sameOrigin) return forbidden()
+      return yield* bounded
+    }
+    if (origin && !sameOrigin && (!cors.origins.has(origin) || !cors.methods.has(request.method))) return forbidden()
+    const decorate = (response: HttpServerResponse.HttpServerResponse) => {
+      const varied = vary(response)
+      return origin && cors.origins.has(origin) && cors.methods.has(request.method) ? corsHeaders(varied, cors, origin, false) : varied
+    }
+    const response = yield* bounded
+    // Applications may set Vary in a pre-response hook. Restore the CORS
+    // headers after those hooks have run, not only on the immediate response.
+    yield* HttpEffect.appendPreResponseHandler((_, final) => Effect.succeed(decorate(final)))
+    return decorate(response)
+  })
+  }, { global: true })
 }
 
 function listenAddress(raw: string): { host?: string; port: number } {
@@ -643,7 +793,19 @@ function listenAddress(raw: string): { host?: string; port: number } {
 
 /** Launch a single HTTP listener with native Effect HTTP API and MCP hosts. */
 export interface Startup { readonly operations: readonly Operation[]; readonly http: boolean; readonly mcp: boolean }
-export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly name?: string; readonly telemetry?: Layer.Layer<any, never, never>; readonly access?: Access.Policy | Access.ScopedPolicy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
+export function run(
+  operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>,
+  options: {
+    readonly name?: string
+    readonly telemetry?: Layer.Layer<any, never, never>
+    readonly access?: Access.Policy | Access.ScopedPolicy | undefined
+    readonly limits?: Access.Limits | undefined
+    readonly readiness?: readonly Access.ReadyCheck[] | undefined
+    readonly custom?: readonly CustomTransport[] | undefined
+    readonly httpMiddleware?: readonly HttpMiddleware[] | undefined
+    readonly cors?: HttpCors | undefined
+  } = {},
+): void {
   const program = Effect.scoped(Effect.gen(function* () {
     const stdio = stdioEnabled()
     const address = listenAddress(stdio ? "127.0.0.1:0" : process.env.GROOT_ADDR || "127.0.0.1:8080")
@@ -651,6 +813,10 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     const shutdown = Deferred.makeUnsafe<void>()
     const state: RuntimeState = { shutdown, inflight: 0, draining: false, bodyBytes: limit(options.limits?.bodyBytes, 1048576), concurrent: limit(options.limits?.concurrent, 128), requestTimeoutMs: limit(options.limits?.requestTimeoutMs, 30000), drainTimeoutMs: limit(options.limits?.drainTimeoutMs, 10000) }
     const readyTimeoutMs = limit(options.limits?.readyTimeoutMs, 1000)
+    const cors = corsSnapshot(options.cors, process.env.GROOT_ENV === "production")
+    const routeLimits = routeLimitsSnapshot(options.limits?.httpRoutes)
+    if (options.httpMiddleware !== undefined && (!Array.isArray(options.httpMiddleware) || options.httpMiddleware.some(middleware => typeof middleware !== "function"))) throw new Error("invalid HTTP middleware")
+    const middlewares = Object.freeze([...(options.httpMiddleware ?? [])])
     if (!stdio && !options.access && (!address.host || !localHost(address.host))) return yield* Effect.fail(new Error("non-loopback listener requires an access policy"))
     const reserved = (route: string) => ["/healthz", "/readyz", "/openapi.json", "/docs", "/mcp", "/.well-known/oauth-protected-resource"].some(path => route === path || route.startsWith(path + "/"))
     if (options.custom?.some(entry => entry.routes?.some(route => reserved(route.path)))) return yield* Effect.fail(new Error("reserved management path"))
@@ -685,10 +851,17 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     }
     const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.jsonUnsafe({ status: "ok" }))
     const notReady = HttpServerResponse.jsonUnsafe({ code: "groot.not_ready", message: "Not ready" }, { status: 503 })
-    const ready = HttpRouter.add("GET", "/readyz", Effect.suspend(() => {
-      if (state.draining) return Effect.succeed(notReady)
+    const ready = HttpRouter.add("GET", "/readyz", Effect.gen(function* () {
+      if (state.draining) return notReady
       const checks = Effect.as(Effect.all(options.readiness ?? []), HttpServerResponse.jsonUnsafe({ status: "ready" })).pipe(Effect.catch(() => Effect.succeed(notReady)))
-      return Effect.timeoutOrElse(checks, { duration: readyTimeoutMs, orElse: () => Effect.succeed(notReady) })
+      const response = yield* Effect.timeoutOrElse(checks, { duration: readyTimeoutMs, orElse: () => Effect.succeed(notReady) })
+      if (response.status !== 200 || !cors) return response
+      const probe = process.env.GROOT_DEV_CORS_PROBE
+      if (!probe) return response
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const fields = request.source instanceof IncomingMessage ? request.source.headersDistinct : undefined
+      if ((fields?.["x-groot-dev-probe"]?.length ?? 0) > 1 || request.headers["x-groot-dev-probe"] !== probe) return response
+      return HttpServerResponse.setHeader(response, "x-groot-dev-origins", [...cors.origins].join(","))
     }))
     const tools = enabledTools.map(operation => mcpTool(operation, policy, publicTools))
     const mcp = McpServer.layerHttp({
@@ -724,7 +897,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     process.once("SIGINT", beginDrain)
     yield* Effect.addFinalizer(() => Effect.sync(() => { process.off("SIGTERM", beginDrain); process.off("SIGINT", beginDrain); if (drainTimer) clearTimeout(drainTimer) }))
     const server = HttpRouter.serve(
-      Layer.mergeAll(health, ready, admission(policy, state, profile, publicTools, options.custom ?? [], guard), profile.http ? httpRoutes(entries, policy, options.name) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
+      Layer.mergeAll(health, ready, admission(policy, state, profile, publicTools, options.custom ?? [], guard, cors, middlewares, routeLimits), profile.http ? httpRoutes(entries, policy, options.name) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
       { disableLogger: true }
     ).pipe(Layer.provide(NodeHttpServer.layer(() => nativeServer, { ...address, disablePreemptiveShutdown: true })))
     yield* Layer.build(server)

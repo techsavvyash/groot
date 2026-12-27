@@ -269,6 +269,32 @@ test("native transport declarations govern exposure and metadata edits fail clos
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
+test("wire forwards only declared HTTP host options without evaluating them", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-host-options-"))
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const project = path.join(dir, "demo")
+    const app = path.join(project, "src/bootstrap/application.ts")
+    const output = path.join(project, "src/bootstrap/composition.generated.ts")
+    const initial = fs.readFileSync(app, "utf8")
+    const existing = fs.readFileSync(output, "utf8")
+    assert.doesNotMatch(existing, /Application\.(httpMiddleware|cors)\b/)
+    const source = (props: string) => initial.replace("Groot.application({", "Groot.application({ " + props + ",")
+    fs.writeFileSync(app, 'import { cors } from "./web.js"\n' + source("cors, httpMiddleware: []"))
+    fs.writeFileSync(path.join(project, "src/bootstrap/web.ts"),
+      'throw new Error("bootstrap executed")\nexport const cors = { allowedOrigins: ["https://app.example.test"] }\n')
+    assert.notEqual(run(project, "check-wire").status, 0)
+    assert.equal(run(project, "wire").status, 0)
+    assert.match(fs.readFileSync(output, "utf8"), /httpMiddleware: Application\.httpMiddleware, cors: Application\.cors,/)
+    fs.writeFileSync(app, source("cors: undefined, cors: undefined"))
+    assert.notEqual(run(project, "wire").status, 0)
+    fs.writeFileSync(app, initial)
+    assert.equal(run(project, "wire").status, 0)
+    assert.equal(fs.readFileSync(output, "utf8"), existing)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
 test("bootstrap ignores dead declarations and refuses unverifiable reachability", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-bootstrap-dead-"))
   const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })

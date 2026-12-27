@@ -63,11 +63,13 @@ export function parseBootstrap(source: ts.SourceFile) {
     throw new Error("unsupported application bootstrap declaration")
   let modules: ts.ArrayLiteralExpression | undefined, transports: ts.Expression | undefined
   let name: string | undefined
+  const httpOptions = ["httpMiddleware", "cors"]
+  const optional = ["access", "limits", "readiness", "telemetry", ...httpOptions]
   const seenProperties = new Set<string>()
   for (const prop of initializer.arguments[0]!.properties) {
     if (
       ts.isShorthandPropertyAssignment(prop) &&
-      ["access", "limits", "readiness", "telemetry"].includes(prop.name.text)
+      optional.includes(prop.name.text)
     ) {
       if (seenProperties.has(prop.name.text) || prop.objectAssignmentInitializer)
         throw new Error("unsupported application bootstrap property")
@@ -77,7 +79,7 @@ export function parseBootstrap(source: ts.SourceFile) {
     if (
       !ts.isPropertyAssignment(prop) ||
       !ts.isIdentifier(prop.name) ||
-      !["name", "modules", "transports", "access", "limits", "readiness", "telemetry"].includes(
+      !["name", "modules", "transports", ...optional].includes(
         prop.name.text,
       ) ||
       seenProperties.has(prop.name.text)
@@ -110,5 +112,5 @@ export function parseBootstrap(source: ts.SourceFile) {
     return imports.get(element.text)!
   })
   if (new Set(names).size !== names.length) throw new Error("duplicate application module")
-  return { name: name!, modules, names }
+  return { name: name!, modules, names, httpOptions: httpOptions.filter(key => seenProperties.has(key)) }
 }

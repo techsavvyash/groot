@@ -4,6 +4,8 @@ import * as Layer from "effect/Layer"
 import { validateCandidate } from "./config.ts"
 import type { Policy, ScopedPolicy, Limits, ReadyCheck } from "./access.ts"
 import type { CustomTransport } from "./transports.ts"
+import type { HttpMiddleware } from "effect/http/HttpMiddleware"
+import { corsSnapshot, routeLimitsSnapshot, type HttpCors } from "./http-options.ts"
 
 type Port = Context.Key<unknown, unknown>
 type Ports = readonly [Port, ...Port[]]
@@ -234,8 +236,36 @@ export function transports(...entries: readonly Transport[]) {
   if (new Set(entries.map(entry => entry.kind)).size !== entries.length) throw new Error("Duplicate transport declaration")
   return Object.freeze({ http: entries.some(entry => entry.kind === "http"), mcp: entries.some(entry => entry.kind === "mcp"), custom: Object.freeze(entries.filter((entry): entry is CustomTransport => entry.kind !== "http" && entry.kind !== "mcp")) })
 }
-export function application<const M extends readonly (Declaration & Entry)[], A extends Policy | ScopedPolicy = Policy>(declaration: { readonly name: string; readonly modules: M; readonly transports: ReturnType<typeof transports>; readonly access?: A | undefined; readonly limits?: Limits | undefined; readonly readiness?: readonly ReadyCheck[] | undefined; readonly telemetry?: Layer.Layer<any, never, never> | undefined }) {
+export function application<
+  const M extends readonly (Declaration & Entry)[],
+  A extends Policy | ScopedPolicy = Policy,
+>(declaration: {
+  readonly name: string
+  readonly modules: M
+  readonly transports: ReturnType<typeof transports>
+  readonly access?: A | undefined
+  readonly limits?: Limits | undefined
+  readonly readiness?: readonly ReadyCheck[] | undefined
+  readonly telemetry?: Layer.Layer<any, never, never> | undefined
+  readonly httpMiddleware?: readonly HttpMiddleware[] | undefined
+  readonly cors?: HttpCors | undefined
+}) {
   if (!declaration.name.trim()) throw new Error("An application requires a name")
   validate(declaration.modules)
-  return Object.freeze({ ...declaration, access: declaration.access, limits: declaration.limits, readiness: declaration.readiness, telemetry: declaration.telemetry, modules: Object.freeze([...declaration.modules]) as unknown as M })
+  if (declaration.httpMiddleware !== undefined && (!Array.isArray(declaration.httpMiddleware) || declaration.httpMiddleware.some(middleware => typeof middleware !== "function"))) throw new Error("invalid HTTP middleware")
+  const httpMiddleware = declaration.httpMiddleware === undefined ? undefined : Object.freeze([...declaration.httpMiddleware])
+  const corsValue = declaration.cors
+  if (corsValue !== undefined) corsSnapshot(corsValue, process.env.GROOT_ENV === "production")
+  const cors: HttpCors | undefined = corsValue === undefined ? undefined : Object.freeze({
+    ...corsValue,
+    allowedOrigins: Object.freeze([...corsValue.allowedOrigins]),
+    ...(corsValue.allowedMethods === undefined ? {} : { allowedMethods: Object.freeze([...corsValue.allowedMethods]) }),
+    ...(corsValue.allowedHeaders === undefined ? {} : { allowedHeaders: Object.freeze([...corsValue.allowedHeaders]) }),
+    ...(corsValue.exposedHeaders === undefined ? {} : { exposedHeaders: Object.freeze([...corsValue.exposedHeaders]) }),
+  })
+  const limits = declaration.limits === undefined ? undefined : Object.freeze({
+    ...declaration.limits,
+    ...(declaration.limits.httpRoutes === undefined ? {} : { httpRoutes: routeLimitsSnapshot(declaration.limits.httpRoutes) }),
+  })
+  return Object.freeze({ ...declaration, access: declaration.access, limits, readiness: declaration.readiness, telemetry: declaration.telemetry, httpMiddleware, cors, modules: Object.freeze([...declaration.modules]) as unknown as M })
 }

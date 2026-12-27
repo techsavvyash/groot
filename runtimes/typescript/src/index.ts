@@ -18,5 +18,8 @@ export { Http, Mcp, Custom, type CustomTransport } from "./transports.ts"
 export { materializeSchema, supportsFiniteSchemas, type SchemaNode } from "./schema.ts"
 
 export * as Access from "./access.ts"
+export type { Limits, RequestLimits } from "./access.ts"
 
 export { Telemetry } from "./telemetry.ts"
+
+export type { HttpCors } from "./http-options.ts"

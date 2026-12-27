@@ -252,9 +252,9 @@ function recoverNativeMetadata(root: string): Item[] {
   }
   return items
 }
-function applicationModules(root: string, requested: readonly string[], update: boolean): string[] {
+function applicationModules(root: string, requested: readonly string[], update: boolean) {
   const file = path.join(root, "src/bootstrap/application.ts")
-  if (!fs.existsSync(file)) return [...requested]
+  if (!fs.existsSync(file)) return { names: [...requested], httpOptions: [] as string[] }
   let text = fs.readFileSync(file, "utf8")
   let source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
   const parsed = () => parseBootstrap(source)
@@ -270,7 +270,7 @@ function applicationModules(root: string, requested: readonly string[], update: 
     write(file, text)
     source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true); state = parsed()
   }
-  return state.names
+  return { names: state.names, httpOptions: state.httpOptions }
 }
 function render(root: string, items: Item[], wiringOnly = false, preparingWire = false) {
   const moduleDir = path.join(root, "src/modules")
@@ -372,7 +372,8 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
       ...portBindings.map(b => b.feature),
     ]),
   ].sort()
-  features = applicationModules(root, features, !wiringOnly).sort()
+  const bootstrap = applicationModules(root, features, !wiringOnly)
+  features = bootstrap.names.sort()
   if (!wiringOnly)
     for (const feature of features) {
       if (!items.some(x => x.feature === feature) && !adapters.some(a => a.feature === feature) && !families.some(f => f.feature === feature)) continue
@@ -731,7 +732,9 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
     .join(",\n")
   const compositionFile = path.join(root, nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts")
   if (nativeBootstrap && !fs.existsSync(path.join(root, "src/index.ts")) && !checkingWire) write(path.join(root, "src/index.ts"), `if (process.env.GROOT_MCP_STDIO === "1" || /^[tT](?:rue|RUE)?$/.test(process.env.GROOT_MCP_STDIO ?? "") || (!process.env.GROOT_MCP_STDIO && process.env.GROOT_MCP_TRANSPORT === "stdio")) console.log = (...values: unknown[]) => console.error(...values)\nawait import("./bootstrap/composition.generated.js")\n`)
-  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${resolvedMetadata}\n  const transportKeys = new Set<string>()\n  const registerTransport = (transport: string, method: string, name: string) => { const key = JSON.stringify([transport, method, name]); if (transportKeys.has(key)) throw new Error("duplicate transport registration"); transportKeys.add(key) }\n${transportChecks}\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { ...{ name: Application.name }, access: Application.access, limits: Application.limits, readiness: Application.readiness, telemetry: Application.telemetry, custom: Application.transports.custom }" : ""})\n`
+  // Keep wiring byte-identical for applications that have not enabled HTTP options.
+  const httpOptions = bootstrap.httpOptions.map(key => key + ": Application." + key + ", ").join("")
+  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${resolvedMetadata}\n  const transportKeys = new Set<string>()\n  const registerTransport = (transport: string, method: string, name: string) => { const key = JSON.stringify([transport, method, name]); if (transportKeys.has(key)) throw new Error("duplicate transport registration"); transportKeys.add(key) }\n${transportChecks}\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { ...{ name: Application.name }, access: Application.access, limits: Application.limits, " + httpOptions + "readiness: Application.readiness, telemetry: Application.telemetry, custom: Application.transports.custom }" : ""})\n`
   const adjusted = nativeBootstrap ? entrySource.replaceAll('"./modules/', '"../modules/').replaceAll('"./settings.js"', '"../settings.js"').replace('const options = yield* Effect.sync(() => startupOptions())', 'const options = yield* Effect.sync(() => startupOptions())\n  if (options.http && !Application.transports.http) throw new Error("deployment enables http but the application does not declare that host")\n  if (options.mcp && !Application.transports.mcp) throw new Error("deployment enables mcp but the application does not declare that host")') : entrySource
   generatedWrite(root, compositionFile, nativeBootstrap ? `import { Application } from "./application.js"\n${adjusted}` : adjusted)
 }
