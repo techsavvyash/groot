@@ -73,6 +73,10 @@ func runtimeDir(root string) (string, error) {
 }
 
 func New(name, path, local string) error {
+	return NewAt(".", name, path, local)
+}
+
+func NewAt(parent, name, path, local string) error {
 	if !namePattern.MatchString(name) {
 		return errors.New("project name must be lower-case kebab-case")
 	}
@@ -89,7 +93,8 @@ func New(name, path, local string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Mkdir(name, 0755); err != nil {
+	dir := filepath.Join(parent, name)
+	if err := os.Mkdir(dir, 0755); err != nil {
 		return err
 	}
 	m := new(modfile.File)
@@ -111,34 +116,31 @@ func New(name, path, local string) error {
 	if err != nil {
 		return err
 	}
-	if err = write(filepath.Join(name, "go.mod"), string(data)); err != nil {
+	if err = write(filepath.Join(dir, "go.mod"), string(data)); err != nil {
 		return err
 	}
-	if err = newBootstrap(name); err != nil {
+	if err = newBootstrap(dir, name); err != nil {
 		return err
 	}
-	if err = write(filepath.Join(name, "cmd/service/main.go"), fmt.Sprintf(`package main
+	if err = write(filepath.Join(dir, "cmd/service/main.go"), fmt.Sprintf(`package main
  import ("log"; groot %q; bootstrap %q)
  func main(){if err:=groot.RunApplication(bootstrap.Application,buildApp);err!=nil{log.Fatal(err)}}
  `, runtimeModule, path+"/internal/bootstrap")); err != nil {
 		return err
 	}
-	if err = write(filepath.Join(name, "README.md"), "# "+name+"\n\nRun groot dev and visit /healthz. Add a service and both transports with\n\n    groot generate service "+name+"/quote\n    groot generate http "+name+"/quote\n    groot generate mcp "+name+"/quote\n    groot dev\n\nEdit the application service in internal/"+name+"/app. Keep business rules free of transport and database imports. Run groot check and go test ./... before sharing. This checkout uses a local Groot replace directive.\n"); err != nil {
-		return err
-	}
 	for _, args := range [][]string{{"mod", "tidy"}, {"tool", "wire", "gen", "-generate_command=go tool wire", "./cmd/service"}} {
 		if args[0] == "tool" {
-			if err = Injector(name, true); err != nil {
+			if err = Injector(dir, true); err != nil {
 				return err
 			}
 		}
 		c := exec.Command("go", args...)
-		c.Dir = name
+		c.Dir = dir
 		c.Env = append(os.Environ(), "GOWORK=off")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		if err = c.Run(); err != nil {
-			return err
+			return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
 		}
 	}
 	return nil

@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 
 	backend "github.com/techsavvyash/groot/backends/go"
@@ -301,28 +303,47 @@ func newProject(args []string) error {
 	if err != nil {
 		return err
 	}
+	if options.language == "typescript" && options.module != "" {
+		return errors.New("--module applies to Go projects")
+	}
+	if options.language != "go" && options.language != "typescript" {
+		return fmt.Errorf("unsupported language %q (use go or typescript)", options.language)
+	}
+	if !applicationDirectory.MatchString(options.name) {
+		return errors.New("project name must be lower-case kebab-case")
+	}
+	create := func(parent string) error { return createProject(parent, options, framework, pin) }
+	if pin && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
+		return stageNewProject(".", options.name, create)
+	}
+	return create(".")
+}
+
+func createProject(parent string, options newOptions, framework string, pin bool) error {
+	dir := filepath.Join(parent, options.name)
+	var err error
 	switch options.language {
 	case "go":
-		err = backend.New(options.name, options.module, framework)
+		err = backend.NewAt(parent, options.name, options.module, framework)
 		if err == nil && pin {
-			err = toolkit.Vendor(options.name, framework, "go")
+			err = toolkit.Vendor(dir, framework, "go")
 		}
 	case "typescript":
-		if options.module != "" {
-			return errors.New("--module applies to Go projects")
-		}
-		err = newTypeScriptProject(options.name, framework, pin)
-	default:
-		return fmt.Errorf("unsupported language %q (use go or typescript)", options.language)
+		err = newTypeScriptProject(parent, options.name, framework, pin)
 	}
 	if err != nil {
 		return err
 	}
-	if err := project.Scaffold(options.name, project.Default(options.name, options.language)); err != nil {
+	if pin {
+		if err := verifyNewProjectBundle(dir, options.language); err != nil {
+			return err
+		}
+	}
+	if err := project.Scaffold(dir, project.Default(options.name, options.language)); err != nil {
 		return err
 	}
 	if options.language == "go" {
-		return seedWireLedger(options.name)
+		return seedWireLedger(dir)
 	}
 	return nil
 }

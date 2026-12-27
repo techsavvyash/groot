@@ -83,3 +83,73 @@ func TestScaffoldProjectFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestScaffoldGuidesForBothLanguages(t *testing.T) {
+	for _, language := range []string{"go", "typescript"} {
+		t.Run(language, func(t *testing.T) {
+			root := t.TempDir()
+			manifest := Default("example", language)
+			manifest.Config.Directory = "deployment/settings"
+			if err := Scaffold(root, manifest); err != nil {
+				t.Fatal(err)
+			}
+			read := func(name string) string {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(root, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			guide, readme := read("AGENTS.md"), read("README.md")
+			for _, want := range []string{"groot wire", "groot check", "groot test", "groot build", "groot doctor", "groot config sync", "deployment/settings/local.yaml", "OpenTelemetry", "--dry-run"} {
+				if !strings.Contains(guide, want) {
+					t.Errorf("agent guide missing %q", want)
+				}
+			}
+			for _, want := range []string{"groot generate module tracking", "groot generate service tracking/lookup", "groot openapi --json", "groot mcp tools --json", "deployment/settings/default.yaml", "deployment/settings/local.yaml", "https://groot-docs.vercel.app/quickstart", "AGENTS.md", ".groot/runtime"} {
+				if !strings.Contains(readme, want) {
+					t.Errorf("README missing %q", want)
+				}
+			}
+			if language == "typescript" {
+				for _, want := range []string{"src/modules/<module>", "@groot", "Effect.run*", "Context", "Layers"} {
+					if !strings.Contains(guide, want) {
+						t.Errorf("TypeScript guide missing %q", want)
+					}
+				}
+				if !strings.Contains(readme, "npm ci") {
+					t.Error("missing TypeScript install command")
+				}
+			} else if !strings.Contains(guide, "internal/<module>") || !strings.Contains(readme, "go mod download") {
+				t.Error("missing Go paths or install command")
+			}
+			if strings.Contains(guide, "{{") || strings.Contains(readme, "{{") {
+				t.Error("unexpanded template token")
+			}
+		})
+	}
+}
+
+func TestScaffoldPreservesExistingProjectFiles(t *testing.T) {
+	root := t.TempDir()
+	manifest := Default("example", "go")
+	manifest.Config.Directory = "deployment"
+	if err := os.MkdirAll(filepath.Join(root, "deployment"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"README.md", "AGENTS.md", "groot.yaml", ".env.example", "deployment/default.yaml"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("handwritten\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Scaffold(root, manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"README.md", "AGENTS.md", "groot.yaml", ".env.example", "deployment/default.yaml"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(data) != "handwritten\n" {
+			t.Fatalf("%s changed: %q %v", name, data, err)
+		}
+	}
+}

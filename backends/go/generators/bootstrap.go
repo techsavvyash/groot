@@ -13,7 +13,7 @@ import (
 
 const bootstrapDir = "internal/bootstrap"
 
-func newBootstrap(name string) error {
+func newBootstrap(dir, name string) error {
 	app := fmt.Sprintf(`package bootstrap
 import groot %q
 
@@ -34,10 +34,10 @@ import (
 // Transports declares which native hosts the application supports.
 var Transports = groot.Transports(httpx.Transport(), mcpx.Transport())
 `, runtimeModule, runtimeModule+"/httpx", runtimeModule+"/mcpx")
-	if err := write(filepath.Join(name, bootstrapDir, "application.go"), app); err != nil {
+	if err := write(filepath.Join(dir, bootstrapDir, "application.go"), app); err != nil {
 		return err
 	}
-	return write(filepath.Join(name, bootstrapDir, "transports.go"), transports)
+	return write(filepath.Join(dir, bootstrapDir, "transports.go"), transports)
 }
 
 func (g generation) applicationModuleChange(feature string) ([]filetree.Change, error) {

@@ -20,6 +20,8 @@ import (
 
 func New(name, path, local string) error { return scaffold.New(name, path, local) }
 
+func NewAt(parent, name, path, local string) error { return scaffold.NewAt(parent, name, path, local) }
+
 func Generate(kind, target string) error {
 	if err := serviceRoot("."); err != nil {
 		return err

@@ -1,7 +1,8 @@
 package project
 
 import (
-	"fmt"
+	_ "embed"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,35 +29,52 @@ func Scaffold(root string, manifest Manifest) error {
 	}{
 		{filepath.Join(root, "groot.yaml"), string(data)},
 		{filepath.Join(root, "AGENTS.md"), instructions(manifest)},
+		{filepath.Join(root, "README.md"), readme(manifest)},
 		{filepath.Join(configDir, "default.yaml"), "# Shared non-secret configuration defaults.\n{}\n"},
 		{filepath.Join(root, ".env.example"), "# Copy key names into your deployment environment and supply values there.\n"},
 	}
 	for _, file := range files {
-		if err := os.WriteFile(file.name, []byte(file.data), 0644); err != nil {
+		output, err := os.OpenFile(file.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
 			return err
+		}
+		_, writeErr := output.WriteString(file.data)
+		closeErr := output.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		if closeErr != nil {
+			return closeErr
 		}
 	}
 	return addIgnorePatterns(root, manifest)
 }
 
+//go:embed guide_agents.md.tmpl
+var agentsTemplate string
+
+//go:embed guide_readme.md.tmpl
+var readmeTemplate string
+
 func instructions(manifest Manifest) string {
-	layer, test := "`internal/<module>`", "`go test ./...`"
-	wiring := "- Run `groot wire` after changing the provider graph.\n"
+	location, test := "`internal/<module>`", "`go test ./...`"
+	language := "- Keep domain, application and ports independent of Groot, transport, storage drivers and OpenTelemetry. Put I/O in adapters.\n- Declare providers and bindings in the module and bootstrap packages. Pass context through operations and release acquired resources.\n"
 	if manifest.Language == "typescript" {
-		layer, test = "`src/modules/<module>`", "`npm test`"
-		wiring = ""
+		location, test = "`src/modules/<module>`", "`npm test`"
+		language = "- Keep domain, application and ports independent of `@groot`, Node I/O, transport, storage drivers and OpenTelemetry. Put I/O in adapters.\n- Return Effects from application services. Avoid `Effect.run*`, unmanaged promises and async I/O in core. Use Context service tags and scoped Layers at composition, and release resources through Effect scope.\n- Edit native module and bootstrap declarations. Leave `src/bootstrap/composition.generated.ts` generated.\n"
 	}
-	lines := []string{
-		"# %s\n\n",
-		"- Run Groot commands from this directory. `groot.yaml` holds project settings.\n",
-		"- Put business logic and ports in %s. Keep transport bindings and outbound adapters separate.\n",
-		"- Declare typed configuration in the module. Run `groot config sync` to update `%s/default.yaml`, `%s/schema.json` and `.env.example`.\n",
-		"- Supply credentials through environment variables. Keep local overrides in `%s/local.yaml`.\n",
-		"- Run `groot check` and %s before submitting changes.\n",
-		"%s",
+	return strings.NewReplacer("{{NAME}}", manifest.Name, "{{LOCATION}}", location, "{{LANGUAGE}}", language, "{{LOCAL}}", "`"+filepath.ToSlash(filepath.Join(manifest.Config.Directory, "local.yaml"))+"`", "{{TEST}}", test).Replace(agentsTemplate)
+}
+
+func readme(manifest Manifest) string {
+	install, location, source := "`go mod download`", "`internal/<module>`", "Go packages"
+	if manifest.Language == "typescript" {
+		install, location, source = "`npm ci`", "`src/modules/<module>`", "TypeScript modules"
 	}
-	return fmt.Sprintf(strings.Join(lines, ""), manifest.Name, layer, manifest.Config.Directory,
-		manifest.Config.Directory, manifest.Config.Directory, test, wiring)
+	return strings.NewReplacer("{{NAME}}", manifest.Name, "{{SOURCE}}", source, "{{INSTALL}}", install, "{{LOCATION}}", location, "{{DEFAULT}}", "`"+filepath.ToSlash(filepath.Join(manifest.Config.Directory, "default.yaml"))+"`", "{{LOCAL}}", "`"+filepath.ToSlash(filepath.Join(manifest.Config.Directory, "local.yaml"))+"`").Replace(readmeTemplate)
 }
 
 func addIgnorePatterns(root string, manifest Manifest) error {

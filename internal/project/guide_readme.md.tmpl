@@ -1,0 +1,35 @@
+# {{NAME}}
+
+This Groot service uses {{SOURCE}}. Run commands from this directory.
+
+## Get started
+
+Install project dependencies with {{INSTALL}}, then run the development server.
+
+```sh
+groot wire
+groot check
+groot dev
+```
+
+Use `groot test`, `groot build` and `groot doctor` to verify and package the service. `groot run` starts the checked application. The [Groot quickstart](https://groot-docs.vercel.app/quickstart) explains the full workflow.
+
+## Work on a feature
+
+Find domain rules, application services, ports and adapters under {{LOCATION}}. Native module and bootstrap declarations choose providers and transports. Keep generated wiring under Groot's control. The following example creates a feature using names that are not already in the project.
+
+```sh
+groot generate module tracking
+groot generate service tracking/lookup --dry-run
+groot generate service tracking/lookup
+groot generate http tracking/lookup
+groot wire
+```
+
+Use different names if `tracking` already exists. Add MCP registrations as needed. Typed settings live with their modules. Run `groot config sync` after changing them and use `groot config validate` to check a deployment. Shared defaults are in {{DEFAULT}} and local overrides belong in {{LOCAL}}. Supply secrets through the environment.
+
+## Contracts and deployment
+
+Use `groot routes --json`, `groot openapi --json` and `groot mcp tools --json` to inspect public contracts. `groot contracts export` writes reviewable API documents. Choose transport profiles and access policies for deployment, use a non-local listener only with an access policy, and validate configuration before production. See `AGENTS.md` for the project agent guide.
+
+When this project contains `.groot/runtime`, that directory carries its pinned Groot runtime for portable builds. Local runtime dependencies require the referenced toolkit to remain available. Install application dependencies from the project manifests and lockfiles.

@@ -47,7 +47,7 @@ func ensureTypeScriptRuntime(root, dir, workspace string) error {
 	return nil
 }
 
-func newTypeScriptProject(name, framework string, pin bool) error {
+func newTypeScriptProject(parent, name, framework string, pin bool) error {
 	root, err := typeScriptFramework(framework)
 	if err != nil {
 		return err
@@ -70,15 +70,16 @@ func newTypeScriptProject(name, framework string, pin bool) error {
 	if pin {
 		args = append(args, "--pinned")
 	}
-	if err := runNativeCommand(".", "node", args...); err != nil {
+	if err := runNativeCommand(parent, "node", args...); err != nil {
 		return err
 	}
+	dir := filepath.Join(parent, name)
 	if pin {
-		if err := toolkit.Vendor(name, root, "typescript"); err != nil {
+		if err := toolkit.Vendor(dir, root, "typescript"); err != nil {
 			return err
 		}
 	}
-	return runNativeCommand(name, "npm", "install", "--ignore-scripts", "--no-fund", "--no-audit")
+	return runNativeCommand(dir, "npm", "install", "--ignore-scripts", "--no-fund", "--no-audit")
 }
 
 func generateTypeScript(kind, target string) error {
