@@ -11,47 +11,86 @@ function fractional(source: string): boolean {
   return end !== 0 && end > (point < 0 ? digits.length : point) + Number(exponent)
 }
 
-function integerKeys(input: Schema.Top) {
-  const ast = SchemaAST.toEncoded(input.ast)
-  const keys = new Set<string>()
-  if (ast._tag === "Objects") {
-    for (const field of ast.propertySignatures) {
-      if (typeof field.name === "string" && field.type._tag === "Number" &&
-        field.type.checks?.some(check => check.annotations?.representation?.id === "effect/schema/isInt")) {
-        keys.add(field.name)
+// Only follow statically unambiguous encoded shapes. Unions, index
+// signatures, suspended recursive schemas and variadic suffixes are skipped.
+type IntegerShape =
+  | { kind: "integer" }
+  | { kind: "object"; fields: Map<string, IntegerShape> }
+  | { kind: "array"; elements: (IntegerShape | undefined)[]; rest?: IntegerShape }
+
+function integerShape(input: Schema.Top): IntegerShape | undefined {
+  const active = new Set<SchemaAST.AST>()
+  function visit(ast: SchemaAST.AST, depth: number): IntegerShape | undefined {
+    if (depth > 32 || active.has(ast)) return undefined
+    if (ast._tag === "Number") return ast.checks?.some(check => check.annotations?.representation?.id === "effect/schema/isInt") ? { kind: "integer" } : undefined
+    active.add(ast)
+    try {
+      if (ast._tag === "Objects") {
+        const fields = new Map<string, IntegerShape>()
+        for (const field of ast.propertySignatures) {
+          if (typeof field.name !== "string") continue
+          const shape = visit(field.type, depth + 1)
+          if (shape) fields.set(field.name, shape)
+        }
+        return fields.size ? { kind: "object", fields } : undefined
       }
+      if (ast._tag === "Arrays") {
+        let ambiguousPosition = false
+        const elements = ast.elements.map(element => {
+          if (ast.rest.length && element.context?.isOptional) ambiguousPosition = true
+          return ambiguousPosition ? undefined : visit(element, depth + 1)
+        })
+        // Optional leading tuple positions make rest positions ambiguous.
+        const rest = ast.rest.length === 1 && !ast.elements.some(element => element.context?.isOptional)
+          ? visit(ast.rest[0]!, depth + 1) : undefined
+        return elements.some(Boolean) || rest ? { kind: "array", elements, ...(rest ? { rest } : {}) } : undefined
+      }
+      return undefined
+    } finally { active.delete(ast) }
+  }
+  return visit(SchemaAST.toEncoded(input.ast), 0)
+}
+
+// Follow only paths selected by the schema, leaving other values untouched.
+function replaceInexact(shape: IntegerShape, value: unknown, isInexact: (value: unknown) => boolean): { value: unknown; changed: boolean } {
+  if (shape.kind === "integer") return isInexact(value) ? { value: null, changed: true } : { value, changed: false }
+  let changed = false
+  if (shape.kind === "object" && record(value)) {
+    for (const [key, child] of shape.fields) {
+      if (!Object.hasOwn(value, key)) continue
+      const result = replaceInexact(child, value[key], isInexact)
+      if (result.changed) { value[key] = result.value; changed = true }
+    }
+  } else if (shape.kind === "array" && Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const child = i < shape.elements.length ? shape.elements[i] : shape.rest
+      if (!child) continue
+      const result = replaceInexact(child, value[i], isInexact)
+      if (result.changed) { value[i] = result.value; changed = true }
     }
   }
-  return keys
+  return { value, changed }
 }
 
 function losesIntegerPrecision(value: number, source: string): boolean {
   return !Number.isFinite(value) || (Number.isInteger(value) && fractional(source))
 }
 
-/** Prepare a check for direct integer fields on a JSON request object. */
+/** Prepare a check for unambiguous integer fields in encoded JSON. */
 export function integerInput(input: Schema.Top): (body: string) => boolean {
-  const keys = integerKeys(input)
-  if (!keys.size) return () => true
+  const shape = integerShape(input)
+  if (!shape) return () => true
   const inexact = Symbol("inexact integer")
   return body => {
-    // Integer literals need only the normal Effect decoder. With a decimal
-    // or exponent Node's reviver supplies the original JSON token, even for
-    // escaped keys. Keep strings, unrelated fields and nested data intact.
     if (!/\d[.eE]/.test(body)) return true
     try {
-      const object: unknown = JSON.parse(body, (key, value, context?: { source?: string }) =>
-        keys.has(key) && typeof value === "number" && context?.source && losesIntegerPrecision(value, context.source)
-          ? inexact : value)
-      if (typeof object === "object" && object !== null) {
-        for (const key of keys) {
-          if (Object.hasOwn(object, key) && Reflect.get(object, key) === inexact) return false
-        }
-      }
+      const object: unknown = JSON.parse(body, (_key, value, context?: { source?: string }) =>
+        typeof value === "number" && context?.source && losesIntegerPrecision(value, context.source) ? inexact : value)
+      return !replaceInexact(shape, object, value => value === inexact).changed
     } catch {
       // The native decoder owns syntax errors and their public status.
+      return true
     }
-    return true
   }
 }
 
@@ -65,10 +104,10 @@ const rawNumber = (JSON as JSON & { rawJSON(source: string): object }).rawJSON
 /** Make an unrepresentable integer fail native MCP validation after authorization.
  * Keep the original lexical form of every other number, especially RPC IDs. */
 export function mcpIntegerGuard(inputs: ReadonlyMap<string, Schema.Top>): ((text: string) => string) | undefined {
-  const tools = new Map<string, Set<string>>()
+  const tools = new Map<string, IntegerShape>()
   for (const [name, input] of inputs) {
-    const keys = integerKeys(input)
-    if (keys.size) tools.set(name, keys)
+    const shape = integerShape(input)
+    if (shape) tools.set(name, shape)
   }
   if (!tools.size) return undefined
   return text => {
@@ -91,17 +130,10 @@ export function mcpIntegerGuard(inputs: ReadonlyMap<string, Schema.Top>): ((text
       if (!record(message) || message.jsonrpc !== "2.0" || message.method !== "tools/call") continue
       const params = message.params
       if (!record(params) || typeof params.name !== "string" || !record(params.arguments)) continue
-      const keys = tools.get(params.name)
-      if (!keys) continue
-      for (const key of keys) {
-        const value = params.arguments[key]
-        if (record(value) && inexact.has(value)) {
-          // An encoded integer never accepts null. Let the real tool reject
-          // the argument without inventing a price or changing its schema.
-          params.arguments[key] = null
-          changed = true
-        }
-      }
+      const shape = tools.get(params.name)
+      if (!shape) continue
+      const result = replaceInexact(shape, params.arguments, value => record(value) && inexact.has(value))
+      if (result.changed) changed = true
     }
     return changed ? JSON.stringify(parsed) : text
   }

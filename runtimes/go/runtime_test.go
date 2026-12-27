@@ -243,6 +243,7 @@ func TestStdio(t *testing.T) {
 	if os.Getenv("GROOT_TEST_STDIO_CHILD") == "1" {
 		// Exit explicitly to keep the test runner's PASS line off stdout.
 		builds, closes := 0, 0
+		var nestedCalls atomic.Int64
 		err := groot.Run(func(cfg groot.Config) (*groot.Runtime, func(), error) {
 			builds++
 			if !cfg.MCPStdio {
@@ -255,10 +256,11 @@ func TestStdio(t *testing.T) {
 			mcp.AddTool(rt.MCP, &mcp.Tool{Name: "order"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, struct{}, error) {
 				return mcpx.Public(ctx, errStore, errStore), struct{}{}, nil
 			})
+			addNestedInvoiceTool(rt, &nestedCalls)
 			return rt, func() { closes++ }, nil
 		})
-		if err != nil || builds != 1 || closes != 1 {
-			fmt.Fprintf(os.Stderr, "Run failed: %v, builds=%d cleanups=%d\n", err, builds, closes)
+		if err != nil || builds != 1 || closes != 1 || nestedCalls.Load() != 1 {
+			fmt.Fprintf(os.Stderr, "Run failed: %v, builds=%d cleanups=%d nested calls=%d\n", err, builds, closes, nestedCalls.Load())
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -275,6 +277,7 @@ func TestStdio(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "order", Arguments: struct{}{}})
+	assertMCPExactNestedIntegers(t, cs)
 	if closeErr := cs.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
