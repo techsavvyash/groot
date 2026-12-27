@@ -244,11 +244,18 @@ func resolveDeployment(environment string, model modelquery.Record) (deployment.
 }
 
 func runWorkspace(args []string, options map[string]bool) error {
-	if len(args) != 1 {
+	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	switch args[0] {
 	case "inspect", "graph", "check":
+		if len(args) != 1 {
+			return errors.New(usage)
+		}
+	case "impact":
+		if len(args) != 2 {
+			return errors.New(usage)
+		}
 	default:
 		return errors.New(usage)
 	}
@@ -261,6 +268,13 @@ func runWorkspace(args []string, options map[string]bool) error {
 	}
 	if args[0] == "inspect" {
 		return writeConfigJSON(workspace)
+	}
+	if args[0] == "impact" {
+		report, err := workspace.Impact(args[1])
+		if err != nil {
+			return err
+		}
+		return writeConfigJSON(report)
 	}
 	graph, err := workspace.Dependencies()
 	if err != nil {

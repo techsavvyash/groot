@@ -44,6 +44,7 @@ const usage = `Usage:
   groot context ID
   groot diff [--workspace] --base FILE_OR_GITREF [--json] [--fail-on breaking]
   groot workspace inspect|graph|check
+  groot workspace impact SERVICE[/ID] [--json]
   groot storage check [ID]
   groot migrate plan|status|verify [--schema NAME] [--json]
   groot migrate apply [--schema NAME] [--expect ID] [--allow-destructive] [--json]

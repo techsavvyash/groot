@@ -270,7 +270,19 @@ func compatibleContractVersion(wanted, available string) bool {
 	return wanted == major
 }
 
+// Impact accepts an application name or a service-qualified IR identifier.
+// Artifact-level queries follow the validated graph across service boundaries.
 func (workspace Workspace) Impact(name string) (Impact, error) {
+	if strings.Contains(name, "/") {
+		graph, err := workspace.Dependencies()
+		if err != nil {
+			return Impact{}, err
+		}
+		if !slices.ContainsFunc(graph.Nodes, func(node Node) bool { return node.ID == name }) {
+			return Impact{}, fmt.Errorf("unknown workspace identifier %s", name)
+		}
+		return downstreamImpact(name, graph.Edges), nil
+	}
 	graph := Index{Items: map[string]Record{}, Graph: Graph{Edges: []Edge{}}}
 	for _, service := range workspace.Services {
 		id := Text(service.Model, "name")

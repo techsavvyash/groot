@@ -146,12 +146,16 @@ type Impact struct {
 }
 
 func (index Index) Impact(id string) (Impact, error) {
-	result := Impact{ID: id, Dependents: []string{}}
 	if index.Items[id] == nil {
-		return result, fmt.Errorf("unknown identifier %s", id)
+		return Impact{ID: id, Dependents: []string{}}, fmt.Errorf("unknown identifier %s", id)
 	}
+	return downstreamImpact(id, index.Graph.Edges), nil
+}
+
+func downstreamImpact(id string, edges []Edge) Impact {
+	result := Impact{ID: id, Dependents: []string{}}
 	reverse := map[string][]string{}
-	for _, edge := range index.Graph.Edges {
+	for _, edge := range edges {
 		reverse[edge.To] = append(reverse[edge.To], edge.From)
 	}
 	seen := map[string]bool{id: true}
@@ -169,7 +173,7 @@ func (index Index) Impact(id string) (Impact, error) {
 		}
 	}
 	slices.Sort(result.Dependents)
-	return result, nil
+	return result
 }
 
 type Context struct {

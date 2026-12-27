@@ -19,15 +19,7 @@ func TestEventConsumerImpactInProjectAndWorkspace(t *testing.T) {
 			t.Fatalf("%s: %+v %v", id, impact, err)
 		}
 		workspace := Workspace{Version: 1, Services: []Service{{Path: "shop", Model: model}}}
-		graph, graphErr := workspace.Dependencies()
-		if graphErr != nil {
-			t.Fatal(graphErr)
-		}
-		workspaceIndex := Index{Graph: graph, Items: map[string]Record{}}
-		for _, node := range graph.Nodes {
-			workspaceIndex.Items[node.ID] = Record{}
-		}
-		impact, err = workspaceIndex.Impact("shop/" + id)
+		impact, err = workspace.Impact("shop/" + id)
 		if err != nil || !slices.Contains(impact.Dependents, "shop/operation:shop/consume") {
 			t.Fatalf("workspace %s: %+v %v", id, impact, err)
 		}

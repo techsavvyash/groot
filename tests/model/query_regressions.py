@@ -188,9 +188,15 @@ export const Settings = Config.group("shop", {
         graph = self.run_cli("workspace", "graph")
         self.assertIn({"from": "shop/link:shop/charge", "to": "checkout/" + target,
                        "kind": "queue"}, graph["edges"])
+        self.assertEqual(self.run_cli("workspace", "impact", "checkout")["dependents"], ["shop"])
+        impact = self.run_cli("workspace", "impact", "checkout/type:shop/Request")
+        for dependent in ("checkout/" + target, "shop/link:shop/charge", "shop/" + OPERATION):
+            self.assertIn(dependent, impact["dependents"])
+        self.run_cli("workspace", "impact", "missing/" + target, fail=True)
         current["links"][0]["contractVersion"] = "3.0.0"
         author(self.app, current)
         self.run_cli("workspace", "check", fail=True)
+        self.run_cli("workspace", "impact", "checkout/" + target, fail=True)
         current["links"][0]["toId"] = "event:shop/unknown"
         author(self.app, current)
         self.run_cli("workspace", "check", fail=True)
