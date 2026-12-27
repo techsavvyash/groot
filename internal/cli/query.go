@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -328,11 +327,16 @@ func runModelDiff(args []string) error {
 		}
 		result = modelquery.CompareWorkspaces(previous, current)
 	} else {
-		previous, err := readBaseline(base)
+		previous, sourceBaseline, err := readBaseline(base)
 		if err != nil {
 			return err
 		}
-		current, err := fullModel(".")
+		var current modelquery.Record
+		if sourceBaseline {
+			current, err = inspectCurrentSourceBaseline()
+		} else {
+			current, err = fullModel(".")
+		}
 		if err != nil {
 			return err
 		}
@@ -360,12 +364,18 @@ func runModelDiff(args []string) error {
 	return nil
 }
 
-func readBaseline(source string) (map[string]any, error) {
+func readBaseline(source string) (map[string]any, bool, error) {
 	data, err := readBaselineBytes(source, []string{"groot.ir.json", ".groot/ir.json", "dist/groot/ir.json"})
-	if err != nil {
-		return nil, err
+	var historical *missingCommittedBaseline
+	if errors.As(err, &historical) && historical.allowSource {
+		model, err := inspectCommittedBaseline(historical.commit)
+		return model, true, err
 	}
-	return decodeBaseline(data)
+	if err != nil {
+		return nil, false, err
+	}
+	model, err := decodeBaseline(data)
+	return model, false, err
 }
 
 func readBaselineBytes(source string, files []string) ([]byte, error) {
@@ -389,7 +399,7 @@ func readBaselineBytes(source string, files []string) ([]byte, error) {
 	if ref == "" || strings.HasPrefix(ref, "-") {
 		return nil, errors.New("invalid baseline Git reference")
 	}
-	revision, err := exec.Command("git", "rev-parse", "--verify", "--end-of-options", ref+"^{commit}").Output()
+	revision, err := baselineGit("rev-parse", "--verify", "--end-of-options", ref+"^{commit}").Output()
 	if err != nil {
 		return nil, errors.New("baseline must be an IR file or Git reference")
 	}
@@ -399,14 +409,22 @@ func readBaselineBytes(source string, files []string) ([]byte, error) {
 			return nil, errors.New("invalid Git baseline snapshot path")
 		}
 		files = []string{file}
+	} else {
+		prefix, err := baselinePrefix()
+		if err != nil {
+			return nil, err
+		}
+		for i, candidate := range files {
+			files[i] = prefix + candidate
+		}
 	}
 	for _, candidate := range files {
-		data, err := exec.Command("git", "cat-file", "blob", commit+":"+candidate).Output()
+		data, err := baselineGit("cat-file", "blob", commit+":"+candidate).Output()
 		if err == nil {
 			return data, nil
 		}
 	}
-	return nil, errors.New("Git reference has no IR snapshot; provide REF:PATH")
+	return nil, &missingCommittedBaseline{commit: commit, allowSource: !explicit}
 }
 
 func decodeBaseline(data []byte) (map[string]any, error) {

@@ -17,7 +17,7 @@ case ${1:-} in
     # Use the cloned script so verification follows the specified revision.
     ./scripts/verify.sh --clean
     if [[ -f tests/delivery/releases.py ]]; then
-      python3 tests/delivery/releases.py --revision "$(git rev-parse HEAD)"
+      python3 tests/delivery/releases.py --published --revision "$(git rev-parse HEAD)"
     fi
     test -z "$(git status --porcelain)"
     exit 0
@@ -45,6 +45,7 @@ python3 tests/model/shapes.py
 python3 tests/model/native.py
 python3 tests/model/modules.py
 python3 tests/model/query_regressions.py
+python3 tests/model/git_baseline.py
 python3 tests/architecture/check.py
 python3 tests/config/check.py
 python3 tests/config/native.py

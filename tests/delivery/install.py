@@ -20,6 +20,21 @@ def run(root, env, *args, fail=False, timeout=240):
     return result.stdout
 
 
+def assert_clean_source_diff(cli, app, env):
+    before_status = run(app, env, "git", "status", "--porcelain=v1", "-z")
+    assert not before_status, f"fixture is not clean before diff: {before_status!r}"
+    index = (app / ".git/index").read_bytes()
+    worktrees = run(app, env, "git", "worktree", "list", "--porcelain")
+    private = app / ".groot"
+    paths = {item.relative_to(private) for item in private.rglob("*")}
+    report = json.loads(run(app, env, cli, "diff", "--base", "main", "--json"))
+    assert report["changes"] == [], report
+    assert (app / ".git/index").read_bytes() == index, "diff modified the Git index"
+    assert run(app, env, "git", "--no-optional-locks", "status", "--porcelain=v1", "-z") == before_status
+    assert run(app, env, "git", "worktree", "list", "--porcelain") == worktrees
+    assert {item.relative_to(private) for item in private.rglob("*")} == paths, "diff left private state"
+
+
 def exercise(cli, work, env, lang):
     name = f"moving-{lang}"
     run(work, env, cli, "new", name, "--lang", lang)
@@ -35,15 +50,19 @@ def exercise(cli, work, env, lang):
     for manifest in (["go.mod", "go.sum"] if lang == "go" else ["package.json", "package-lock.json"]):
         data = (app / manifest).read_text()
         assert str(work) not in data and str(ROOT) not in data, "host-local path in generated project"
-    run(app, env, "git", "-c", "core.hooksPath=/dev/null", "init", "-q")
+    run(app, env, "git", "-c", "core.hooksPath=/dev/null", "init", "-q", "-b", "main")
     run(app, env, "git", "add", "--", ".")
+    run(app, env, "git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+        "commit", "-qm", "Temporary source baseline")
+    assert_clean_source_diff(cli, app, env)
     tracked = run(app, env, "git", "ls-files", "-z").rstrip("\0").split("\0")
     # Simulate a fresh repository checkout rather than carrying dependencies and build outputs.
     moved = work / "fresh source" / name
     for item in tracked:
         dest = moved / item
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(app / item, dest)
+        shutil.copy2(app / item, dest)
+    shutil.copytree(app / ".git", moved / ".git")
     app.rename(work / ("unused-original-" + lang))
     assert (moved / runtime.relative_to(app)).is_dir(), "pinned runtime is ignored by Git"
     assert not (moved / "node_modules").exists()
@@ -62,6 +81,7 @@ def exercise(cli, work, env, lang):
         run(moved / runtime.relative_to(app), env, "go", "test", "./...")
     run(moved, env, cli, "wire")
     run(moved, env, cli, "check")
+    assert_clean_source_diff(cli, moved, env)
     run(moved, env, cli, "contracts", "export")
     run(moved, env, cli, "test")
     run(moved, env, cli, "build")
@@ -83,6 +103,9 @@ def main():
     parser.add_argument("--published", action="store_true")
     args = parser.parse_args()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GROOT_", "GOWORK"))}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_AUTHOR_NAME": "Groot fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "Groot fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"})
     with TemporaryDirectory(prefix="groot installer ") as temp:
         work = Path(temp)
         checkout = work / "framework checkout"
