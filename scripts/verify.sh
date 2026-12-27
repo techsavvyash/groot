@@ -28,6 +28,10 @@ case ${1:-} in
 esac
 
 unset GROOT_ENV GROOT_CONFIG_DIRECTORY GROOT_ADDR GROOT_MCP_STDIO GROOT_MCP_TRANSPORT GROOT_FRAMEWORK GROOT_HTTP_ENABLED GROOT_MCP_ENABLED
+if ! python3 -c 'from jsonschema import Draft202012Validator; import yaml' >/dev/null 2>&1; then
+  echo "Install the test dependencies with python3 -m pip install -r tests/requirements.txt in a virtual environment." >&2
+  exit 1
+fi
 npm run build
 npm run typecheck
 npm test
@@ -49,6 +53,7 @@ python3 tests/planning/check.py
 python3 tests/planning/intent.py
 python3 tests/planning/bootstrap.py
 python3 tests/planning/declarative.py
+python3 tests/planning/family.py
 python3 tests/generation/check.py
 python3 tests/generation/families.py
 python3 tests/delivery/check.py
