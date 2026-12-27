@@ -16,19 +16,31 @@ if [[ ! -f quartz/static/mermaid.esm.min.mjs ]]; then
   tar -xOf mermaid-11.4.0.tgz package/LICENSE > quartz/static/mermaid-license.txt
   find quartz/static/chunks -name '*.map' -delete
 fi
-sed -i.bak 's|"https://cdnjs.cloudflare.com/ajax/libs/mermaid/11.4.0/mermaid.esm.min.mjs"|new URL("/static/mermaid.esm.min.mjs", location.origin).href|' quartz/components/scripts/mermaid.inline.ts
-cp ../site/quartz.*.ts .
+node ../site/prepare-mermaid.mjs
+cp ../site/quartz.*.ts ../site/docs-shell.tsx ../site/docs.inline.ts .
 cp ../site/custom.scss quartz/styles/
 cp ../site/homepage/art/icon.png quartz/static/icon.png
 cp ../site/og-image.png quartz/static/og-image.png
 node quartz/bootstrap-cli.mjs build -d ../docs -o public
+# Inline Sass maps contain absolute paths from the machine building the site.
+node --input-type=module <<'JS'
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+for (const file of readdirSync("public", { recursive: true })) {
+  if (!file.endsWith(".html")) continue
+  const path = "public/" + file
+  const html = readFileSync(path, "utf8")
+  const clean = html.replace(/\/\*# sourceMappingURL=data:application\/json;[^*]+\*\//g, "")
+  if (clean !== html) writeFileSync(path, clean)
+}
+JS
 cp -R quartz/static/. public/static/
 cp LICENSE.txt public/static/quartz-license.txt
 # Quartz indexes docs/index.md for search. The same URL serves the interactive homepage.
 cp ../site/homepage/index.html public/
 cp ../scripts/install-binary.sh public/install.sh
 node ../site/release-manifest.mjs public/install.sh public/cli/latest.json
-mkdir -p public/home
+mkdir -p public/home public/forest
+cp ../site/forest/*.svg public/forest/
 cp -R ../site/homepage/{art,vendor,home.css,home.js} public/home/
 for schema in ../spec/*/v*/*.schema.json; do
   out="public/${schema#../}"

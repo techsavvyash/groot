@@ -1,65 +1,22 @@
 import { PageLayout, SharedLayout } from "./quartz/cfg"
 import * as Component from "./quartz/components"
+import { Brand, Chapters, Grove, Repo, Sections, Skip, Theme, Trail, TurnPage } from "./docs-shell"
 
-// Keep in-guide navigation fast, but let the browser load the standalone
-// homepage. Search results can add new home links after the initial render.
-const head = Component.Head()
-head.afterDOMLoaded = `
-  document.addEventListener("click", (event) => {
-    const link = event.target.closest?.("a[href]")
-    if (link?.origin === location.origin && ["/", "/index", "/index.html"].includes(link.pathname)) {
-      link.dataset.routerIgnore = ""
-    }
-  }, true)
-`
-
-// components shared across all pages
 export const sharedPageComponents: SharedLayout = {
-  head,
-  header: [],
+  head: Component.Head(),
+  header: [Brand, Component.Search(), Component.ReaderMode(), Theme, Repo],
   afterBody: [],
-  footer: Component.Footer(),
+  footer: TurnPage,
 }
 
-// components for pages that display a single page (e.g. a single note)
 export const defaultContentPageLayout: PageLayout = {
-  beforeBody: [],
-  left: [
-    Component.PageTitle(),
-    Component.MobileOnly(Component.Spacer()),
-    Component.Flex({
-      components: [
-        {
-          Component: Component.Search(),
-          grow: true,
-        },
-        { Component: Component.Darkmode() },
-        { Component: Component.ReaderMode() },
-      ],
-    }),
-    Component.Explorer({ title: "Design chapters" }),
-  ],
-  right: [
-    Component.DesktopOnly(Component.TableOfContents()),
-  ],
+  beforeBody: [Trail],
+  left: [Skip, Chapters],
+  right: [Sections, Grove],
 }
 
-// components for pages that display lists of pages  (e.g. tags or folders)
 export const defaultListPageLayout: PageLayout = {
-  beforeBody: [Component.Breadcrumbs(), Component.ArticleTitle(), Component.ContentMeta()],
-  left: [
-    Component.PageTitle(),
-    Component.MobileOnly(Component.Spacer()),
-    Component.Flex({
-      components: [
-        {
-          Component: Component.Search(),
-          grow: true,
-        },
-        { Component: Component.Darkmode() },
-      ],
-    }),
-    Component.Explorer({ title: "Design chapters" }),
-  ],
+  beforeBody: [Component.Breadcrumbs(), Component.ArticleTitle()],
+  left: [Chapters],
   right: [],
 }

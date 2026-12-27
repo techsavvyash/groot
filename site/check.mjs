@@ -29,10 +29,14 @@ function visit(node, file) {
 for (const file of readdirSync(root, { recursive: true })) {
   if (!file.endsWith(".html")) continue
   ids.set(file, new Map())
-  visit(parse(read(file)), file)
+  const html = read(file)
+  assert(!html.includes("sourceMappingURL=data:"), file + " contains an inline source map")
+  visit(parse(html), file)
 }
-for (const match of read("home/home.css").matchAll(/url\(["']?([^"')]+)["']?\)/g)) {
-  links.push(["home/home.css", match[1]])
+for (const stylesheet of ["home/home.css", "index.css"]) {
+  for (const match of read(stylesheet).matchAll(/url\(["']?([^"')]+)["']?\)/g)) {
+    links.push([stylesheet, match[1]])
+  }
 }
 for (const [file, target] of links) {
   const url = new URL(target, origin + "/" + file)
@@ -56,6 +60,27 @@ for (const language of ["go", "typescript"]) {
 assert.equal(text(home.get("install-script")), "curl -fsSL https://groot.techsavvyash.dev/install.sh | sh")
 assert.equal(text(home.get("install-go")), "go install github.com/techsavvyash/groot/cmd/groot@latest")
 const attrs = node => Object.fromEntries(node.attrs.map(a => [a.name, a.value]))
+const chapters = [...ids.keys()].filter(file => !["index.html", "404.html"].includes(file))
+function chapterLinks(node) {
+  if (node.tagName === "a") return [attrs(node)]
+  return (node.childNodes ?? []).flatMap(chapterLinks)
+}
+for (const file of chapters) {
+  const elements = ids.get(file)
+  for (const id of ["chapter", "chapters", "docs-menu", "docs-theme"]) {
+    assert(elements.has(id), file + " missing " + id)
+  }
+  const entries = chapterLinks(elements.get("chapters"))
+  const current = entries.filter(a => a["aria-current"] === "page")
+  assert.deepEqual(current.map(a => a.href), ["/" + file.slice(0, -5)], file + " incorrect active chapter")
+  const destinations = entries.map(a => a.href.slice(1) + ".html")
+  assert.deepEqual(destinations.sort(), [...chapters].sort(), file + " missing or duplicate chapter")
+  assert.equal(attrs(elements.get("docs-menu"))["aria-controls"], "chapters")
+  assert(read(file).includes(origin + "/" + file.slice(0, -5)), file + " incorrect public page URL")
+}
+assert(ids.get("quickstart.html").has("upgrade-the-cli"), "Missing upgrade guide")
+assert(read("index.css").includes("prefers-reduced-motion"), "Missing reduced motion support")
+assert(read("index.html").includes('rel="canonical" href="' + origin + '/"'), "Incorrect homepage canonical URL")
 const tabs = [...home.values()].filter(node => attrs(node).role === "tab")
 assert.deepEqual(tabs.map(text), ["curl", "go install", "Go", "Effect TypeScript"])
 for (const [index, tab] of tabs.entries()) {
@@ -72,4 +97,4 @@ assert.equal(installer, readFileSync(new URL("../scripts/install-binary.sh", imp
 assert.deepEqual(JSON.parse(read("cli/latest.json")), releaseManifest(installer), "Release manifest differs from installer")
 const search = JSON.parse(read("static/contentIndex.json"))
 assert(search.documentation && search.index?.title === "Groot homepage", "Missing search entries")
-console.log("Verified homepage commands and links across " + ids.size + " HTML pages")
+console.log("Verified homepage, release feed, " + chapters.length + " chapters and links across " + ids.size + " HTML pages")
