@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
@@ -118,9 +118,7 @@ func invoke(root string, response any, args ...string) error {
 		}
 		return fmt.Errorf("TypeScript backend protocol: %w", err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(response); err != nil || decoder.Decode(new(any)) != io.EOF {
+	if err := irjson.Decode(data, response); err != nil {
 		return errors.New("invalid TypeScript backend protocol response")
 	}
 	return nil

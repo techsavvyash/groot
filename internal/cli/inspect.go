@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +12,7 @@ import (
 	"github.com/techsavvyash/groot/internal/configtool"
 	"github.com/techsavvyash/groot/internal/deployment"
 	"github.com/techsavvyash/groot/internal/fullmodel"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
@@ -149,9 +148,7 @@ func inspectTypeScriptModel(dir string) (map[string]any, error) {
 		return nil, err
 	}
 	var model map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err := decoder.Decode(&model); err != nil {
+	if err := irjson.Decode(data, &model); err != nil || model == nil {
 		return nil, fmt.Errorf("invalid TypeScript IR 2.0 response")
 	}
 	return model, nil

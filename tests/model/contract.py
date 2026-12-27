@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import subprocess
 
 from jsonschema import Draft202012Validator
 
@@ -69,8 +70,18 @@ def check():
         ("id", "telemetry:other"), ("name", "custom.span"), ("kind", "counter"), ("unit", "s"),
         ("attributes", ["transport", "operation.id", "outcome", "error.code", "customer_id"]),
     )
+    cases = []
+
+    def expect(doc, valid, label):
+        if valid:
+            validator.validate(doc)
+        else:
+            assert not validator.is_valid(doc), f"schema accepted {label}"
+        cases.append(dict(version="2.0", name=label, valid=valid, document=doc))
+
     for sample in (go, ts):
-        validator.validate(sample)
+        language = sample["language"]
+        expect(sample, True, language)
         instrumented = deepcopy(sample)
         span = {"id": "telemetry:operation-span", "name": "groot.operation", "kind": "span",
                 "attributes": sample["telemetry"][0]["attributes"],
@@ -78,24 +89,28 @@ def check():
         instrumented["telemetry"].append(span)
         instrumented["telemetry"].append({"id": "telemetry:custom", "name": "checkout.process",
                                            "kind": "span", "attributes": ["queue"]})
-        validator.validate(instrumented)
+        expect(instrumented, True, f"{language} instrumented")
         for field, value in span_mutations:
             invalid = deepcopy(instrumented)
             invalid["telemetry"][-2][field] = value
-            assert not validator.is_valid(invalid), f"accepted span {field} = {value}"
+            expect(invalid, False, f"{language} span {field} = {value}")
         for path, value in paths:
             mutated = deepcopy(sample)
             target = mutated
             for key in path[:-1]:
                 target = target[key]
             target[path[-1]] = value
-            assert not validator.is_valid(mutated), f"accepted {path} = {value}"
+            expect(mutated, False, f"{language} {path} = {value}")
         for key in list(sample):
             missing = deepcopy(sample)
             del missing[key]
-            assert not validator.is_valid(missing), f"accepted missing section {key}"
-        assert not validator.is_valid({**sample, "unknown": 1})
-    print(f"IR 2.0 public schema passed for both languages ({2*(len(paths)+len(go)+len(span_mutations)+3)} cases)")
+            expect(missing, False, f"{language} missing section {key}")
+        expect({**sample, "unknown": 1}, False, f"{language} unknown section")
+    subprocess.run(
+        ["go", "run", "./tests/conformance"], cwd=ROOT, check=True,
+        input=json.dumps(cases), text=True,
+    )
+    print(f"IR 2.0 public schema and compiler passed for both languages ({len(cases)} cases)")
 
 
 if __name__ == "__main__":

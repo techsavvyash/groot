@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/planning"
 )
@@ -34,7 +35,7 @@ func (runner *planRunner) ValidateIntent(dir string, steps []planning.Step) (str
 		}
 	}
 	var model modelquery.Record
-	if err := json.Unmarshal(output, &model); err != nil {
+	if err := irjson.Decode(output, &model); err != nil {
 		return "", err
 	}
 	index := modelquery.Build(model)
@@ -303,7 +304,11 @@ func (runner planRunner) controller(dir, feature, name, transport string, regist
 	if err != nil {
 		return "", err
 	}
-	line, _ := source["line"].(float64)
+	number, _ := source["line"].(json.Number)
+	line, err := number.Int64()
+	if err != nil || line < 1 {
+		return "", fmt.Errorf("invalid native registration source line")
+	}
 	for _, item := range tree.Decls {
 		if declaration, ok := item.(*ast.FuncDecl); ok && declaration.Body != nil &&
 			fileSet.Position(declaration.Pos()).Line <= int(line) && fileSet.Position(declaration.End()).Line >= int(line) {

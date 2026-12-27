@@ -2,13 +2,13 @@
 package configtool
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	"github.com/techsavvyash/groot/internal/backendprotocol"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/toolkit"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 )
@@ -50,7 +50,7 @@ func readTypeScript(dir string) ([]config.Definition, error) {
 		return nil, err
 	}
 	var definitions []config.Definition
-	if err := json.Unmarshal(data, &definitions); err != nil {
+	if err := irjson.Decode(data, &definitions); err != nil || definitions == nil {
 		return nil, fmt.Errorf("invalid TypeScript configuration declaration response")
 	}
 	return definitions, nil

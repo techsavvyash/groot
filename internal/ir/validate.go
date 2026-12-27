@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -35,7 +36,7 @@ func (a Application) Validate() error {
 				return fmt.Errorf("invalid, duplicate or unsorted provider %q in %s", p.ID, m.ID)
 			}
 			prevProvider = p.ID
-			if p.Constructor == "" || strings.IndexFunc(p.Constructor, unicode.IsSpace) >= 0 || p.Scope != "application" || len(p.Ports) == 0 {
+			if !validConstructor(p.Constructor) || p.Scope != "application" || len(p.Ports) == 0 {
 				return fmt.Errorf("invalid declaration for %s", p.ID)
 			}
 			if p.Source.Line < 1 || p.Source.File == "." || !fs.ValidPath(p.Source.File) || badFile.MatchString(p.Source.File) {
@@ -60,4 +61,10 @@ func (a Application) Validate() error {
 		}
 	}
 	return nil
+}
+
+// The schema's JavaScript whitespace class also includes the byte-order mark.
+func validConstructor(constructor string) bool {
+	return constructor != "" && utf8.ValidString(constructor) && !strings.ContainsRune(constructor, '\ufeff') &&
+		strings.IndexFunc(constructor, unicode.IsSpace) < 0
 }

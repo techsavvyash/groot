@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/ir"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/internal/toolkit"
 )
@@ -102,14 +102,12 @@ func inspectTypeScript() (ir.Application, error) {
 	if err != nil {
 		return app, err
 	}
-	if err := json.Unmarshal(data, &app); err != nil {
+	app, err = ir.Decode(data)
+	if err != nil {
 		return app, fmt.Errorf("decode TypeScript IR: %w", err)
 	}
 	if app.Language != "typescript" {
 		return app, fmt.Errorf("TypeScript backend returned IR for language %q", app.Language)
-	}
-	if err := app.Validate(); err != nil {
-		return app, fmt.Errorf("validate TypeScript IR: %w", err)
 	}
 	return app, nil
 }
@@ -192,10 +190,7 @@ func reviewTrackedTypeScript(manifest project.Manifest) (modelEvidence, error) {
 		return modelEvidence{}, err
 	}
 	var review typeScriptReview
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&review) != nil || !review.WiringChecked || review.Diagnostics == nil {
+	if irjson.Decode(data, &review) != nil || !review.WiringChecked || review.Diagnostics == nil {
 		return modelEvidence{}, errors.New("incomplete TypeScript contract review")
 	}
 	for _, key := range []string{"modules", "hosts", "diagnostics"} {
