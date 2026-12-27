@@ -32,6 +32,8 @@ Generated projects pin their runtime. Before adding the adapter, [update that ru
 
 If an older Go project constructs `access.Policy` using positional arguments, first change it to `access.Policy{Authenticate: authenticate, Authorize: authorize}`. The new runtime reserves a private field for request-scoped authorization. Existing keyed literals keep their callback behavior.
 
+The runtime upgrade preserves application tests. If you started with an older Books template, compare your tests with the current [Go host test](https://github.com/techsavvyash/groot/blob/main/examples/books/go/cmd/service/books_test.go) or [TypeScript host test](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/test/host.test.mjs). The Go test must pass the application's access policy when building the host. Both clients need a test identity for protected requests.
+
 ## Map your operations
 
 Start in an application directory with current wiring. For a fresh example, run `groot new books --template books --lang go` or use `--lang typescript`, then `cd books`.
@@ -143,7 +145,18 @@ groot check --json
 groot build
 ```
 
-Check in the bootstrap and mapping changes alongside the refreshed API documents. OpenAPI includes the bearer security scheme and public access errors. The static MCP catalog marks tools as requiring authorization. Live discovery filters that catalog for the caller. Contract generation and inspection do not initialize the SDK.
+Check in the bootstrap and mapping changes alongside the refreshed API documents. OpenAPI includes the bearer security scheme and public access errors. A protected host keeps the complete API inventory offline, including in development. Read `api/openapi.json` or run `groot openapi --json`. The static MCP catalog marks tools as requiring authorization. Live discovery filters that catalog for the caller. Contract generation and inspection do not initialize the SDK.
+
+### Test a protected Books starter
+
+Run `groot test` against an isolated test backend after exporting contracts. The starter first verifies that anonymous requests fail. It then uses two environment variables in the **test client**.
+
+| Variable | Test identity |
+| --- | --- |
+| `BOOKS_TEST_HTTP_SESSION` | A session for the configured HTTP client with permission to preview invoices and list plans |
+| `BOOKS_TEST_MCP_SESSION` | A session for the configured MCP client with permission to preview and split plans and preview invoices |
+
+Use short-lived test sessions supplied by your test harness. Keep them out of shell history, committed files and production configuration. For a single client, the same eligible test session can supply both variables. The [paired exercise](https://github.com/techsavvyash/groot/blob/main/tests/heimdall/check.py) uses fixture labels, checks the missing-session diagnostic and runs the native test suites before launching the packaged services. No session variables are needed for the default local-only starter.
 
 ## What happens on a request?
 

@@ -42,6 +42,10 @@ def request(addr, path, expected, bearer=None, body=None, headers=()):
             if expected >= 400:
                 for private in (b"person-", b"north", b"other-session", b"private-value", b"identity.example"):
                     assert private not in payload, payload[:250]
+            if expected == 404:
+                # An unmounted documentation route can have a plain-text response.
+                assert b"previewInvoice" not in payload and b"GrootBearer" not in payload
+                return None
             return json.loads(payload)
     finally:
         conn.close()
@@ -49,6 +53,7 @@ def request(addr, path, expected, bearer=None, body=None, headers=()):
 
 def verify_host(command, tools, language):
     with host(command, {}) as addr:
+        request(addr, "/openapi.json", 404, "owner")
         assert request(addr, PLANS, 401)["code"] == "groot.unauthenticated"
         assert request(addr, PLANS, 401, "private-value")["code"] == "groot.unauthenticated"
         assert request(addr, PLANS, 403, "mcp-owner")["code"] == "groot.forbidden"
@@ -160,8 +165,8 @@ def verify(cli, root, language, installed):
     del incomplete["operation:invoices/plan-splitter"]
     incomplete["private-value"] = "secret.value"
     mapping.write_text(json.dumps(incomplete))
-    for action in (["check", "--json"], ["build"]):
-        failure = subprocess.run([cli, *action], cwd=project, env=env, capture_output=True)
+    for action in (["check", "--json"], ["test"], ["run"], ["build"]):
+        failure = subprocess.run([cli, *action], cwd=project, env=env, capture_output=True, timeout=180)
         assert failure.returncode != 0 and b"GRT307" in failure.stdout + failure.stderr, failure
         assert b"private-value" not in failure.stdout + failure.stderr
         if action[0] == "check":
@@ -181,6 +186,16 @@ def verify(cli, root, language, installed):
     public = json.dumps([spec, tools])
     for private in ["BOOKS_TEST_", "person-1", "identity.example.test", "plan.split", "other-session"]:
         assert private not in public
+    # Unlike source inspection, native tests start the protected application.
+    # A missing credential must fail the starter suite even in Go, where the
+    # test can otherwise accidentally build a host without application access.
+    test_env = dict(env)
+    del test_env["BOOKS_STATIC_ONLY"]
+    missing = subprocess.run([cli, "test"], cwd=project, env=test_env, capture_output=True)
+    assert missing.returncode and b"BOOKS_TEST_HTTP_SESSION" in missing.stdout + missing.stderr, (
+        "protected starter needs a diagnostic for missing test sessions", missing.stderr[-480:])
+    test_env.update(BOOKS_TEST_HTTP_SESSION="owner", BOOKS_TEST_MCP_SESSION="mcp-owner")
+    subprocess.run([cli, "test"], cwd=project, env=test_env, check=True)
     run("build")
     dist = project / "dist"
     assert json.loads((dist / "contracts/openapi.json").read_text()) == spec
@@ -192,7 +207,7 @@ def verify(cli, root, language, installed):
     if language == "typescript":
         command.insert(0, Path(shutil.which("node")).resolve())
     verify_host(command, tools, language)
-    print(f"Books {language} passed Heimdall operation checks, static contracts, detached HTTP, MCP and stdio", flush=True)
+    print(f"Books {language} passed Heimdall operation checks, static contracts, native tests, detached HTTP, MCP and stdio", flush=True)
 
 
 def main():

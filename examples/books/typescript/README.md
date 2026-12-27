@@ -61,3 +61,5 @@ Run `groot test` for the default memory tests. Set `GROOT_TEST_POSTGRES` to a re
 ## Protect Books with Heimdall
 
 Run `groot access heimdall --json` to list five operation IDs. Review the mapping at `src/bootstrap/heimdall.permissions.json` when you [connect a Heimdall client](https://groot-docs.vercel.app/heimdall). The payment-plan tool also needs the invoice preview and plan splitter permissions. Refresh the contracts after enabling access.
+
+For `groot test` on a protected starter, have your [test harness](https://groot-docs.vercel.app/heimdall#test-a-protected-books-starter) supply `BOOKS_TEST_HTTP_SESSION` and `BOOKS_TEST_MCP_SESSION` for an isolated test backend. Both sessions need the grants for their transport. Keep session values out of source control and shell history.

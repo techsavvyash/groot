@@ -11,7 +11,8 @@ import { setTimeout as delay } from "node:timers/promises"
 const cleanEnv = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(
-      ([key]) => !key.startsWith("GROOT_") && !key.startsWith("PG"),
+      ([key]) => !key.startsWith("GROOT_") && !key.startsWith("PG") &&
+        key !== "BOOKS_TEST_HTTP_SESSION" && key !== "BOOKS_TEST_MCP_SESSION",
     ),
   )
 
@@ -39,6 +40,17 @@ test("HTTP and MCP expose the same scoped Books services", async (t) => {
 })
 
 async function exerciseBooks(t, provider, dsn) {
+  const archivedSpec = JSON.parse(readFileSync("api/openapi.json", "utf8"))
+  const protectedAccess = Boolean(archivedSpec.components?.securitySchemes?.GrootBearer)
+  const httpSession = protectedAccess ? process.env.BOOKS_TEST_HTTP_SESSION : undefined
+  const mcpSession = protectedAccess ? process.env.BOOKS_TEST_MCP_SESSION : undefined
+  if (protectedAccess) {
+    for (const [name, value] of [["BOOKS_TEST_HTTP_SESSION", httpSession], ["BOOKS_TEST_MCP_SESSION", mcpSession]]) {
+      assert.ok(value && /^[A-Za-z0-9_-]{1,128}$/.test(value), `set ${name} to a valid local test session`)
+    }
+  }
+  const httpAuth = httpSession ? { authorization: `Bearer ${httpSession}` } : {}
+  const mcpAuth = mcpSession ? { authorization: `Bearer ${mcpSession}` } : {}
   const directory = mkdtempSync(join(tmpdir(), "books-settings-"))
   t.after(() => rmSync(directory, { recursive: true }))
   const socket = createServer()
@@ -74,12 +86,26 @@ async function exerciseBooks(t, provider, dsn) {
     if (child.exitCode !== null) break
     if (!ready) await delay(50)
   }
-  const debugLogs = () => (dsn ? logs.replaceAll(dsn, "[redacted]") : logs)
+  const debugLogs = () => [dsn, httpSession, mcpSession].filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .reduce((text, secret) => text.replaceAll(secret, "[redacted]"), logs)
   assert.ok(ready, debugLogs())
-  const post = (body) =>
-    fetch(base + "/v1/invoices/preview", {
+  if (protectedAccess) {
+    const anonymousHTTP = await fetch(base + "/v1/payment-plans")
+    assert.equal(anonymousHTTP.status, 401)
+    const anonymousMCP = await fetch(base + "/mcp", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}}}),
+    })
+    assert.equal(anonymousMCP.status, 401)
+  }
+  const authorizedFetch = (path, options) =>
+    fetch(base + path, { ...options, redirect: "error" })
+  const post = (body) =>
+    authorizedFetch("/v1/invoices/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...httpAuth },
       body: JSON.stringify(body),
     })
   let result = await post({ quantity: 12, unit_price_paise: 10000 })
@@ -97,10 +123,12 @@ async function exerciseBooks(t, provider, dsn) {
     { quantity: 1 },
   ])
     assert.equal((await post(body)).status, 422, JSON.stringify(body))
-  result = await fetch(base + "/v1/payment-plans")
+  result = await authorizedFetch("/v1/payment-plans", { headers: httpAuth })
   assert.equal(result.status, 200)
   assert.deepEqual(await result.json(), { counts: [1, 3] })
-  const spec = await (await fetch(base + "/openapi.json")).json()
+  const docs = await authorizedFetch("/openapi.json", { headers: httpAuth })
+  assert.equal(docs.status, protectedAccess ? 404 : 200)
+  const spec = protectedAccess ? archivedSpec : await docs.json()
   assert.equal(spec.info.title, JSON.parse(readFileSync("package.json", "utf8")).name)
   assert.equal(
     spec.paths["/v1/invoices/preview"].post.operationId,
@@ -110,13 +138,15 @@ async function exerciseBooks(t, provider, dsn) {
     spec.paths["/v1/payment-plans"].get.operationId,
     "listPaymentPlans",
   )
-  assert.deepEqual(spec, JSON.parse(readFileSync("api/openapi.json", "utf8")))
+  if (protectedAccess) assert.deepEqual(spec.security, [{ GrootBearer: [] }])
+  else assert.deepEqual(spec, archivedSpec)
   const headers = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
+      ...mcpAuth,
     },
     rpc = (body) =>
-      fetch(base + "/mcp", {
+      authorizedFetch("/mcp", {
         method: "POST",
         headers,
         body: JSON.stringify(body),
@@ -131,6 +161,7 @@ async function exerciseBooks(t, provider, dsn) {
       capabilities: {},
     },
   })
+  assert.equal(init.status, 200)
   headers["mcp-session-id"] = init.headers.get("mcp-session-id")
   headers["mcp-protocol-version"] = "2025-11-25"
   await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })
@@ -184,6 +215,8 @@ async function exerciseBooks(t, provider, dsn) {
   assert.deepEqual(await exit, [0, null], debugLogs())
   if (dsn)
     assert.ok(!logs.includes(dsn), "PostgreSQL credential appeared in host logs")
+  for (const secret of [httpSession, mcpSession].filter(Boolean))
+    assert.ok(!logs.includes(secret), "test session appeared in host logs")
 }
 
 test(
