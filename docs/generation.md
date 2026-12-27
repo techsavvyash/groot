@@ -107,7 +107,7 @@ A missing generated injector or composition can make an otherwise valid service 
 
 If you edited an owned generated file, save your work and move the intended behavior into the source declaration or handler first. Editing a generated file does not give Groot permission to overwrite it. Keep the ownership records in version control. If there is too little evidence to reconstruct a missing record, restore it from the project history.
 
-In an Effect module, remove an entry from `registrations.ts` to disable a typed route temporarily. Leave the handler in place. Restoring that entry re-enables the route. If you retire the handler too, `groot wire` updates the generated controller exports that it owns. Review related workflows and the application declaration, then run `groot contracts export` and `groot contracts check`.
+In an Effect module, remove an entry from `registrations.ts` to disable a typed route. Keep the handler for a temporary change. Update any workflows that reference the operation in `groot.model.yaml` and review `application.yaml` before running `groot wire`. Wiring rejects dangling workflow references. If you retire the handler too, wiring updates the generated controller exports it owns. Run `groot contracts export` and `groot contracts check`. To re-enable the route, restore its registration and related declarations and repeat those checks.
 
 ## Build and move the service
 

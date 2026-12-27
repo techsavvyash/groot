@@ -140,6 +140,29 @@ Try omitting `units` from the argument object. Both services return a tool error
 
 While `groot dev` runs, change `subtotal / 20` to `subtotal / 10` in the pricing file. The same HTTP request now totals 108,000 paise. The tool returns three instalments of 36,000. Restore the original rule before running the unchanged tests. A forbidden domain import such as `net/http` or `node:fs` produces `GRT101` and leaves the last healthy revision running.
 
+### Inspect live requests
+
+With `groot dev` running, open a second terminal in the same project. Try the successful three-payment call, the unavailable two-payment plan and a request with a missing `units` field. Then inspect the last minute of activity.
+
+```sh
+groot inspect service invoices/preview --live --json
+groot inspect service invoices/preview-plan --live --json
+```
+
+If those were the only tool calls, `preview-plan` shows one success and two rejections. The error counts distinguish `invoices.plan_unavailable` from `groot.invalid_request`. The HTTP preview has its own counters. The [local report](queries.md#inspect-recent-operations) keeps counts and timing estimates without recording invoice arguments.
+
+### Time a real edit
+
+From the Groot checkout, run the following command to measure both implementations on your machine. It creates temporary projects. Your own pricing files stay untouched.
+
+```sh
+python3 tests/books/iteration.py --cli "$(command -v groot)"
+```
+
+`new` measures project creation. `ready` measures the wait from starting `groot dev` to the first working HTTP preview. The edit timer ends when HTTP and MCP both return the new price. The test also introduces a forbidden import, a broken workflow and a stale OpenAPI document, checks that the previous revision keeps serving requests and restores the original price. In TypeScript it also verifies that a `posttypecheck` hook cannot replace a reviewed OpenAPI file in the candidate.
+
+### Extend the service
+
 For a permanent change, add another controller method and a tool. Run these commands from either project.
 
 ```sh
@@ -175,6 +198,17 @@ Give the application a separate role with schema access and `SELECT` on `invoice
 ```sh
 GROOT_INVOICES__CATALOG__PROVIDER=postgres groot run
 ```
+
+### Test each provider
+
+For a database-free run, use `groot test --provider invoices/catalog=memory`. To test PostgreSQL, supply `GROOT_TEST_POSTGRES` with a read-only connection to a disposable database seeded with exactly `[1, 3]`. Run the following before editing that catalog.
+
+```sh
+groot test --provider invoices/catalog=postgres
+groot test --all-providers
+```
+
+Both starters run the HTTP and MCP scenarios against the selected provider. An explicit PostgreSQL run fails if the test credential is missing. It never borrows the service or migration credential. With no provider selected, `groot test` exercises memory and includes PostgreSQL when the test credential is present.
 
 Use a separate database or schema for independently named projects. The [integration test](https://github.com/techsavvyash/groot/blob/main/tests/books/parity.py) deliberately creates both implementations under the same project name to verify that one can read the other's migration history. The service never applies migrations during startup. See [storage and migrations](migrations.md) for deployment and recovery.
 

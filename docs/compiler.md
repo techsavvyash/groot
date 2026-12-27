@@ -35,6 +35,16 @@ The CLI orchestrates `groot build`. Go uses Wire and the native compiler. TypeSc
 
 The build checks native wiring before packaging. The [portable distribution](quickstart.md) groups executables under `dist/app`, OpenAPI and MCP manifests under `dist/contracts` and sanitized architecture, error and build metadata under `dist/groot`. Do not package deployment secrets.
 
+### What happens on a development edit
+
+`groot dev` prepares a private copy, regenerates wiring there and checks the result before starting a replacement. It keeps the old service available while that happens. A rejected edit leaves the last healthy service running. The [Books exercise](books-preview.md#5-change-the-application) measures how long it takes for a valid edit to reach both transports.
+
+Go reuses a successful package load within one read-only pass when the project root and ordered package patterns match. A new pass loads fresh source. Contract export captures its own source bytes for the compiler overlay.
+
+For projects with tracked APIs, the TypeScript backend can advertise `review-contracts` in protocol v1. One request checks native wiring and shares a compiler program across architecture analysis, model inspection and contract projection. The CLI still compares the results with the tracked files and runs the project's typecheck. Older backends use the separate operations. A failed review blocks the revision. Groot compares source, wiring and tracked contract bytes before and after the project's typecheck. It also checks the npm build script before `groot run` starts a service. If a hook changes those inputs, the command fails with the affected path. Run code generation before these checks. Build outputs in `dist` and incremental TypeScript state may change.
+
+A development reload runs the checks in a private copy. It reads the model of a successful candidate again for the live operation list and selected transports. Direct commands run project scripts in your working directory. They report a changed input and stop, leaving any edits on disk for you to review.
+
 ## What belongs in the IR
 
 Use typed entities with explicit references. Derive reverse edges for impact queries. A module owns providers. Each provider exposes one or more ports. A handler can require several ports without exposing the entire service. A requirement identifies a capability, while a binding selects the provider that satisfies it.
