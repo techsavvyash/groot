@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -112,9 +114,9 @@ func inspectTypeScript() (ir.Application, error) {
 	return app, nil
 }
 
-func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch launchOptions, native map[string]any) error {
+func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch launchOptions, evidence modelEvidence) error {
 	if action == "wire" || action == "dev" {
-		native = nil // Wiring can change facts used by the graph check.
+		evidence = modelEvidence{} // Wiring can change facts used by the graph check.
 		root, err := typeScriptFramework("")
 		if err != nil {
 			return err
@@ -123,7 +125,7 @@ func runTypeScript(action string, asJSON bool, manifest project.Manifest, launch
 			return err
 		}
 	}
-	if err := checkTypeScript(asJSON, native); err != nil {
+	if err := checkTypeScript(asJSON, evidence); err != nil {
 		return err
 	}
 	if action == "check" {
@@ -155,21 +157,80 @@ type typeScriptDiagnostic struct {
 	Remediation string   `json:"remediation"`
 }
 
-func checkTypeScript(asJSON bool, native map[string]any) error {
+// A review contains the results of one read-only backend invocation. It
+// cannot replace the project's own typecheck or a post-script inspection.
+type typeScriptReview struct {
+	Model         map[string]any         `json:"model"`
+	Diagnostics   []typeScriptDiagnostic `json:"diagnostics"`
+	Contracts     typeScriptContracts    `json:"contracts"`
+	WiringChecked bool                   `json:"wiringChecked"`
+}
+
+func reviewTrackedTypeScript(manifest project.Manifest) (modelEvidence, error) {
+	if manifest.Language != "typescript" {
+		return modelEvidence{}, nil
+	}
+	projectRoot, err := os.OpenRoot(".")
+	if err != nil {
+		return modelEvidence{}, err
+	}
+	defer projectRoot.Close()
+	if tracked, err := hasTrackedContracts(projectRoot); err != nil || !tracked {
+		return modelEvidence{}, err
+	}
+	framework, err := typeScriptFramework("")
+	if err != nil {
+		return modelEvidence{}, err
+	}
+	data, err := backendprotocol.Call(framework, "review-contracts", ".")
+	if errors.Is(err, backendprotocol.ErrUnsupportedOperation) {
+		// Earlier backends still run the separate contracts, check, model
+		// and check-wire operations.
+		return modelEvidence{}, nil
+	}
+	if err != nil {
+		return modelEvidence{}, err
+	}
+	var review typeScriptReview
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&review) != nil || !review.WiringChecked || review.Diagnostics == nil {
+		return modelEvidence{}, errors.New("incomplete TypeScript contract review")
+	}
+	for _, key := range []string{"modules", "hosts", "diagnostics"} {
+		if _, ok := review.Model[key].([]any); !ok {
+			return modelEvidence{}, errors.New("invalid TypeScript review model")
+		}
+	}
+	evidence := modelEvidence{native: review.Model, review: &review}
+	contracts, err := encodeContracts(review.Contracts.OpenAPI, review.Contracts.Tools)
+	if err != nil {
+		return evidence, err
+	}
+	return evidence, compareContracts(projectRoot, contracts)
+}
+
+func checkTypeScript(asJSON bool, evidence modelEvidence) error {
 	diagnostics := []typeScriptDiagnostic{}
-	root, err := typeScriptFramework("")
-	if err != nil {
-		return err
-	}
-	data, err := backendprotocol.Call(root, "check", ".")
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(data, &diagnostics); err != nil {
-		return fmt.Errorf("decode TypeScript diagnostics: %w", err)
+	if evidence.review != nil {
+		diagnostics = evidence.review.Diagnostics
+	} else {
+		root, err := typeScriptFramework("")
+		if err != nil {
+			return err
+		}
+		data, err := backendprotocol.Call(root, "check", ".")
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &diagnostics); err != nil {
+			return fmt.Errorf("decode TypeScript diagnostics: %w", err)
+		}
 	}
 	if len(diagnostics) == 0 {
 		var err error
+		native := evidence.native
 		if native == nil {
 			native, err = inspectTypeScriptModel(".")
 		}
@@ -179,7 +240,7 @@ func checkTypeScript(asJSON bool, native map[string]any) error {
 			diagnostics = append(diagnostics, typeScriptGraphDiagnostics(native)...)
 		}
 	}
-	if len(diagnostics) == 0 {
+	if len(diagnostics) == 0 && evidence.review == nil {
 		if err := checkTypeScriptWiring(); err != nil {
 			diagnostics = append(diagnostics, typeScriptDiagnostic{Rule: "GRT201", Remediation: err.Error()})
 		}

@@ -75,7 +75,7 @@ func runDev(manifest project.Manifest, launch launchOptions) error {
 			return err
 		}
 		if manifest.Language == "typescript" {
-			return runTypeScript("dev", false, manifest, launch, nil)
+			return runTypeScript("dev", false, manifest, launch, modelEvidence{})
 		}
 		if err := verify(true, false); err != nil {
 			return err
@@ -364,10 +364,10 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 		if err != nil {
 			return fail(err)
 		}
-	} else if err := run(executable, "wire"); err != nil {
-		return fail(err)
-	}
-	if err := run(executable, "check"); err != nil {
+		if err := run(executable, "check"); err != nil {
+			return fail(err)
+		}
+	} else if err := checkTypeScriptDevCandidate(stage, executable, run); err != nil {
 		return fail(err)
 	}
 	inspect := exec.CommandContext(ctx, executable, "inspect", "--full")

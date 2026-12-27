@@ -46,6 +46,7 @@ esac
 	}
 	manifest := project.Default("books", "typescript")
 	manifest.Config.Directory = "api"
+	mockDevWire(t, parent, cli)
 	revision, err := prepareRevision(t.Context(), source, cli, manifest, launchOptions{})
 	if revision != nil || err == nil || !strings.Contains(err.Error(), "api/openapi.json is missing or stale") {
 		t.Fatalf("tracked-contract gate did not reject the revision: %v", err)
@@ -188,9 +189,97 @@ esac
 `), 0755); err != nil {
 		t.Fatal(err)
 	}
+	mockDevWire(t, parent, cli)
 	revision, err := prepareRevision(t.Context(), source, cli, project.Default("books", "typescript"), launchOptions{selected: true, mcp: true})
 	if revision != nil || err == nil || !strings.Contains(err.Error(), "requested transport is missing") {
 		t.Fatalf("unexpected missing-host check result: %v", err)
+	}
+}
+
+// Route only the private native wire command to the test CLI's wire fixture.
+func mockDevWire(t *testing.T, parent, cli string) {
+	t.Helper()
+	framework := filepath.Join(parent, "framework")
+	writeDevFixture(t, framework, "backends/typescript/src/scaffold.ts", "")
+	t.Setenv("GROOT_FRAMEWORK", framework)
+	t.Setenv("GROOT_TEST_WIRE_CLI", cli)
+	t.Setenv("PATH", parent+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(parent, "node"), []byte(`#!/bin/sh
+set -eu
+[ "$1" = "$GROOT_FRAMEWORK/backends/typescript/src/scaffold.ts" ]
+[ "$2" = "wire" ]
+exec "$GROOT_TEST_WIRE_CLI" wire
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivateDevWireRefusesUnexpectedSourceEdits(t *testing.T) {
+	stage, framework := t.TempDir(), t.TempDir()
+	writeDevFixture(t, framework, "backends/typescript/src/scaffold.ts", "")
+	t.Setenv("GROOT_FRAMEWORK", framework)
+	writeDevFixture(t, stage, "src/modules/books/domain/price.ts", "model")
+	err := checkTypeScriptDevCandidate(stage, "groot", func(string, ...string) error {
+		writeDevFixture(t, stage, "src/modules/books/domain/price.ts", "changed")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "modified project source") {
+		t.Fatalf("private wire accepted a domain change: %v", err)
+	}
+}
+
+func TestPrivateDevWireVerifiesRuntimeBeforeInvokingBackend(t *testing.T) {
+	stage := t.TempDir()
+	writeDevFixture(t, stage, "package.json", `{"dependencies":{"@groot/typescript-runtime":"file:./.groot/runtime/typescript"}}`)
+	writeDevFixture(t, stage, "package-lock.json", `{"packages":{"":{"dependencies":{"@groot/typescript-runtime":"file:./.groot/runtime/typescript"}},"node_modules/@groot/typescript-runtime":{"resolved":".groot/runtime/typescript","link":true}}}`)
+	err := checkTypeScriptDevCandidate(stage, "groot", func(string, ...string) error {
+		t.Fatal("backend ran on a broken bundle")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "pinned Groot runtime manifest is missing") {
+		t.Fatalf("unexpected verification error: %v", err)
+	}
+}
+
+func TestPrivateDevCheckRefusesSourceChangesByProjectScripts(t *testing.T) {
+	framework := t.TempDir()
+	writeDevFixture(t, framework, "backends/typescript/src/scaffold.ts", "")
+	t.Setenv("GROOT_FRAMEWORK", framework)
+	for _, tc := range []struct {
+		name, file, before, after string
+		reject                    bool
+	}{
+		{"same size edit", "src/domain/price.ts", "ten", "one", true},
+		{"new source", "src/domain/more.ts", "", "more", true},
+		{"deleted contract", "api/openapi.json", "{}", "", true},
+		{"workflow", "src/modules/shop/groot.model.yaml", "before", "after", true},
+		{"compiler output", "dist/index.js", "", "output", false},
+		{"incremental state", "tsconfig.tsbuildinfo", "", "state", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage := t.TempDir()
+			if tc.before != "" {
+				writeDevFixture(t, stage, tc.file, tc.before)
+			}
+			calls := 0
+			err := checkTypeScriptDevCandidate(stage, "groot", func(program string, args ...string) error {
+				calls++
+				if program == "node" && calls == 1 {
+					return nil
+				}
+				if program != "groot" || len(args) != 1 || args[0] != "check" {
+					t.Fatalf("unexpected command: %s %v", program, args)
+				}
+				if tc.after == "" {
+					return os.Remove(filepath.Join(stage, tc.file))
+				}
+				writeDevFixture(t, stage, tc.file, tc.after)
+				return nil
+			})
+			if calls != 2 || tc.reject != (err != nil) || err != nil && !strings.Contains(err.Error(), tc.file) {
+				t.Fatalf("got %d calls and %v", calls, err)
+			}
+		})
 	}
 }
 

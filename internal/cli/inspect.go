@@ -96,7 +96,7 @@ func inspectFull(environment string) error {
 }
 
 func fullModel(dir string) (map[string]any, error) {
-	evidence, err := readModelEvidence(dir)
+	evidence, err := modelEvidence{}.withFullModel(dir)
 	return evidence.full, err
 }
 
@@ -104,9 +104,10 @@ func fullModel(dir string) (map[string]any, error) {
 // evidence for diagnostic checks within the same read-only phase.
 type modelEvidence struct {
 	full, native map[string]any
+	review       *typeScriptReview
 }
 
-func readModelEvidence(dir string) (modelEvidence, error) {
+func (evidence modelEvidence) withFullModel(dir string) (modelEvidence, error) {
 	manifest, err := project.Load(dir)
 	if err != nil {
 		return modelEvidence{}, err
@@ -115,12 +116,14 @@ func readModelEvidence(dir string) (modelEvidence, error) {
 	if err != nil {
 		return modelEvidence{}, err
 	}
-	var native map[string]any
+	native := evidence.native
 	switch manifest.Language {
 	case "go":
 		native, err = gomodel.Inspect(dir)
 	case "typescript":
-		native, err = inspectTypeScriptModel(dir)
+		if native == nil {
+			native, err = inspectTypeScriptModel(dir)
+		}
 	}
 	if err != nil {
 		return modelEvidence{}, err
@@ -129,7 +132,7 @@ func readModelEvidence(dir string) (modelEvidence, error) {
 	if err != nil {
 		return modelEvidence{}, err
 	}
-	evidence := modelEvidence{full: full}
+	evidence.full = full
 	if manifest.Language == "typescript" {
 		evidence.native = native
 	}
@@ -155,11 +158,11 @@ func inspectTypeScriptModel(dir string) (map[string]any, error) {
 }
 
 func checkAuthoredModelAt(dir, language string) error {
-	_, err := checkAuthoredModel(dir, language)
+	_, err := modelEvidence{}.checkAuthoredModel(dir, language)
 	return err
 }
 
-func checkAuthoredModel(dir, language string) (modelEvidence, error) {
+func (evidence modelEvidence) checkAuthoredModel(dir, language string) (modelEvidence, error) {
 	pattern := "internal/*/groot.model.yaml"
 	if language == "typescript" {
 		pattern = "src/modules/*/groot.model.yaml"
@@ -171,7 +174,7 @@ func checkAuthoredModel(dir, language string) (modelEvidence, error) {
 	defer root.Close()
 	files, err := fs.Glob(root.FS(), pattern)
 	if err != nil || len(files) == 0 {
-		return modelEvidence{}, err
+		return evidence, err
 	}
-	return readModelEvidence(dir)
+	return evidence.withFullModel(dir)
 }

@@ -1,6 +1,7 @@
 """Change one rule live in a fresh Books app and verify both transports."""
 import argparse
 from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
 import signal
@@ -83,6 +84,45 @@ def exercise(cli, lang, work):
         MCP(addr).plan(12, 10000, 3, [36000] * 3)
         print(f"Books {lang}: new {new - start:.1f}s, ready {ready - new:.1f}s, "
               f"GRT101 protected the previous revision, both adapters updated in {monotonic() - edit:.1f}s", flush=True)
+
+        # A revision that rolls pricing back must still pass the model and
+        # contract gates. Keep one fault present until the next is on disk.
+        model = rule.parent.parent / "groot.model.yaml"
+        valid = model.read_text()
+        marker = "operationId: operation:invoices/preview\n"
+        assert marker in valid
+        model.write_text(valid.replace(marker, "operationId: operation:invoices/no-such-operation\n", 1))
+        rule.write_text(original)
+
+        def still_discounted(total, diagnostic):
+            assert total == 108000, f"{lang} promoted an invalid candidate"
+            return diagnostic in log.read_text()
+
+        wait_for("invalid workflow", lambda total: still_discounted(total, "no-such-operation"))
+        MCP(addr).plan(12, 10000, 3, [36000] * 3)
+        contract = project / "api/openapi.json"
+        reviewed = contract.read_bytes()
+        contract.write_bytes(b"{}\n")
+        model.write_text(valid)
+        wait_for("contract drift", lambda total: still_discounted(total, "api/openapi.json is missing or stale"))
+        MCP(addr).plan(12, 10000, 3, [36000] * 3)
+        if not go:
+            package = project / "package.json"
+            previous = package.read_bytes()
+            manifest = json.loads(previous)
+            manifest["scripts"]["posttypecheck"] = (
+                "node -e \"require('node:fs').writeFileSync('api/openapi.json','{}')\""
+            )
+            package.write_text(json.dumps(manifest))
+        contract.write_bytes(reviewed)
+        if not go:
+            wait_for("posttypecheck mutation", lambda total: still_discounted(total, "typecheck changed a checked input"))
+            assert contract.read_bytes() == reviewed
+            MCP(addr).plan(12, 10000, 3, [36000] * 3)
+            package.write_bytes(previous)
+        wait_for("source restored", lambda total: total == 114000)
+        MCP(addr).plan(12, 10000, 3, [38000] * 3)
+        print(f"Books {lang}: live workflow and contract drift rejected, pricing restored", flush=True)
     except BaseException:
         print(log.read_text()[-1800:], file=sys.stderr)
         raise

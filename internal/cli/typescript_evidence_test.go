@@ -87,6 +87,72 @@ func TestTypeScriptCheckKeepsTheTrackedContractGate(t *testing.T) {
 	fixture.expectCalls(t, "config", "model", "contracts")
 }
 
+func reviewedFixture(t *testing.T, authored string) typeScriptEvidenceFixture {
+	t.Helper()
+	f := startTypeScriptEvidenceFixture(t, authored)
+	writeDevFixture(t, ".", "api/openapi.json", "{\n  \"openapi\": \"3.1.0\",\n  \"paths\": {}\n}\n")
+	writeDevFixture(t, ".", "api/mcp.json", "{\n  \"tools\": []\n}\n")
+	return f
+}
+
+func reviewPayload(architecture, graph string) string {
+	return `{"model":` + evidenceModel(graph) + `,"diagnostics":` + architecture +
+		`,"contracts":{"openapi":{"openapi":"3.1.0","paths":{}},"tools":{"tools":[]}},"wiringChecked":true}`
+}
+
+func TestTrackedTypeScriptReviewPreservesChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name, authored, architecture, graph, rule string
+		calls                                     []string
+	}{
+		{"authored", "version: 2\n", "[]", "[]", "", []string{"review-contracts", "config", "typecheck"}},
+		{"no authored model", "", "[]", "[]", "", []string{"review-contracts", "typecheck"}},
+		{"forbidden dependency", "version: 2\n", `[{"rule":"GRT101","remediation":"use a port"}]`, evidenceGraphError, "GRT101", []string{"review-contracts", "config"}},
+		{"missing port", "version: 2\n", "[]", evidenceGraphError, "GRT202", []string{"review-contracts", "config"}},
+		{"authored model takes priority", "version: 1\n", "[]", "[]", "GRT301", []string{"review-contracts", "config"}},
+		{"contract drift", "version: 2\n", "[]", "[]", "GRT401", []string{"review-contracts", "config"}},
+		{"npm typecheck", "", "[]", "[]", "GRT100", []string{"review-contracts", "typecheck"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := reviewedFixture(t, tc.authored)
+			f.response(t, "review-contracts", reviewPayload(tc.architecture, tc.graph))
+			if tc.rule == "GRT401" || tc.rule == "GRT301" {
+				writeDevFixture(t, ".", "api/mcp.json", "{}\n")
+			}
+			if tc.rule == "GRT100" {
+				t.Setenv("GROOT_TEST_EVIDENCE_TYPECHECK_FAIL", "1")
+			}
+			out, err := runEvidenceCommand(t, "check", "--json")
+			var diagnostics []typeScriptDiagnostic
+			if json.Unmarshal(out, &diagnostics) != nil || diagnostics == nil ||
+				(err == nil) != (tc.rule == "") ||
+				(tc.rule == "" && len(diagnostics) != 0) ||
+				(tc.rule != "" && (len(diagnostics) != 1 || diagnostics[0].Rule != tc.rule)) {
+				t.Fatalf("expected rule %q, got %q: %v", tc.rule, out, err)
+			}
+			f.expectCalls(t, tc.calls...)
+		})
+	}
+}
+
+func TestTypeScriptReviewRejectsIncompleteEvidence(t *testing.T) {
+	f := reviewedFixture(t, "")
+	for _, payload := range []string{
+		strings.Replace(reviewPayload("[]", "[]"), `"wiringChecked":true`, `"wiringChecked":false`, 1),
+		reviewPayload("null", "[]"),
+		strings.Replace(reviewPayload("[]", "[]"), evidenceModel("[]"), "{}", 1),
+		strings.Replace(reviewPayload("[]", "[]"), `"tools":[]`, `"tools":null`, 1),
+	} {
+		f.response(t, "review-contracts", payload)
+		out, err := runEvidenceCommand(t, "check", "--json")
+		if err == nil || !strings.Contains(string(out), `"rule": "GRT401"`) {
+			t.Fatalf("accepted incomplete review: %q, %v", out, err)
+		}
+		f.expectCalls(t, "review-contracts")
+		f.resetCalls(t)
+	}
+}
+
 func TestTypeScriptStdioDevReadsFreshEvidenceAfterWiring(t *testing.T) {
 	fixture := startTypeScriptEvidenceFixture(t, "version: 2\n")
 	fixture.response(t, "model", evidenceModel("[]"))
@@ -164,7 +230,9 @@ func startTypeScriptEvidenceFixture(t *testing.T, authored string) typeScriptEvi
 set -eu
 case "$2" in
   handshake)
-    echo '{"protocolVersion":1,"backend":"typescript","backendVersion":"test","runtimeVersion":"test","nodeVersion":"22.19.0","irVersions":["1.0","2.0"],"operations":["model","check","config","contracts"]}' ;;
+    review=
+    if [ -f "$GROOT_TEST_EVIDENCE/review-contracts.json" ]; then review=',"review-contracts"'; fi
+    printf '{"protocolVersion":1,"backend":"typescript","backendVersion":"test","runtimeVersion":"test","nodeVersion":"22.19.0","irVersions":["1.0","2.0"],"operations":["model","check","config","contracts"%s]}\n' "$review" ;;
   request)
     printf '%s\n' "$3" >> "$GROOT_TEST_EVIDENCE/calls"
     if [ "$3" = model ] && [ -f "$4/.groot.json" ]; then

@@ -159,14 +159,14 @@ func Run(args []string) error {
 		if err := checkWiringPresence(manifest.Language, false); err != nil {
 			return err
 		}
-		evidence, err := checkAuthoredModel(".", manifest.Language)
+		evidence, err := modelEvidence{}.checkAuthoredModel(".", manifest.Language)
 		if err != nil {
 			return err
 		}
 		if manifest.Language == "go" {
 			err = verify(false, false)
 		} else {
-			err = checkTypeScript(false, evidence.native)
+			err = checkTypeScript(false, evidence)
 		}
 		if err != nil {
 			return err
@@ -204,7 +204,10 @@ func Run(args []string) error {
 			if err := checkWiringPresence(manifest.Language, asJSON); err != nil {
 				return err
 			}
-			evidence, err = checkAuthoredModel(".", manifest.Language)
+			// Report authored errors first even when the backend cannot
+			// produce the combined contract and source projection.
+			reviewed, contractErr := reviewTrackedTypeScript(manifest)
+			evidence, err = reviewed.checkAuthoredModel(".", manifest.Language)
 			if err != nil {
 				if asJSON {
 					if encodeErr := writeConfigJSON([]map[string]string{{"rule": "GRT301", "remediation": err.Error()}}); encodeErr != nil {
@@ -213,18 +216,21 @@ func Run(args []string) error {
 				}
 				return err
 			}
-			if err := checkTrackedContracts(manifest); err != nil {
+			if evidence.review == nil && contractErr == nil {
+				contractErr = checkTrackedContracts(manifest)
+			}
+			if contractErr != nil {
 				if asJSON {
-					if outputErr := writeConfigJSON([]map[string]string{{"rule": "GRT401", "remediation": err.Error()}}); outputErr != nil {
+					if outputErr := writeConfigJSON([]map[string]string{{"rule": "GRT401", "remediation": contractErr.Error()}}); outputErr != nil {
 						return outputErr
 					}
 				}
-				return err
+				return contractErr
 			}
 		}
 		if launch.selected {
 			if evidence.full == nil {
-				evidence, err = readModelEvidence(".")
+				evidence, err = evidence.withFullModel(".")
 				if err != nil {
 					return err
 				}
@@ -235,12 +241,12 @@ func Run(args []string) error {
 		}
 		if manifest.Language == "typescript" {
 			if args[0] == "build" {
-				if err := checkTypeScript(false, evidence.native); err != nil {
+				if err := checkTypeScript(false, evidence); err != nil {
 					return err
 				}
 				return packageProject(manifest)
 			}
-			return runTypeScript(args[0], asJSON, manifest, launch, evidence.native)
+			return runTypeScript(args[0], asJSON, manifest, launch, evidence)
 		}
 		update := args[0] == "wire"
 		if err := verify(update, asJSON); err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/planning"
+	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 var generatedControllerPath = regexp.MustCompile(`^src/modules/[a-z][a-z0-9]*(-[a-z0-9]+)*/adapters/inbound/(http|mcp)/[a-z][a-z0-9]*(-[a-z0-9]+)*\.controller\.ts$`)
@@ -93,34 +94,9 @@ func managedTypeScriptWire(dir, framework, configDirectory string) error {
 	if err != nil {
 		return err
 	}
-	artifacts := []string{
-		".groot.json", ".groot-generated.json", "src/index.ts", "src/settings.ts",
-		"src/bootstrap/composition.generated.ts",
-	}
-	controllers, err := managedControllers(before, after)
+	changes, err := typeScriptWireChanges(before, after)
 	if err != nil {
 		return err
-	}
-	artifacts = append(artifacts, controllers...)
-	allowed := make(map[string]bool, len(artifacts))
-	changes := make([]filetree.Change, 0, len(artifacts))
-	for _, path := range artifacts {
-		path = filepath.FromSlash(path)
-		allowed[path] = true
-		next := after[path]
-		if old := before[path]; !old.Equal(next) {
-			changes = append(changes, filetree.Change{Path: path, Old: old, New: next})
-		}
-	}
-	for _, path := range slices.Sorted(maps.Keys(before)) {
-		if !allowed[path] && !before[path].Equal(after[path]) {
-			return fmt.Errorf("TypeScript wiring modified project source %s", path)
-		}
-	}
-	for _, path := range slices.Sorted(maps.Keys(after)) {
-		if !allowed[path] && !before[path].Exists() {
-			return fmt.Errorf("TypeScript wiring created unexpected file %s", path)
-		}
 	}
 	current, err := planning.Inventory(root, configDirectory)
 	if err != nil {
@@ -135,4 +111,91 @@ func managedTypeScriptWire(dir, framework, configDirectory string) error {
 		}
 	}
 	return filetree.Apply(root, changes)
+}
+
+// dev already owns an isolated candidate. Generate there and enforce the
+// same ownership rules as wire. The mandatory check on that candidate verifies
+// wiring, the authored model and contracts before compilation or promotion.
+func checkTypeScriptDevCandidate(stage, executable string, run func(string, ...string) error) error {
+	staged, err := os.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	defer staged.Close()
+	if err := toolkit.VerifyBundle(staged, "typescript"); err != nil {
+		return err
+	}
+	framework, err := typeScriptFramework("")
+	if err != nil {
+		return err
+	}
+	// Deployment settings were excluded by stageProject. Include every
+	// staged source and tracked contract even in mixed settings directories.
+	before, err := planning.Inventory(staged, ".")
+	if err != nil {
+		return err
+	}
+	if err := run("node", typeScriptScript(framework, "scaffold"), "wire"); err != nil {
+		return err
+	}
+	after, err := planning.Inventory(staged, ".")
+	if err != nil {
+		return err
+	}
+	if _, err = typeScriptWireChanges(before, after); err != nil {
+		return err
+	}
+	if err := run(executable, "check"); err != nil {
+		return err
+	}
+	// An npm typecheck hook is project code. A fresh inspection can read
+	// new declarations but cannot certify that the new bytes were checked.
+	checked, err := planning.Inventory(staged, ".")
+	if err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		if devBuildInput(filepath.ToSlash(name)) && !after[name].Equal(checked[name]) {
+			return fmt.Errorf("typecheck changed a checked input: %s; keep typecheck read-only", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(checked)) {
+		if devBuildInput(filepath.ToSlash(name)) && !after[name].Exists() {
+			return fmt.Errorf("typecheck added an unchecked input: %s; keep typecheck read-only", name)
+		}
+	}
+	return nil
+}
+
+func typeScriptWireChanges(before, after map[string]filetree.File) ([]filetree.Change, error) {
+	artifacts := []string{
+		".groot.json", ".groot-generated.json", "src/index.ts", "src/settings.ts",
+		"src/bootstrap/composition.generated.ts",
+	}
+	controllers, err := managedControllers(before, after)
+	if err != nil {
+		return nil, err
+	}
+	artifacts = append(artifacts, controllers...)
+	allowed := make(map[string]bool, len(artifacts))
+	changes := make([]filetree.Change, 0, len(artifacts))
+	for _, path := range artifacts {
+		path = filepath.FromSlash(path)
+		allowed[path] = true
+		next := after[path]
+		if old := before[path]; !old.Equal(next) {
+			changes = append(changes, filetree.Change{Path: path, Old: old, New: next})
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(before)) {
+		if !allowed[path] && !before[path].Equal(after[path]) {
+			return nil, fmt.Errorf("TypeScript wiring modified project source %s", path)
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(after)) {
+		if !allowed[path] && !before[path].Exists() {
+			return nil, fmt.Errorf("TypeScript wiring created unexpected file %s", path)
+		}
+	}
+	return changes, nil
 }

@@ -20,6 +20,11 @@ import (
 const contractOpenAPI = "openapi.json"
 const contractTools = "mcp.json"
 
+type typeScriptContracts struct {
+	OpenAPI json.RawMessage `json:"openapi"`
+	Tools   json.RawMessage `json:"tools"`
+}
+
 func contractDocuments(manifest project.Manifest, root string) (delivery.Contracts, error) {
 	return contractDocumentsForEnvironment(manifest, root, "")
 }
@@ -34,10 +39,7 @@ func contractDocumentsForEnvironment(manifest project.Manifest, root, environmen
 		if err != nil {
 			return nil, err
 		}
-		var native struct {
-			OpenAPI json.RawMessage `json:"openapi"`
-			Tools   json.RawMessage `json:"tools"`
-		}
+		var native typeScriptContracts
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&native); err != nil {
@@ -51,6 +53,10 @@ func contractDocumentsForEnvironment(manifest project.Manifest, root, environmen
 			return nil, err
 		}
 	}
+	return encodeContracts(openapi, tools)
+}
+
+func encodeContracts(openapi, tools json.RawMessage) (delivery.Contracts, error) {
 	contracts := delivery.Contracts{}
 	for _, document := range []struct {
 		name string

@@ -6,16 +6,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/techsavvyash/groot/internal/toolkit"
 	"io"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 const Version = 1
+
+// ErrUnsupportedOperation distinguishes a missing optional capability from a
+// malformed or failed request to a backend that advertised support.
+var ErrUnsupportedOperation = errors.New("TypeScript backend does not support the requested operation")
 
 type Capabilities struct {
 	RuntimeABI      int      `json:"runtimeABI,omitempty"`
@@ -73,7 +78,7 @@ func call(root, operation, project, environment string) ([]byte, error) {
 		return nil, err
 	}
 	if !slices.Contains(capabilities.Operations, operation) {
-		return nil, errors.New("TypeScript backend does not support the requested operation")
+		return nil, ErrUnsupportedOperation
 	}
 	var response struct {
 		ProtocolVersion int    `json:"protocolVersion"`
