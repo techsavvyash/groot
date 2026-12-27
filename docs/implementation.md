@@ -31,7 +31,7 @@ From a checkout, download each CLI into its own temporary directory and run the 
 ```sh
 work=$(mktemp -d)
 GOBIN="$work/go" go install github.com/techsavvyash/groot/cmd/groot@latest
-curl -fsSL https://groot-docs.vercel.app/install.sh | GROOT_INSTALL_DIR="$work/bin" sh
+curl -fsSL https://groot.techsavvyash.dev/install.sh | GROOT_INSTALL_DIR="$work/bin" sh
 python3 tests/delivery/standalone.py --cli "$work/bin/groot" --peer "$work/go/groot"
 ```
 
@@ -39,12 +39,12 @@ For a specific source revision, contributors can still run `./scripts/install.sh
 
 ### Verify CLI upgrades
 
-The [upgrade command](quickstart.md#upgrade-the-cli) reads a small [release manifest](https://groot-docs.vercel.app/cli/latest.json) generated from the curl installer's stable tag and four SHA-256 checksums. The CLI constructs the GitHub release URL for its own platform. It verifies the downloaded file, checks the version in a separate process, rechecks the original file and publishes the replacement with a rename in the installation directory. The installers share a lock. Comparing CLI version tags allows an upgrade even when two releases bundle the same toolkit.
+The [upgrade command](quickstart.md#upgrade-the-cli) reads a small [release manifest](https://groot.techsavvyash.dev/cli/latest.json) generated from the curl installer's stable tag and four SHA-256 checksums. The CLI constructs the GitHub release URL for its own platform. It verifies the downloaded file, checks the version in a separate process, rechecks the original file and publishes the replacement with a rename in the installation directory. The installers share a lock. Comparing CLI version tags allows an upgrade even when two releases bundle the same toolkit.
 
-Run the offline tests with `go test -race ./internal/upgrade`, `node --test site/release-manifest.test.mjs` and `python3 tests/delivery/install_binary.py`. After publishing, test the live channel with an older upgrade-capable CLI. The example uses the first revision with the command. Use the previous stable release for later releases.
+Run the offline tests with `go test -race ./internal/upgrade`, `node --test site/release-manifest.test.mjs` and `python3 tests/delivery/install_binary.py`. After publishing, test the live channel with an older upgrade-capable CLI. Use the previous stable release as the source for each new test.
 
 ```sh
-GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@2d11a93
+GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@v0.2.0
 python3 tests/delivery/cli_upgrade.py --cli "$work/previous/groot" --release "$work/bin/groot"
 ```
 

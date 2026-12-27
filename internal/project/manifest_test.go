@@ -107,7 +107,7 @@ func TestScaffoldGuidesForBothLanguages(t *testing.T) {
 					t.Errorf("agent guide missing %q", want)
 				}
 			}
-			for _, want := range []string{"groot generate module tracking", "groot generate service tracking/lookup", "groot openapi --json", "groot mcp tools --json", "deployment/settings/default.yaml", "deployment/settings/local.yaml", "https://groot-docs.vercel.app/quickstart", "AGENTS.md", ".groot/runtime"} {
+			for _, want := range []string{"groot generate module tracking", "groot generate service tracking/lookup", "groot openapi --json", "groot mcp tools --json", "deployment/settings/default.yaml", "deployment/settings/local.yaml", "https://groot.techsavvyash.dev/quickstart", "AGENTS.md", ".groot/runtime"} {
 				if !strings.Contains(readme, want) {
 					t.Errorf("README missing %q", want)
 				}

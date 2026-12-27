@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://groot-docs.vercel.app/spec/ir/v2/module.schema.json",
+  "$id": "https://groot.techsavvyash.dev/spec/ir/v2/module.schema.json",
   "title": "Groot module facts",
   "description": "Supplement native declarations in groot.model.yaml. Regenerate with python3 tests/model/authoring.py --write.",
   "type": "object",

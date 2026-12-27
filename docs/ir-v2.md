@@ -6,7 +6,7 @@ title: "12 · Application IR 2.0"
 
 Use [IR 1.0](ir-v1.md) for clients that read provider exports. Use 2.0 for questions that involve bindings, delivery contracts and storage. A 1.0 reader must reject a 2.0 document. The two formats have different shapes.
 
-The [JSON Schema](https://groot-docs.vercel.app/spec/ir/v2/application.schema.json) defines the serialized shape. The [Go](https://groot-docs.vercel.app/spec/ir/v2/go.json) and [TypeScript](https://groot-docs.vercel.app/spec/ir/v2/typescript.json) files are **illustrative conformance fixtures**. They describe the same charge operation. They include explicit design assertions such as transaction boundaries that a native compiler cannot infer from the method name.
+The [JSON Schema](https://groot.techsavvyash.dev/spec/ir/v2/application.schema.json) defines the serialized shape. The [Go](https://groot.techsavvyash.dev/spec/ir/v2/go.json) and [TypeScript](https://groot.techsavvyash.dev/spec/ir/v2/typescript.json) files are **illustrative conformance fixtures**. They describe the same charge operation. They include explicit design assertions such as transaction boundaries that a native compiler cannot infer from the method name.
 
 ## Inspect a service
 
@@ -30,7 +30,7 @@ Early Go 2.0 snapshots used a short requirement ID that could collide. Refresh t
 
 ### Describe a rule the compiler cannot see
 
-Associate the [module declaration schema](https://groot-docs.vercel.app/spec/ir/v2/module.schema.json) with `**/groot.model.yaml` in your editor. The [snapshot schema](https://groot-docs.vercel.app/spec/ir/v2/application.schema.json) defines the complete emitted document. Groot supplies source locations, records evidence and resolves cross-references during inspection.
+Associate the [module declaration schema](https://groot.techsavvyash.dev/spec/ir/v2/module.schema.json) with `**/groot.model.yaml` in your editor. The [snapshot schema](https://groot.techsavvyash.dev/spec/ir/v2/application.schema.json) defines the complete emitted document. Groot supplies source locations, records evidence and resolves cross-references during inspection.
 
 After generating the Shipping example, add `internal/shipping/groot.model.yaml` in Go or `src/modules/shipping/groot.model.yaml` in TypeScript. The following declares an operation deadline and workflow. It adds evidence for analysis. Implement and test the behavior in application code.
 

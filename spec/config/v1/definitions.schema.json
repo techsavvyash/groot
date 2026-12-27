@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://groot-docs.vercel.app/spec/config/v1/definitions.schema.json",
+  "$id": "https://groot.techsavvyash.dev/spec/config/v1/definitions.schema.json",
   "title": "Groot configuration declarations 1.0",
   "description": "The declaration list contains no resolved values. Sort by fully qualified key.",
   "type": "array",

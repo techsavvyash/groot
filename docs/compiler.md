@@ -78,6 +78,6 @@ Compare two IR snapshots by ID and direction of data flow. A required request fi
 
 ## Part 2 · Generation plans
 
-Use [generation plans](planning.md) to create a new service or apply changes to an existing project. The [application intent schema](https://groot-docs.vercel.app/spec/application/v1/application.schema.json) describes projects, modules, ports, services, adapters, families and transport registrations. `groot generate ... --dry-run --json` gives a machine-readable plan for a single change. Groot stages the edit and checks the graph again before publishing it.
+Use [generation plans](planning.md) to create a new service or apply changes to an existing project. The [application intent schema](https://groot.techsavvyash.dev/spec/application/v1/application.schema.json) describes projects, modules, ports, services, adapters, families and transport registrations. `groot generate ... --dry-run --json` gives a machine-readable plan for a single change. Groot stages the edit and checks the graph again before publishing it.
 
 [Continue to the provider IR →](ir-v1.md)

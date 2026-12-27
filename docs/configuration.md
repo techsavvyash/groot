@@ -19,7 +19,7 @@ Resolve from lowest to highest priority. Start with declaration defaults, overla
 
 ## Try it from a new service
 
-The scaffold includes `groot.yaml`, `config/default.yaml`, a list of ignored files and an agent guide. The [project schema](https://groot-docs.vercel.app/spec/project/v1/project.schema.json) covers tooling preferences. For example, this service uses the standard configuration directory.
+The scaffold includes `groot.yaml`, `config/default.yaml`, a list of ignored files and an agent guide. The [project schema](https://groot.techsavvyash.dev/spec/project/v1/project.schema.json) covers tooling preferences. For example, this service uses the standard configuration directory.
 
 ```yaml
 version: 1
@@ -109,7 +109,7 @@ groot config diff development production
 groot config schema
 ```
 
-`list` prints the [configuration definitions](https://groot-docs.vercel.app/spec/config/v1/definitions.schema.json). `sync` preserves existing values and comments, fills missing non-secret defaults, updates `config/schema.json` for editors and writes environment names in `.env.example`. Review obsolete keys before deleting them. `schema` prints the editor schema. `validate` checks the effective configuration including required secrets. `explain` reports a field's source and presence. `diff` compares effective sources and values, so an environment variable may override both files.
+`list` prints the [configuration definitions](https://groot.techsavvyash.dev/spec/config/v1/definitions.schema.json). `sync` preserves existing values and comments, fills missing non-secret defaults, updates `config/schema.json` for editors and writes environment names in `.env.example`. Review obsolete keys before deleting them. `schema` prints the editor schema. `validate` checks the effective configuration including required secrets. `explain` reports a field's source and presence. `diff` compares effective sources and values, so an environment variable may override both files.
 
 For a conditional secret, declare a separate `postgres` group. Use `c.Secret("dsn", c.RequiredWhen("payments.storage.provider", "postgres"))` in Go or `Config.secret("dsn", { required: true, when: { key: "payments.storage.provider", equals: "postgres" } })` in Effect. Supply the credential as `GROOT_POSTGRES__DSN` through the deployment environment. Keep it out of shell history and committed YAML.
 

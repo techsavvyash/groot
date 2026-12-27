@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://groot-docs.vercel.app/spec/application/v1/application.schema.json",
+  "$id": "https://groot.techsavvyash.dev/spec/application/v1/application.schema.json",
   "title": "Groot application intent 1.0",
   "description": "An additive generation request. Existing native source remains authoritative.",
   "type": "object",

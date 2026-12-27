@@ -4,7 +4,7 @@ title: "11 · Provider IR 1.0"
 
 # Groot IR 1.0
 
-**Stable contract for explicit provider exports.** This document and the [JSON Schema](https://groot-docs.vercel.app/spec/ir/v1/application.schema.json) define the first shared interchange format. The [Go example](https://groot-docs.vercel.app/spec/ir/v1/go.json) and [TypeScript example](https://groot-docs.vercel.app/spec/ir/v1/typescript.json) describe equivalent architectures.
+**Stable contract for explicit provider exports.** This document and the [JSON Schema](https://groot.techsavvyash.dev/spec/ir/v1/application.schema.json) define the first shared interchange format. The [Go example](https://groot.techsavvyash.dev/spec/ir/v1/go.json) and [TypeScript example](https://groot.techsavvyash.dev/spec/ir/v1/typescript.json) describe equivalent architectures.
 
 ## Produce a document
 

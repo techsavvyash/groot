@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://groot-docs.vercel.app/spec/ir/v2/application.schema.json",
+  "$id": "https://groot.techsavvyash.dev/spec/ir/v2/application.schema.json",
   "title": "Groot application IR 2.0",
   "type": "object",
   "additionalProperties": false,

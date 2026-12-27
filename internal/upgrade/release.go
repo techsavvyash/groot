@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	manifestURL = "https://groot-docs.vercel.app/cli/latest.json"
+	manifestURL = "https://groot.techsavvyash.dev/cli/latest.json"
 	releaseBase = "https://github.com/techsavvyash/groot/releases/download/"
 	maxManifest = 16 << 10
 	maxBinary   = 128 << 20

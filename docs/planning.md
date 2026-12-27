@@ -106,7 +106,7 @@ groot generate service shipping/estimate --dry-run --json
 
 ## What the declaration controls
 
-The [version 1 schema](https://groot-docs.vercel.app/spec/application/v1/application.schema.json) is embedded in the CLI. A declaration is a single YAML document with ordinary JSON-compatible values. Unknown fields, aliases and duplicate steps fail validation.
+The [version 1 schema](https://groot.techsavvyash.dev/spec/application/v1/application.schema.json) is embedded in the CLI. A declaration is a single YAML document with ordinary JSON-compatible values. Unknown fields, aliases and duplicate steps fail validation.
 
 | Declaration | Effect |
 | --- | --- |

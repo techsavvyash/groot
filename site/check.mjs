@@ -9,7 +9,7 @@ import { resolve } from "node:path"
 const quartz = createRequire(new URL("../.quartz/package.json", import.meta.url))
 const { parse } = quartz("parse5")
 const root = resolve(import.meta.dirname, "../.quartz/public")
-const origin = "https://groot-docs.vercel.app"
+const origin = "https://groot.techsavvyash.dev"
 const read = path => readFileSync(resolve(root, path), "utf8")
 const ids = new Map()
 const links = []
@@ -53,7 +53,7 @@ for (const language of ["go", "typescript"]) {
   assert.equal(text(home.get(language + "-commands")),
     "groot new books --template books --lang " + language + "\ncd books && groot dev")
 }
-assert.equal(text(home.get("install-script")), "curl -fsSL https://groot-docs.vercel.app/install.sh | sh")
+assert.equal(text(home.get("install-script")), "curl -fsSL https://groot.techsavvyash.dev/install.sh | sh")
 assert.equal(text(home.get("install-go")), "go install github.com/techsavvyash/groot/cmd/groot@latest")
 const attrs = node => Object.fromEntries(node.attrs.map(a => [a.name, a.value]))
 const tabs = [...home.values()].filter(node => attrs(node).role === "tab")

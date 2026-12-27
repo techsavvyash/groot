@@ -22,7 +22,7 @@ def replace_once(pattern, replacement, script):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="release tag, e.g. v0.2.0")
+    parser.add_argument("version", help="release tag, e.g. v0.2.1")
     parser.add_argument("output", type=Path, help="new directory for GitHub release assets")
     parser.add_argument("--update-installer", action="store_true", help="write release pins after all builds succeed")
     args = parser.parse_args()

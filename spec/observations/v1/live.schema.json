@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://groot-docs.vercel.app/spec/observations/v1/live.schema.json",
+  "$id": "https://groot.techsavvyash.dev/spec/observations/v1/live.schema.json",
   "title": "Groot local operation summary",
   "description": "A bounded development snapshot. This file is not part of the static application IR.",
   "type": "object",

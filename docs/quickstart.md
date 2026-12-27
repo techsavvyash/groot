@@ -13,7 +13,7 @@ Choose one of the following commands. Both install a single executable with the 
 The installer supports macOS and Linux on arm64 and x86-64.
 
 ```sh
-curl -fsSL https://groot-docs.vercel.app/install.sh | sh
+curl -fsSL https://groot.techsavvyash.dev/install.sh | sh
 ```
 
 The [installer](https://github.com/techsavvyash/groot/blob/main/scripts/install-binary.sh) checks the [release binary](https://github.com/techsavvyash/groot/releases/latest) with `sha256sum` or `shasum` before installing it. It looks for a writable directory on your PATH in this order — `~/.local/bin`, `~/go/bin`, then `/usr/local/bin`. It falls back to `~/.local/bin` and prints the PATH command if needed. Set `GROOT_INSTALL_DIR` in the environment of `sh` to choose another directory. No shell profile is edited.
@@ -26,7 +26,7 @@ With Go 1.25 or newer, run the following command.
 go install github.com/techsavvyash/groot/cmd/groot@latest
 ```
 
-For a repeatable install, replace `@latest` with a release tag such as `@v0.2.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
+For a repeatable install, replace `@latest` with a release tag such as `@v0.2.1`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
 
 ### Check your installation
 
@@ -50,7 +50,7 @@ Run this from any directory on macOS or Linux (arm64 or x86-64), whether you use
 groot upgrade
 ```
 
-To preview the update, run `groot upgrade --check`. It fetches the [release metadata](https://groot-docs.vercel.app/cli/latest.json) and shows your version, the latest stable version and the resolved executable path. `--dry-run` is an alias for `--check`. For scripts, use `groot upgrade --check --json` and read `status` (`available`, `current` or `ahead`). After a successful update, `groot upgrade --json` reports `upgraded` with the previous and current versions.
+To preview the update, run `groot upgrade --check`. It fetches the [release metadata](https://groot.techsavvyash.dev/cli/latest.json) and shows your version, the latest stable version and the resolved executable path. `--dry-run` is an alias for `--check`. For scripts, use `groot upgrade --check --json` and read `status` (`available`, `current` or `ahead`). After a successful update, `groot upgrade --json` reports `upgraded` with the previous and current versions.
 
 Groot downloads the standalone binary, checks its SHA-256 and runs its version command before replacing the executable. You need write access to the installation directory and ownership of the executable. Symlinks keep pointing at the same path. If you have several installations, run each by its full path. A current or newer version stays in place.
 

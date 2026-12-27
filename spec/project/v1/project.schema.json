@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://groot-docs.vercel.app/spec/project/v1/project.schema.json",
+  "$id": "https://groot.techsavvyash.dev/spec/project/v1/project.schema.json",
   "title": "Groot project 1.0",
   "type": "object",
   "additionalProperties": false,

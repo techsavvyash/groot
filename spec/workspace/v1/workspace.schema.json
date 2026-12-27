@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://groot-docs.vercel.app/spec/workspace/v1/workspace.schema.json",
+  "$id": "https://groot.techsavvyash.dev/spec/workspace/v1/workspace.schema.json",
   "title": "Groot service workspace",
   "description": "Declare local projects relative to the directory containing groot.work.yaml.",
   "type": "object",

@@ -2,14 +2,14 @@
 
 Build microservices in Go and Effect TypeScript with hexagonal architecture. Define your domain and ports. Groot wires the adapters and checks that transport and storage dependencies stay out of your business logic.
 
-**[Homepage](https://groot-docs.vercel.app/)** · [Quickstart](docs/quickstart.md) · [Live documentation](https://groot-docs.vercel.app/documentation) · [Generate and ship](docs/generation.md) · [Public IR 2.0](docs/ir-v2.md)
+**[Homepage](https://groot.techsavvyash.dev/)** · [Quickstart](docs/quickstart.md) · [Live documentation](https://groot.techsavvyash.dev/documentation) · [Generate and ship](docs/generation.md) · [Public IR 2.0](docs/ir-v2.md)
 
 ## Install Groot
 
 On macOS or Linux (arm64 or amd64), download a [release binary](https://github.com/techsavvyash/groot/releases/latest) and verify its checksum in one step.
 
 ```sh
-curl -fsSL https://groot-docs.vercel.app/install.sh | sh
+curl -fsSL https://groot.techsavvyash.dev/install.sh | sh
 ```
 
 Or install with Go 1.25+.
@@ -129,7 +129,7 @@ If the Go runtime changed, publish its nested module tag (`runtimes/go/vX.Y.Z`) 
 ```sh
 go run ./internal/toolkit/cmd/pack
 go test ./internal/toolkit/...
-GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.2.0 dist/v0.2.0 --update-installer
+GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.2.1 dist/v0.2.1 --update-installer
 python3 tests/delivery/install_binary.py
 node --test site/release-manifest.test.mjs
 ./site/build.sh
@@ -181,7 +181,7 @@ For Go, run `groot check` and `go test ./...` in CI. Direct Go build and run com
 
 ## Read and publish the design
 
-Open the [live site](https://groot-docs.vercel.app) or [local design overview](docs/documentation.md). To preview the homepage and Quartz with Node.js 22+, npm 10.9.2+, Bash, curl and tar, run the following from the repository root.
+Open the [live site](https://groot.techsavvyash.dev) or [local design overview](docs/documentation.md). To preview the homepage and Quartz with Node.js 22+, npm 10.9.2+, Bash, curl and tar, run the following from the repository root.
 
 ```sh
 ./site/build.sh --serve
