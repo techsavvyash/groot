@@ -13,6 +13,7 @@ import (
 	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/delivery"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
 )
@@ -40,9 +41,7 @@ func contractDocumentsForEnvironment(manifest project.Manifest, root, environmen
 			return nil, err
 		}
 		var native typeScriptContracts
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&native); err != nil {
+		if err := irjson.Decode(data, &native); err != nil {
 			return nil, errors.New("invalid TypeScript contract export")
 		}
 		openapi, tools = native.OpenAPI, native.Tools
@@ -63,9 +62,7 @@ func encodeContracts(openapi, tools json.RawMessage) (delivery.Contracts, error)
 		raw  json.RawMessage
 	}{{contractOpenAPI, openapi}, {contractTools, tools}} {
 		var value map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(document.raw))
-		decoder.UseNumber()
-		if err := decoder.Decode(&value); err != nil || value == nil {
+		if err := irjson.Decode(document.raw, &value); err != nil || value == nil {
 			return nil, fmt.Errorf("invalid %s contract projection", document.name)
 		}
 		if document.name == contractOpenAPI {

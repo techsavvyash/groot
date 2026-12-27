@@ -131,7 +131,8 @@ func TestBaselineContainers(t *testing.T) {
 }
 
 // Insert raw JSON in a real IR document, so mutations reach both the wire
-// reader and semantic validator. Standalone and workspace readers must agree.
+// reader and semantic validator. Workspace and standalone readers must agree.
+// A staged inspection also requires the expected application identity.
 func FuzzSnapshotBoundary(f *testing.F) {
 	seeds := snapshotSeeds(f)
 	for _, seed := range []struct {
@@ -159,6 +160,12 @@ func FuzzSnapshotBoundary(f *testing.F) {
 		}
 		data := bytes.Replace(seed, target, bytes.Join([][]byte{key, value}, nil), 1)
 		model, err := decodeBaseline(data)
+		language := []string{"go", "typescript"}[mode%2]
+		candidate, candidateErr := decodeInspection(data, "checkout", language)
+		expected := err == nil && model["name"] == "checkout" && model["language"] == language
+		if (candidateErr == nil) != expected || expected && !reflect.DeepEqual(candidate, model) {
+			t.Fatalf("staged inspection disagrees with validated identity: %v / %v", err, candidateErr)
+		}
 		wrapped := bytes.Join([][]byte{[]byte(`{"version":1,"services":[{"path":"demo","model":`), data, []byte(`}]}`)}, nil)
 		ws, wsErr := decodeWorkspaceBaseline(wrapped)
 		if (err == nil) != (wsErr == nil) {

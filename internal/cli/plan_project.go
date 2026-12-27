@@ -33,7 +33,7 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 	if err != nil {
 		return planning.Plan{}, err
 	}
-	runner := planRunner{executable: executable, language: app.Language}
+	runner := planRunner{executable: executable, name: app.Name, language: app.Language}
 	current, err := filetree.Read(root, "groot.yaml")
 	if err != nil {
 		return planning.Plan{}, err

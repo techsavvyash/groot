@@ -219,7 +219,7 @@ func inspectOfflineSource(root *os.Root, stage string) (map[string]any, error) {
 		}
 		return nil, errors.New("static inspection failed with the committed source and installed dependencies")
 	}
-	return decodeBaseline(raw)
+	return decodeInspection(raw, manifest.Name, manifest.Language)
 }
 
 type historicalBlob struct {

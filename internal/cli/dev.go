@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -381,11 +379,9 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 	if err != nil {
 		return fail(fmt.Errorf("inspect candidate operation identifiers: %w", err))
 	}
-	var model modelquery.Record
-	decoder := json.NewDecoder(bytes.NewReader(projection))
-	decoder.UseNumber()
-	if err := decoder.Decode(&model); err != nil {
-		return fail(errors.New("invalid candidate operation projection"))
+	model, err := decodeInspection(projection, manifest.Name, manifest.Language)
+	if err != nil {
+		return fail(fmt.Errorf("invalid candidate operation projection: %w", err))
 	}
 	if err := launch.validateHosts(model); err != nil {
 		return fail(err)

@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/planning"
 )
@@ -25,21 +24,20 @@ func (runner *planRunner) ValidateIntent(dir string, steps []planning.Step) (str
 	// generator has run, and always re-check every requested declaration.
 	output := runner.pristineIR
 	if steps == nil || dir != runner.pristineDir || output == nil {
+		runner.pristineDir, runner.pristineIR = "", nil
 		var err error
 		output, err = runner.call(dir, "inspect", "--full")
 		if err != nil {
 			return "", err
 		}
-		if steps == nil {
-			runner.pristineDir, runner.pristineIR = dir, output
-		}
 	}
-	var model modelquery.Record
-	if err := irjson.Decode(output, &model); err != nil {
+	model, err := decodeInspection(output, runner.name, runner.language)
+	if err != nil {
 		return "", err
 	}
 	index := modelquery.Build(model)
 	if steps == nil {
+		runner.pristineDir, runner.pristineIR = dir, output
 		// Keep only the source model for this plan. File markers alone lose
 		// track of declarations moved to handwritten files. We still compare
 		// every requested property against the final native model below.
@@ -304,14 +302,13 @@ func (runner planRunner) controller(dir, feature, name, transport string, regist
 	if err != nil {
 		return "", err
 	}
-	number, _ := source["line"].(json.Number)
-	line, err := number.Int64()
-	if err != nil || line < 1 {
+	line, ok := source["line"].(int64)
+	if !ok || line < 1 {
 		return "", fmt.Errorf("invalid native registration source line")
 	}
 	for _, item := range tree.Decls {
 		if declaration, ok := item.(*ast.FuncDecl); ok && declaration.Body != nil &&
-			fileSet.Position(declaration.Pos()).Line <= int(line) && fileSet.Position(declaration.End()).Line >= int(line) {
+			int64(fileSet.Position(declaration.Pos()).Line) <= line && int64(fileSet.Position(declaration.End()).Line) >= line {
 			if declaration.Recv == nil {
 				return "", nil
 			}

@@ -99,6 +99,27 @@ func fullModel(dir string) (map[string]any, error) {
 	return evidence.full, err
 }
 
+func decodeSnapshot(data []byte) (map[string]any, error) {
+	var model map[string]any
+	if err := irjson.Decode(data, &model); err != nil {
+		return nil, err
+	}
+	return fullmodel.NormalizeAndValidate(model)
+}
+
+// A public baseline can refer to another service. An inspection produced
+// for a particular staging directory must belong to that project.
+func decodeInspection(data []byte, name, language string) (map[string]any, error) {
+	model, err := decodeSnapshot(data)
+	if err != nil {
+		return nil, fmt.Errorf("invalid IR 2.0 inspection response: %w", err)
+	}
+	if err := fullmodel.ValidateNativeIdentity(model, name, language); err != nil {
+		return nil, err
+	}
+	return model, nil
+}
+
 // Full validation enriches the source model. Keep the original native
 // evidence for diagnostic checks within the same read-only phase.
 type modelEvidence struct {

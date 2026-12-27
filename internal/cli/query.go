@@ -439,11 +439,11 @@ func readBaselineBytes(source string, files []string) ([]byte, error) {
 }
 
 func decodeBaseline(data []byte) (map[string]any, error) {
-	var model map[string]any
-	if err := irjson.Decode(data, &model); err != nil {
+	model, err := decodeSnapshot(data)
+	if err != nil {
 		return nil, fmt.Errorf("invalid IR baseline: %w", err)
 	}
-	return fullmodel.NormalizeAndValidate(model)
+	return model, nil
 }
 
 func decodeWorkspaceBaseline(data []byte) (modelquery.Workspace, error) {

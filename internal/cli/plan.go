@@ -213,7 +213,7 @@ func executePlan(options planOptions, steps []planning.Step, apply bool) error {
 	if err != nil {
 		return err
 	}
-	plan, err := planning.Prepare(".", manifest, steps, &planRunner{executable: executable, language: manifest.Language}, apply, options.Expect)
+	plan, err := planning.Prepare(".", manifest, steps, &planRunner{executable: executable, name: manifest.Name, language: manifest.Language}, apply, options.Expect)
 	if err != nil {
 		return err
 	}
@@ -264,6 +264,7 @@ func (options planOptions) applyCommand(id string) string {
 
 type planRunner struct {
 	executable  string
+	name        string
 	language    string
 	declared    func(planning.Step) bool
 	pristineDir string
@@ -284,15 +285,15 @@ func (runner planRunner) call(dir string, args ...string) ([]byte, error) {
 }
 
 func (runner planRunner) Inspect(dir string) (ir.Application, error) {
-	var app ir.Application
 	output, err := runner.call(dir, "inspect", "--json")
 	if err != nil {
-		return app, err
+		return ir.Application{}, err
 	}
-	if err := json.Unmarshal(output, &app); err != nil {
-		return app, errors.New("invalid inspection response")
+	app, err := ir.Decode(output)
+	if err != nil || app.Language != runner.language {
+		return ir.Application{}, errors.New("invalid IR 1.0 inspection response for the project language")
 	}
-	return app, app.Validate()
+	return app, nil
 }
 
 func (runner *planRunner) Generate(dir string, step planning.Step) error {

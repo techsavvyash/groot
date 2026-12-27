@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/techsavvyash/groot/internal/fullmodel"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
@@ -183,16 +185,36 @@ func TestDevCandidateChecksRequestedHostBeforeCompiling(t *testing.T) {
 	if err := os.WriteFile(cli, []byte(`#!/bin/sh
 case "$1" in
 	wire|check) exit 0 ;;
-	inspect) printf '%s\n' '{"hosts":[{"transport":"http"}]}' ;;
+	inspect) cat "$GROOT_TEST_DEV_PROJECTION" ;;
 	*) exit 9 ;;
 esac
 `), 0755); err != nil {
 		t.Fatal(err)
 	}
 	mockDevWire(t, parent, cli)
-	revision, err := prepareRevision(t.Context(), source, cli, project.Default("books", "typescript"), launchOptions{selected: true, mcp: true})
-	if revision != nil || err == nil || !strings.Contains(err.Error(), "requested transport is missing") {
-		t.Fatalf("unexpected missing-host check result: %v", err)
+	t.Setenv("GROOT_TEST_DEV_PROJECTION", filepath.Join(parent, "projection.json"))
+	manifest := project.Default("books", "typescript")
+	model, err := fullmodel.Build(source, manifest.Name, manifest.Language, map[string]any{
+		"hosts": []any{map[string]any{"id": "host:http", "transport": "http", "enabled": true}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ projection, want string }{
+		{string(valid), "requested transport is missing"},
+		{strings.Replace(string(valid), `"name":"books"`, `"name":"other"`, 1), "conflicting name"},
+		{string(valid) + " {}", "invalid candidate operation projection"},
+		{`{"hosts":[{"transport":"http"}]}`, "invalid candidate operation projection"},
+	} {
+		writeDevFixture(t, parent, "projection.json", tc.projection)
+		revision, err := prepareRevision(t.Context(), source, cli, manifest, launchOptions{selected: true, mcp: true})
+		if revision != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("want %q before compilation, got %v", tc.want, err)
+		}
 	}
 }
 

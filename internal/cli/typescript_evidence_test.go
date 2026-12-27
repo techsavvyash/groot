@@ -181,6 +181,19 @@ func TestTypeScriptModelRejectsConflictingIdentity(t *testing.T) {
 	}
 }
 
+func TestStandaloneTypeScriptContractRejectsAmbiguousPayload(t *testing.T) {
+	f := startTypeScriptEvidenceFixture(t, "")
+	for _, payload := range []string{
+		`{"openapi":{"openapi":"3.0.0","paths":{}},"tools":{"tools":null,"tools":[]}}`,
+		`{"openapi":{"openapi":"3.0.0","paths":{}},"Tools":{"tools":[]}}`,
+	} {
+		f.response(t, "contracts", payload)
+		if out, err := runEvidenceCommand(t, "openapi", "--json"); err == nil || len(out) != 0 {
+			t.Fatalf("ambiguous contract export: %s, %v", out, err)
+		}
+	}
+}
+
 func TestTypeScriptCheckRejectsMalformedDiagnostics(t *testing.T) {
 	for _, bad := range []string{
 		`null`, `[null]`, `[{"rule":"groot.graph.cycle","message":"cycle","severity":"error","Severity":"info"}]`,

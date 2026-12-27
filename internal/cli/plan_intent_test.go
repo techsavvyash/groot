@@ -1,11 +1,61 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/planning"
 )
+
+func TestPlanRejectsInvalidChildIR(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixtures")
+	}
+	dir := t.TempDir()
+	runner := planRunner{executable: filepath.Join(dir, "inspect"), name: "checkout", language: "go"}
+	if err := os.WriteFile(runner.executable, []byte("#!/bin/sh\ncat response.json\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "response.json"), []byte(raw), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, raw := range []string{
+		`{"irVersion":"1.0","language":"typescript","modules":[]}`,
+		`{"irVersion":"2.0","irVersion":"1.0","language":"go","modules":[]}`,
+		`{"irVersion":"1.0","language":"go","Modules":[]}`,
+	} {
+		write(raw)
+		if _, err := runner.Inspect(dir); err == nil {
+			t.Errorf("accepted ambiguous or foreign provider export: %s", raw)
+		}
+	}
+	write(`{"irVersion":"1.0","language":"go","modules":[]}`)
+	if _, err := runner.Inspect(dir); err != nil {
+		t.Fatal(err)
+	}
+	seeds := snapshotSeeds(t)
+	renamed := strings.Replace(string(seeds[0]), `"name": "checkout"`, `"name": "wrong-app"`, 1)
+	for _, raw := range []string{`null`, `{}`, `{"irVersion":"1.0","language":"go","modules":[]}`, string(seeds[1]), renamed} {
+		write(raw)
+		if _, err := runner.ValidateIntent(dir, nil); err == nil {
+			t.Errorf("accepted invalid full snapshot of length %d", len(raw))
+		}
+		if runner.pristineIR != nil {
+			t.Error("cached invalid inspection evidence")
+		}
+	}
+	write(string(seeds[0]))
+	if _, err := runner.ValidateIntent(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestPlanChecksAllExplicitServicePortsOnOneProvider(t *testing.T) {
 	const a = "port:invoices/inbound/PlanLister"
