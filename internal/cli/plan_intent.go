@@ -160,11 +160,25 @@ func (runner planRunner) validateStep(dir string, model modelquery.Record, index
 		}
 		var actual []string
 		if runner.language == "typescript" {
-			evidence, err := typeScriptAdapterIntent(dir, feature, name)
+			evidence, err := typeScriptAdapterIntent(dir, feature, name, provider)
 			if err != nil {
 				return err
 			}
 			actual = evidence.Ports
+			if provider != nil {
+				if !evidence.Bound {
+					return fmt.Errorf("native provider does not import the requested adapter")
+				}
+				// TypeScript can infer the result of an Effect constructor.
+				// The native binding is checked against the port by the compiler.
+				// Keep explicit annotations as independent evidence of intent.
+				declared := recordStrings(provider, "portIds")
+				if len(actual) == 0 {
+					actual = declared
+				} else if !slices.Equal(actual, declared) {
+					return fmt.Errorf("native adapter implements %v but is bound to %v", actual, declared)
+				}
+			}
 			if evidence.Postgres != (optionValue(step.Args, "--driver") == "postgres") {
 				return fmt.Errorf("native adapter driver differs from requested driver")
 			}
@@ -430,15 +444,17 @@ func goAdapterPorts(dir, feature, name string) ([]string, error) {
 type adapterIntent struct {
 	Ports    []string `json:"ports"`
 	Postgres bool     `json:"postgres"`
+	Bound    bool     `json:"bound"`
 }
 
-func typeScriptAdapterIntent(dir, feature, name string) (adapterIntent, error) {
+func typeScriptAdapterIntent(dir, feature, name string, provider modelquery.Record) (adapterIntent, error) {
 	var adapter adapterIntent
 	root, err := typeScriptFramework("")
 	if err != nil {
 		return adapter, err
 	}
-	output, err := exec.Command("node", typeScriptScript(root, "adapter-intent"), dir, feature, name).Output()
+	source, _ := provider["source"].(modelquery.Record)
+	output, err := exec.Command("node", typeScriptScript(root, "adapter-intent"), dir, feature, name, modelquery.Text(source, "file"), modelquery.Text(provider, "constructor")).Output()
 	if err != nil {
 		if native, ok := err.(*exec.ExitError); ok {
 			return adapter, fmt.Errorf("inspect TypeScript adapter: %s", strings.TrimSpace(string(native.Stderr)))
