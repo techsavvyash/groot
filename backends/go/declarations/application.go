@@ -138,11 +138,19 @@ func (r configReader) applicationRoot() (Application, error) {
 			if id, ok := expression.(*ast.Ident); ok && r.TypesInfo.Uses[id] == types.Universe.Lookup("nil") {
 				break
 			}
-			address, ok := expression.(*ast.UnaryExpr)
-			if !ok || address.Op != token.AND {
-				return result, r.fail(field.Value, "declare the access policy with an explicit addressable value")
+			if address, ok := expression.(*ast.UnaryExpr); ok && address.Op == token.AND {
+				result.ProtectedAccess = true
+				break
 			}
-			result.ProtectedAccess = true
+			if call, ok := expression.(*ast.CallExpr); ok {
+				fn := typeutil.StaticCallee(r.TypesInfo, call)
+				if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == runtimePath+"/access/heimdall" &&
+					fn == fn.Pkg().Scope().Lookup("Must") {
+					result.ProtectedAccess = true
+					break
+				}
+			}
+			return result, r.fail(field.Value, "declare the access policy with an explicit addressable value or heimdallaccess.Must")
 		}
 	}
 	if !familyName.MatchString(result.Name) || modules == nil || transports == nil {
