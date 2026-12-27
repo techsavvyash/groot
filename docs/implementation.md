@@ -48,6 +48,7 @@ From the framework checkout, run a short campaign across all IR targets, or isol
 ```sh
 ./scripts/fuzz-ir.sh 5s
 ./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility
+./scripts/fuzz-ir.sh 10000x FuzzLinkAcceptancePermutations
 GROOT_FUZZ_WORKERS=1 ./scripts/fuzz-ir.sh 2m FuzzValidateFixture
 node --test backends/typescript/test/ir-mutations.test.ts
 GROOT_TS_FUZZ_SEED=31337 GROOT_TS_FUZZ_CASES=1024 node --test backends/typescript/test/ir-mutations.test.ts
@@ -79,6 +80,7 @@ Each run stops on failure. Go prints the reproducer command and normally saves a
 | --- | --- |
 | JSON, YAML and exact numbers | Reject ambiguous keys, malformed Unicode and appended documents. Mutate entire module declarations and check that enrichment preserves native ownership. Compare decimal bounds with an independent rational calculation. An accepted number must survive serialization without changing value. |
 | Provider and application snapshots | Mutate published Go and Effect examples. Require deterministic validation, stable repeated builds and unchanged inputs. Compare the public schema with compiler acceptance for both versions. |
+| Declaration order | Shuffle a link's accepted values, configuration aliases, permissions and other sets independently. Removing a typed value must still trigger the breaking-change gate. Separate regression tests check that changing middleware order and composite key order remains visible. |
 | Native compiler responses | Reject conflicting project headers, configuration and null inventories. Compare the TypeScript startup check against full validation so malformed diagnostics cannot hide errors. Check project identity before caching plans, reloading a service or comparing staged Git source. |
 | Native type extraction | Project recursive Go types and mutate paired Effect HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |
 | Workflows and graphs | Check transaction state on every generated path. Compare reverse impact against an independent transitive closure. |

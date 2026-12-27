@@ -24,46 +24,50 @@ def exercise(work, env, previous, current, lang):
     def cli(binary, *args):
         return run(app, env, binary, *args)
 
-    name = "shipping-" + lang
-    run(work, env, previous, "new", name, "--lang", lang)
-    app = work / name
-    for kind in ("service", "http", "mcp"):
-        cli(previous, "generate", kind, "shipping/quote")
-    cli(previous, "wire")
-    rule = app / ("internal/shipping/app/quote.go" if lang == "go" else "src/modules/shipping/app/quote.ts")
-    with rule.open("a") as f:
-        f.write("\n// preserved handwritten feature policy\n")
-    original = rule.read_bytes()
-    cli(previous, "check")
-    old = snapshot(app)
-    backup = work / ("rollback " + lang)
-    shutil.copytree(app, backup, ignore=shutil.ignore_patterns("node_modules", ".git"))
-    print(lang, "generated and checked by previous installed CLI", flush=True)
-    proposal = json.loads(cli(current, "runtime", "update", "--dry-run", "--json"))
-    assert old == snapshot(app), "a preview changed the original project"
-    assert proposal["files"], "different toolkit revisions must record the upgrade"
-    assert proposal["runtimeABI"] == 1
-    assert proposal["toolkitRevision"] == json.loads(cli(current, "version", "--json"))["toolkitRevision"]
-    cli(current, "runtime", "update", "--expect", proposal["id"])
-    assert rule.read_bytes() == original
-    assert not json.loads(cli(current, "runtime", "update", "--dry-run", "--json"))["files"]
-    if lang == "typescript":
-        run(app, env, "npm", "ci", "--no-audit", "--no-fund")
-    cli(current, "wire")
-    cli(current, "check")
-    cli(current, "test")
-    cli(current, "build")
-    assert json.loads(cli(current, "doctor", "--json"))["valid"]
-    assert rule.read_bytes() == original
-    print(lang, "upgraded, tested and packaged with the new CLI", flush=True)
-    app = backup
-    if lang == "typescript":
-        run(app, env, "npm", "ci", "--no-audit", "--no-fund")
-    assert old == snapshot(app)
-    cli(previous, "check")
-    cli(previous, "build")
-    assert json.loads(cli(previous, "doctor", "--json"))["valid"]
-    print(lang, "reverted to previous runtime and CLI from the saved source", flush=True)
+    with TemporaryDirectory(dir=work, prefix=f"rollback {lang} ") as rollback:
+        backup = Path(rollback) / ("rollback " + lang)
+        with TemporaryDirectory(dir=work, prefix=f"upgrade {lang} ") as upgrade_dir:
+            upgrade = Path(upgrade_dir)
+            name = "shipping-" + lang
+            run(upgrade, env, previous, "new", name, "--lang", lang)
+            app = upgrade / name
+            for kind in ("service", "http", "mcp"):
+                cli(previous, "generate", kind, "shipping/quote")
+            cli(previous, "wire")
+            rule = app / ("internal/shipping/app/quote.go" if lang == "go" else "src/modules/shipping/app/quote.ts")
+            with rule.open("a") as f:
+                f.write("\n// preserved handwritten feature policy\n")
+            original = rule.read_bytes()
+            cli(previous, "check")
+            old = snapshot(app)
+            shutil.copytree(app, backup, ignore=shutil.ignore_patterns("node_modules", ".git"))
+            print(lang, "generated and checked by previous installed CLI", flush=True)
+            proposal = json.loads(cli(current, "runtime", "update", "--dry-run", "--json"))
+            assert old == snapshot(app), "a preview changed the original project"
+            assert proposal["files"], "different toolkit revisions must record the upgrade"
+            assert proposal["runtimeABI"] == 1
+            assert proposal["toolkitRevision"] == json.loads(cli(current, "version", "--json"))["toolkitRevision"]
+            cli(current, "runtime", "update", "--expect", proposal["id"])
+            assert rule.read_bytes() == original
+            assert not json.loads(cli(current, "runtime", "update", "--dry-run", "--json"))["files"]
+            if lang == "typescript":
+                run(app, env, "npm", "ci", "--no-audit", "--no-fund")
+            cli(current, "wire")
+            cli(current, "check")
+            cli(current, "test")
+            cli(current, "build")
+            assert json.loads(cli(current, "doctor", "--json"))["valid"]
+            assert rule.read_bytes() == original
+            print(lang, "upgraded, tested and packaged with the new CLI", flush=True)
+        # Reinstall dependencies only after disposing of the upgraded project.
+        app = backup
+        if lang == "typescript":
+            run(app, env, "npm", "ci", "--no-audit", "--no-fund")
+        assert old == snapshot(app)
+        cli(previous, "check")
+        cli(previous, "build")
+        assert json.loads(cli(previous, "doctor", "--json"))["valid"]
+        print(lang, "reverted to previous runtime and CLI from the saved source", flush=True)
 
 
 def main():
@@ -77,24 +81,33 @@ def main():
     env["GOWORK"] = "off"
     with TemporaryDirectory(prefix="groot release ") as temp:
         work = Path(temp)
-        repository = work / "checkout"
-        run(work, env, "git", "clone", "--quiet", "--no-local", PUBLIC if args.published else ROOT, repository)
-        binaries = []
-        target_revision = run(repository, env, "git", "rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}").strip()
-        for index, name in enumerate((args.previous, target_revision)):
-            run(repository, env, "git", "checkout", "--quiet", "--detach", name)
-            revision = run(repository, env, "git", "rev-parse", "HEAD").strip()
-            if args.published:
-                run(repository, env, "git", "merge-base", "--is-ancestor", revision, "origin/main")
-            prefix = work / ("install " + str(index))
-            run(work, env, repository / "scripts/install.sh", "--prefix", prefix, "--revision", revision)
-            binary = prefix / "bin/groot"
-            assert json.loads(run(work, env, binary, "version", "--json"))["toolkitRevision"] == revision
-            binaries.append(binary)
-            print("Installed", revision, flush=True)
-        repository.rename(work / "unused checkout")
-        for target in ("go", "typescript") if args.language == "both" else (args.language,):
-            exercise(work, env, *binaries, target)
+        current_prefix = work / "install current"
+        current = current_prefix / "bin/groot"
+        with TemporaryDirectory(dir=work, prefix="install previous ") as previous_dir:
+            previous_prefix = Path(previous_dir)
+            previous = previous_prefix / "bin/groot"
+            with TemporaryDirectory(dir=work, prefix="framework source ") as source:
+                repository = Path(source) / "checkout"
+                run(work, env, "git", "clone", "--quiet", "--no-local",
+                    PUBLIC if args.published else ROOT, repository)
+                target_revision = run(
+                    repository, env, "git", "rev-parse", "--verify", "--end-of-options",
+                    args.revision + "^{commit}",
+                ).strip()
+                for name, prefix, binary in (
+                    (args.previous, previous_prefix, previous),
+                    (target_revision, current_prefix, current),
+                ):
+                    run(repository, env, "git", "checkout", "--quiet", "--detach", name)
+                    revision = run(repository, env, "git", "rev-parse", "HEAD").strip()
+                    if args.published:
+                        run(repository, env, "git", "merge-base", "--is-ancestor", revision, "origin/main")
+                    run(work, env, repository / "scripts/install.sh", "--prefix", prefix, "--revision", revision)
+                    assert json.loads(run(work, env, binary, "version", "--json"))["toolkitRevision"] == revision
+                    print("Installed", revision, flush=True)
+            # Both installations must work once the original checkout is gone.
+            for target in ("go", "typescript") if args.language == "both" else (args.language,):
+                exercise(work, env, previous, current, target)
 
         if args.published:
             # Exercise a detached installation, including the shipped template
@@ -103,7 +116,7 @@ def main():
             if "GROOT_PG_BINDIR" in os.environ:
                 published_env["GROOT_PG_BINDIR"] = os.environ["GROOT_PG_BINDIR"]
             postgres = os.environ.get("GROOT_VERIFY_POSTGRES") == "1" or "GROOT_PG_BINDIR" in published_env
-            cli_args = ("--cli", binaries[-1], "--language", args.language)
+            cli_args = ("--cli", current, "--language", args.language)
             if postgres:
                 print(run(work, published_env, sys.executable, ROOT / "tests/storage/generated.py",
                           *cli_args, timeout=900), end="", flush=True)
