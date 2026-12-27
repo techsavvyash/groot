@@ -1,51 +1,70 @@
 // The official test SDK accepts labels in place of live session handles.
 // Use only inside a disposable test project.
 import { Access } from "@groot/typescript-runtime"
-import { HeimdallError } from "@techsavvyash/heimdall-sdk"
+import { HeimdallError, type Principal } from "@techsavvyash/heimdall-sdk/effect"
+import { appendFileSync } from "node:fs"
 import { createTestHeimdall } from "@techsavvyash/heimdall-sdk/testing"
 import { Effect } from "effect"
 import permissions from "./heimdall.permissions.json" with { type: "json" }
 
 if (process.env.BOOKS_STATIC_ONLY) throw new Error("executed the Heimdall client during static inspection")
 const now = 1_800_000_000_000
-const fixture = createTestHeimdall(`__MANIFEST__`, {
-  issuer: "https://identity.example.test", environment: "test", policyVersion: "v1", clock: () => now,
-  clientPolicies: [
-    {clientId: "web", principals: ["human"], modes: ["independent"], allGranted: true},
-    {clientId: "tools", principals: ["human"], modes: ["independent"], allGranted: true},
-  ],
-  identities: [
-    {label: "reader", subject: "person-1", clientId: "web", expiresAt: now + 60000},
-    {label: "reviewer", subject: "person-2", clientId: "web", expiresAt: now + 60000},
-    {label: "owner", subject: "person-3", clientId: "web", expiresAt: now + 60000},
-    {label: "other-session", subject: "person-3", clientId: "tools", expiresAt: now + 60000},
-    {label: "mcp-reviewer", subject: "person-2", clientId: "tools", expiresAt: now + 60000},
-    {label: "mcp-owner", subject: "person-3", clientId: "tools", expiresAt: now + 60000},
-  ],
-  members: [
-    {workspaceId: "north", subject: "person-1", roles: ["reader"]},
-    {workspaceId: "north", subject: "person-2", roles: ["reviewer"]},
-    {workspaceId: "north", subject: "person-3", roles: ["owner"]},
-    {workspaceId: "south", subject: "person-1", roles: ["owner"]},
-  ],
+const client = Effect.gen(function* () {
+  const log = process.env.BOOKS_TEST_SCOPE_LOG
+  if (log) {
+    appendFileSync(log, "open\n")
+    yield* Effect.addFinalizer(() => Effect.sync(() => appendFileSync(log, "close\n")))
+  }
+  if (process.env.BOOKS_TEST_FAILURE === "setup") return yield* Effect.fail(new Error("private-value"))
+  const fixture = createTestHeimdall(`__MANIFEST__`, {
+    issuer: "https://identity.example.test", environment: "test", policyVersion: "v1", clock: () => now,
+    clientPolicies: [
+      {clientId: "web", principals: ["human"], modes: ["independent"], allGranted: true},
+      {clientId: "tools", principals: ["human"], modes: ["independent"], allGranted: true},
+    ],
+    identities: [
+      {label: "reader", subject: "person-1", clientId: "web", expiresAt: now + 60000},
+      {label: "reviewer", subject: "person-2", clientId: "web", expiresAt: now + 60000},
+      {label: "owner", subject: "person-3", clientId: "web", expiresAt: now + 60000},
+      {label: "other-session", subject: "person-3", clientId: "tools", expiresAt: now + 60000},
+      {label: "mcp-reviewer", subject: "person-2", clientId: "tools", expiresAt: now + 60000},
+      {label: "mcp-owner", subject: "person-3", clientId: "tools", expiresAt: now + 60000},
+    ],
+    members: [
+      {workspaceId: "north", subject: "person-1", roles: ["reader"]},
+      {workspaceId: "north", subject: "person-2", roles: ["reviewer"]},
+      {workspaceId: "north", subject: "person-3", roles: ["owner"]},
+      {workspaceId: "south", subject: "person-1", roles: ["owner"]},
+    ],
+  })
+  const failure = process.env.BOOKS_TEST_FAILURE
+  if (failure === "audit" || failure === "authorization") fixture.setFailure(failure, true)
+  // Simulate a changed SDK decision after the first successful discovery.
+  let listed = false
+  const backend: Access.HeimdallEffectClient<Principal> = {
+    authenticate: (credential, options) => Effect.tryPromise({
+      try: signal => {
+        if (options.activity !== false) throw new Error("activity must be disabled")
+        return fixture.authenticate(credential.handle, { signal })
+      },
+      catch: cause => cause,
+    }),
+    tenant: workspace => Effect.succeed({
+      require: (actor, permission) => Effect.tryPromise({
+        try: async signal => {
+          await fixture.tenant(workspace).require(actor, permission, { signal })
+          if (process.env.BOOKS_TEST_REVOKE === "1" && permission === "plan.split") {
+            if (listed) throw new HeimdallError("forbidden")
+            listed = true
+          }
+        },
+        catch: cause => cause,
+      }),
+    }),
+  }
+  return backend
 })
-const failure = process.env.BOOKS_TEST_FAILURE
-if (failure === "audit" || failure === "authorization") fixture.setFailure(failure, true)
-// Simulate a changed SDK decision after the first successful discovery.
-let listed = false
-const backend: Access.HeimdallBackend<Awaited<ReturnType<typeof fixture.authenticate>>> = {
-  authenticate: (label, call) => fixture.authenticate(label, call),
-  tenant: workspace => ({
-    async require(actor, permission, call) {
-      await fixture.tenant(workspace).require(actor, permission, call)
-      if (process.env.BOOKS_TEST_REVOKE === "1" && permission === "plan.split") {
-        if (listed) throw new HeimdallError("forbidden")
-        listed = true
-      }
-    },
-  }),
-}
-export const policy = Access.heimdallWithBackend(backend, {
+export const policy = Access.heimdallEffect(client, {
   clientId: "web", mcpClientId: "tools", workspace: "north", permissions,
   ...(process.env.BOOKS_TEST_STDIO ? {stdioSession: Effect.succeed(process.env.BOOKS_TEST_STDIO)} : {}),
 })

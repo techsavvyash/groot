@@ -1,4 +1,4 @@
-import { Context, Effect, Exit } from "effect"
+import { Cause, Context, Effect, Exit, Scope } from "effect"
 
 export interface Credentials { readonly bearer: string; readonly requestedWorkspace: string; readonly transport: "http" | "mcp" | "mcp-stdio"; readonly peer: string; readonly proxied: boolean }
 export interface Principal { readonly subject: string; readonly workspace: string }
@@ -19,6 +19,7 @@ export function check(policy: Policy, credentials: Credentials, operations: read
   return Effect.gen(function* () {
     const authenticated = yield* Effect.exit(Effect.suspend(() => policy.authenticate(credentials)))
     if (Exit.isFailure(authenticated)) {
+      if (Cause.hasInterruptsOnly(authenticated.cause)) return yield* Effect.interrupt
       const cause = authenticated.cause.reasons.find(reason => reason._tag === "Fail")
       return deny(failureStatus(cause?.error))
     }
@@ -27,6 +28,7 @@ export function check(policy: Policy, credentials: Credentials, operations: read
     for (const operation of [...new Set(operations)]) {
       const allowed = yield* Effect.exit(Effect.suspend(() => policy.authorize(principal, operation)))
       if (Exit.isFailure(allowed)) {
+        if (Cause.hasInterruptsOnly(allowed.cause)) return yield* Effect.interrupt
         const failure = allowed.cause.reasons.find(reason => reason._tag === "Fail")
         return deny(snapshots.has(policy) ? failureStatus(failure?.error) : 503)
       }
@@ -43,6 +45,7 @@ export function authorize(policy: Policy, principal: Principal, operations: read
     for (const operation of [...new Set(operations)]) {
       const result = yield* Effect.exit(Effect.suspend(() => policy.authorize(principal, operation)))
       if (Exit.isFailure(result)) {
+        if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt
         const failure = result.cause.reasons.find(reason => reason._tag === "Fail")
         return deny(snapshots.has(policy) ? failureStatus(failure?.error) : 503)
       }
@@ -55,14 +58,36 @@ export function authorize(policy: Policy, principal: Principal, operations: read
 export interface Limits { readonly bodyBytes?: number; readonly concurrent?: number; readonly requestTimeoutMs?: number; readonly readyTimeoutMs?: number; readonly drainTimeoutMs?: number }
 export type ReadyCheck = Effect.Effect<void, unknown>
 
+type HeimdallActor = { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }
+
+const scopedPolicy = Symbol("groot/ScopedAccessPolicy")
+export interface ScopedPolicy { readonly [scopedPolicy]: true }
+const acquisitions = new WeakMap<ScopedPolicy, Effect.Effect<Policy, Error, Scope.Scope>>()
+
+/** Resolve the declared access policy once in the running host's scope. */
+export function acquire(policy: Policy | ScopedPolicy | undefined): Effect.Effect<Policy | undefined, Error, Scope.Scope> {
+  if (policy === undefined) return Effect.succeed(undefined)
+  return Effect.gen(function* () {
+    const acquisition = acquisitions.get(policy as ScopedPolicy)
+    const resolved = acquisition ? yield* acquisition : policy
+    if (!resolved || typeof resolved !== "object" || !("authenticate" in resolved) || typeof resolved.authenticate !== "function" ||
+        typeof resolved.authorize !== "function") return yield* Effect.fail(new Error("invalid access policy"))
+    return resolved
+  })
+}
+
 /** The Promise boundary is compatible with Heimdall without importing its Effect runtime. */
-export interface HeimdallBackend<Actor extends { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }> {
+export interface HeimdallBackend<Actor extends HeimdallActor> {
   authenticate(handle: string, options: { readonly signal: AbortSignal; readonly clientId: string }): Promise<Actor>
   tenant(workspace: string): { require(actor: Actor, permission: string, options: { readonly signal: AbortSignal }): Promise<void> }
 }
-export interface HeimdallClient<Actor extends { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }> {
+export interface HeimdallClient<Actor extends HeimdallActor> {
   readonly authenticate?: ((credential: { readonly clientId: string; readonly handle: string }, options: { readonly signal: AbortSignal; readonly activity: false }) => Promise<Actor>) | undefined
   tenant(workspace: string): { require(actor: Actor, permission: string, options: { readonly signal: AbortSignal }): Promise<void> }
+}
+export interface HeimdallEffectClient<Actor extends HeimdallActor> {
+  readonly authenticate?: ((credential: { readonly clientId: string; readonly handle: string }, options: { readonly activity: false }) => Effect.Effect<Actor, unknown>) | undefined
+  tenant(workspace: string): Effect.Effect<{ require(actor: Actor, permission: string): Effect.Effect<void, unknown> }, unknown>
 }
 export interface HeimdallOptions {
   readonly clientId: string
@@ -81,7 +106,7 @@ function heimdallFailure(error: unknown): Error {
 }
 
 /** Bind a production Heimdall client to explicit Groot operation permissions. */
-export function heimdall<Actor extends { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }>(client: HeimdallClient<Actor>, options: HeimdallOptions): Policy {
+export function heimdall<Actor extends HeimdallActor>(client: HeimdallClient<Actor>, options: HeimdallOptions): Policy {
   if (!client || typeof client.authenticate !== "function" || typeof client.tenant !== "function") throw new Error("Heimdall access requires a bound SDK client")
   const authenticate = client.authenticate.bind(client)
   return heimdallWithBackend({
@@ -91,13 +116,49 @@ export function heimdall<Actor extends { readonly subject: string; readonly clie
 }
 
 /** Bind the official Heimdall test backend, or another deferred Promise backend. */
-export function heimdallWithBackend<Actor extends { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }>(backend: HeimdallBackend<Actor>, options: HeimdallOptions): Policy {
+export function heimdallWithBackend<Actor extends HeimdallActor>(backend: HeimdallBackend<Actor>, options: HeimdallOptions): Policy {
+  if (!backend || typeof backend.authenticate !== "function" || typeof backend.tenant !== "function") throw new Error("Heimdall access requires authentication and workspace authorization")
+  return makeHeimdallPolicy({
+    authenticate: (handle, clientId) => Effect.tryPromise({ try: signal => backend.authenticate(handle, { signal, clientId }), catch: error => error }),
+    require: (workspace, actor, permission) => Effect.tryPromise({ try: signal => backend.tenant(workspace).require(actor, permission, { signal }), catch: error => error }),
+  }, validateHeimdallOptions(options))
+}
+
+/** Acquire the native Heimdall Effect client inside a running host's scope. */
+export function heimdallEffect<Actor extends HeimdallActor>(client: Effect.Effect<HeimdallEffectClient<Actor>, unknown, Scope.Scope>, options: HeimdallOptions): ScopedPolicy {
+  if (!Effect.isEffect(client)) throw new Error("Heimdall access requires a scoped SDK effect")
+  const settings = validateHeimdallOptions(options)
+  const policy: ScopedPolicy = Object.freeze({ [scopedPolicy]: true as const })
+  const acquisition = Effect.gen(function* () {
+    const sdkScope = yield* Scope.make()
+    yield* Effect.addFinalizer(exit => Scope.close(sdkScope, exit).pipe(
+      Effect.catchCause(cause => Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.die(new Error("Heimdall access cleanup failed"))),
+    ))
+    const sdk = yield* Effect.provideService(client, Scope.Scope, sdkScope)
+    if (!sdk || typeof sdk.authenticate !== "function" || typeof sdk.tenant !== "function")
+      return yield* Effect.fail(new Error("invalid Heimdall SDK client"))
+    const authenticate = sdk.authenticate.bind(sdk)
+    const tenant = yield* sdk.tenant(settings.workspace)
+    if (!tenant || typeof tenant.require !== "function")
+      return yield* Effect.fail(new Error("invalid Heimdall SDK tenant"))
+    return makeHeimdallPolicy({
+      authenticate: (handle, clientId) => authenticate({ handle, clientId }, { activity: false }),
+      require: (_, actor, permission) => tenant.require(actor, permission),
+    }, settings)
+  }).pipe(Effect.catchCause(cause => Cause.hasInterruptsOnly(cause)
+    ? Effect.interrupt
+    : Effect.fail(new Error("Heimdall access initialization failed"))))
+  acquisitions.set(policy, acquisition)
+  return policy
+}
+
+function validateHeimdallOptions(options: HeimdallOptions) {
   const clientIdPattern = /^[A-Za-z0-9_-]+(?:@[A-Za-z0-9_-]+)?$/
   const workspacePattern = /^[A-Za-z0-9_-]{1,128}$/
-  const handlePattern = /^[A-Za-z0-9_-]{1,128}$/
   const operationId = /^operation:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+$/
   const permissionId = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/
-  if (!backend || typeof backend.authenticate !== "function" || typeof backend.tenant !== "function") throw new Error("Heimdall access requires authentication and workspace authorization")
   if (!options || typeof options.clientId !== "string" || options.clientId.length > 128 || !clientIdPattern.test(options.clientId) ||
       options.mcpClientId !== undefined && (typeof options.mcpClientId !== "string" || options.mcpClientId.length > 128 || !clientIdPattern.test(options.mcpClientId)) ||
       typeof options.workspace !== "string" || !workspacePattern.test(options.workspace) ||
@@ -110,19 +171,32 @@ export function heimdallWithBackend<Actor extends { readonly subject: string; re
     if (operation.length > 160 || !operationId.test(operation) || typeof permission !== "string" || permission.length > 128 || !permissionId.test(permission)) throw new Error("invalid Heimdall access options")
     permissions[operation] = permission
   }
-  Object.freeze(permissions)
+  return { clientId, mcpClientId, workspace, stdioSession, permissions: Object.freeze(permissions) }
+}
+
+function heimdallCall<A>(call: () => Effect.Effect<A, unknown>): Effect.Effect<A, Error> {
+  return Effect.suspend(call).pipe(Effect.catchCause(cause => Cause.hasInterruptsOnly(cause)
+    ? Effect.interrupt
+    : Effect.fail(heimdallFailure(cause.reasons.find(reason => reason._tag === "Fail")?.error))))
+}
+
+function makeHeimdallPolicy<Actor extends HeimdallActor>(backend: {
+  authenticate(handle: string, clientId: string): Effect.Effect<Actor, unknown>
+  require(workspace: string, actor: Actor, permission: string): Effect.Effect<void, unknown>
+}, { clientId, mcpClientId, workspace, stdioSession, permissions }: ReturnType<typeof validateHeimdallOptions>): Policy {
+  const handlePattern = /^[A-Za-z0-9_-]{1,128}$/
   const actors = new WeakMap<Principal, Actor>()
   const policy: Policy = Object.freeze({
     authenticate: (credentials: Credentials) => Effect.gen(function* () {
       let handle = credentials.bearer
       if (credentials.transport === "mcp-stdio") {
         if (!stdioSession || handle !== "") return yield* Effect.fail(new Unauthenticated())
-        handle = yield* Effect.mapError(stdioSession, heimdallFailure)
+        handle = yield* heimdallCall(() => stdioSession)
       }
       if (typeof handle !== "string" || !handlePattern.test(handle)) return yield* Effect.fail(new Unauthenticated())
       if (credentials.requestedWorkspace && credentials.requestedWorkspace !== workspace) return yield* Effect.fail(new Forbidden())
       const selectedClientId = credentials.transport === "mcp" || credentials.transport === "mcp-stdio" ? mcpClientId : clientId
-      const actor = yield* Effect.tryPromise({ try: signal => backend.authenticate(handle, { signal, clientId: selectedClientId }), catch: heimdallFailure })
+      const actor = yield* heimdallCall(() => backend.authenticate(handle, selectedClientId))
       if (!actor || typeof actor !== "object") return yield* Effect.fail(new Unauthenticated())
       const issuer = actor.issuer, subject = actor.subject, actorClientId = actor.clientId
       if (typeof issuer !== "string" || !issuer || issuer.length > 2048 || issuer.trim() !== issuer || /[\u0000-\u001f\u007f]/.test(issuer) ||
@@ -137,7 +211,7 @@ export function heimdallWithBackend<Actor extends { readonly subject: string; re
       if (!actor) return yield* Effect.fail(new Unauthenticated())
       if (!Object.hasOwn(permissions, operation)) return false
       const permission = permissions[operation]!
-      yield* Effect.tryPromise({ try: signal => backend.tenant(workspace).require(actor, permission, { signal }), catch: heimdallFailure })
+      yield* heimdallCall(() => backend.require(workspace, actor, permission))
       return true
     }),
   })

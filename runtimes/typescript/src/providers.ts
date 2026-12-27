@@ -2,7 +2,7 @@ import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import { validateCandidate } from "./config.ts"
-import type { Policy, Limits, ReadyCheck } from "./access.ts"
+import type { Policy, ScopedPolicy, Limits, ReadyCheck } from "./access.ts"
 import type { CustomTransport } from "./transports.ts"
 
 type Port = Context.Key<unknown, unknown>
@@ -234,7 +234,7 @@ export function transports(...entries: readonly Transport[]) {
   if (new Set(entries.map(entry => entry.kind)).size !== entries.length) throw new Error("Duplicate transport declaration")
   return Object.freeze({ http: entries.some(entry => entry.kind === "http"), mcp: entries.some(entry => entry.kind === "mcp"), custom: Object.freeze(entries.filter((entry): entry is CustomTransport => entry.kind !== "http" && entry.kind !== "mcp")) })
 }
-export function application<const M extends readonly (Declaration & Entry)[]>(declaration: { readonly name: string; readonly modules: M; readonly transports: ReturnType<typeof transports>; readonly access?: Policy | undefined; readonly limits?: Limits | undefined; readonly readiness?: readonly ReadyCheck[] | undefined; readonly telemetry?: Layer.Layer<any, never, never> | undefined }) {
+export function application<const M extends readonly (Declaration & Entry)[], A extends Policy | ScopedPolicy = Policy>(declaration: { readonly name: string; readonly modules: M; readonly transports: ReturnType<typeof transports>; readonly access?: A | undefined; readonly limits?: Limits | undefined; readonly readiness?: readonly ReadyCheck[] | undefined; readonly telemetry?: Layer.Layer<any, never, never> | undefined }) {
   if (!declaration.name.trim()) throw new Error("An application requires a name")
   validate(declaration.modules)
   return Object.freeze({ ...declaration, access: declaration.access, limits: declaration.limits, readiness: declaration.readiness, telemetry: declaration.telemetry, modules: Object.freeze([...declaration.modules]) as unknown as M })

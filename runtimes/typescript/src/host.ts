@@ -439,7 +439,7 @@ function listenAddress(raw: string): { host?: string; port: number } {
 
 /** Launch a single HTTP listener with native Effect HTTP API and MCP hosts. */
 export interface Startup { readonly operations: readonly Operation[]; readonly http: boolean; readonly mcp: boolean }
-export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly name?: string; readonly telemetry?: Layer.Layer<any, never, never>; readonly access?: Access.Policy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
+export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly name?: string; readonly telemetry?: Layer.Layer<any, never, never>; readonly access?: Access.Policy | Access.ScopedPolicy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
   const program = Effect.scoped(Effect.gen(function* () {
     const stdio = stdioEnabled()
     const address = listenAddress(stdio ? "127.0.0.1:0" : process.env.GROOT_ADDR || "127.0.0.1:8080")
@@ -451,7 +451,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     const reserved = (route: string) => ["/healthz", "/readyz", "/openapi.json", "/docs", "/mcp"].some(path => route === path || route.startsWith(path + "/"))
     if (options.custom?.some(entry => entry.routes?.some(route => reserved(route.path)))) return yield* Effect.fail(new Error("reserved management path"))
     if (options.access && options.custom?.some(entry => entry.layer)) return yield* Effect.fail(new Error("custom transports require an integrated access policy"))
-    if (options.access && (typeof options.access.authenticate !== "function" || typeof options.access.authorize !== "function")) return yield* Effect.fail(new Error("invalid access policy"))
+    const policy = yield* Access.acquire(options.access)
     const started = Effect.isEffect(operations) ? yield* operations : operations
     const profile: Startup = Array.isArray(started) ? { operations: started, http: true, mcp: true } : started as Startup
     const entries = profile.operations.filter(operation => (profile.http && operation.http) || (profile.mcp && operation.mcp))
@@ -467,7 +467,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     if (stdio) {
       if (!profile.mcp) return yield* Effect.fail(new Error("MCP transport is disabled"))
       const stdioAuth = new WeakMap<object, Effect.Effect<Access.Decision>>()
-      const registrations = Layer.mergeAll(Layer.empty, ...enabledTools.map(operation => mcpTool(operation, options.access, "mcp-stdio", stdioAuth)))
+      const registrations = Layer.mergeAll(Layer.empty, ...enabledTools.map(operation => mcpTool(operation, policy, "mcp-stdio", stdioAuth)))
       const server = McpServer.layerStdio({
         name: "Groot", version: "1.0.0",
         protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
@@ -485,7 +485,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
       const checks = Effect.as(Effect.all(options.readiness ?? []), HttpServerResponse.jsonUnsafe({ status: "ready" })).pipe(Effect.catch(() => Effect.succeed(notReady)))
       return Effect.timeoutOrElse(checks, { duration: readyTimeoutMs, orElse: () => Effect.succeed(notReady) })
     }))
-    const tools = enabledTools.map(operation => mcpTool(operation, options.access))
+    const tools = enabledTools.map(operation => mcpTool(operation, policy))
     const mcp = McpServer.layerHttp({
       name: "Groot",
       version: "1.0.0",
@@ -497,10 +497,10 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     const customLayers = (options.custom ?? []).flatMap(entry => {
       if (entry.layer) return [entry.layer]
       return (entry.routes ?? []).map(route => HttpRouter.add(route.method, route.path, Effect.gen(function* () {
-        if (options.access) {
+        if (policy) {
           const current = yield* Effect.serviceOption(Access.Current)
           if (Option.isNone(current)) return accessFailure({ allowed: false, status: 401, code: "groot.unauthenticated", message: "Authentication required" })
-          const decision = yield* Access.authorize(options.access, current.value, [route.operation, ...(route.dependencies ?? [])])
+          const decision = yield* Access.authorize(policy, current.value, [route.operation, ...(route.dependencies ?? [])])
           if (!decision.allowed) return accessFailure(decision)
         }
         return yield* Effect.catchCause(route.handler, () => Effect.succeed(HttpServerResponse.jsonUnsafe({ code: "groot.internal", message: "Internal error" }, { status: 500 })))
@@ -517,7 +517,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     process.once("SIGINT", beginDrain)
     yield* Effect.addFinalizer(() => Effect.sync(() => { process.off("SIGTERM", beginDrain); process.off("SIGINT", beginDrain); if (drainTimer) clearTimeout(drainTimer) }))
     const server = HttpRouter.serve(
-      Layer.mergeAll(health, ready, admission(options.access, state, guard), profile.http ? httpRoutes(entries, options.access, options.name) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
+      Layer.mergeAll(health, ready, admission(policy, state, guard), profile.http ? httpRoutes(entries, policy, options.name) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
       { disableLogger: true }
     ).pipe(Layer.provide(NodeHttpServer.layer(() => nativeServer, { ...address, disablePreemptiveShutdown: true })))
     yield* Layer.build(server)

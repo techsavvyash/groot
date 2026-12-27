@@ -74,7 +74,7 @@ function readAccessKind(root: string): "none" | "other" | "heimdall" {
   if (ts.isCallExpression(policy) && ts.isPropertyAccessExpression(policy.expression) &&
       !policy.questionDotToken && !policy.expression.questionDotToken &&
       ts.isIdentifier(policy.expression.expression) && runtimeImport(policy.expression.expression, "Access") &&
-      ["heimdall", "heimdallWithBackend"].includes(policy.expression.name.text) &&
+      ["heimdall", "heimdallWithBackend", "heimdallEffect"].includes(policy.expression.name.text) &&
       policy.arguments.length === 2 && policy.arguments.every(argument => !ts.isSpreadElement(argument))) return "heimdall"
   if (ts.isIdentifier(policy) && policy.text === "undefined" && !checker.getSymbolAtLocation(policy)?.valueDeclaration) return "none"
   throw new Error("application access requires an explicit policy object or constant")

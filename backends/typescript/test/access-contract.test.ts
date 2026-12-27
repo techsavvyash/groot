@@ -19,6 +19,18 @@ test("recognizes trusted Heimdall policy factories and existing explicit policie
     throw Error("never execute source")`)
   assert.equal(readProtectedAccess(root),true)
   assert.equal(readHeimdallAccess(root),true)
+  app(`import { Groot as G, Access as Auth } from "@groot/typescript-runtime";
+    export const Application = G.application({access:Auth.heimdallEffect(makeHeimdall(), options)});
+    throw Error("never execute application")`)
+  assert.equal(readProtectedAccess(root),true)
+  assert.equal(readHeimdallAccess(root),true)
+  put("src/bootstrap/access.ts",`import { Access as Auth } from "@groot/typescript-runtime";
+    export const policy = Auth.heimdallEffect(makeHeimdall(), options);
+    throw Error("never execute policy")`)
+  app(`import { Groot } from "@groot/typescript-runtime"; import { policy as configured } from "./access.js";
+    export const Application = Groot.application({access:configured})`)
+  assert.equal(readProtectedAccess(root),true)
+  assert.equal(readHeimdallAccess(root),true)
   put("src/bootstrap/access.ts",`import { Access as Auth } from "@groot/typescript-runtime";
     export const policy = Auth.heimdallWithBackend(backend, options);
     throw Error("never execute policy")`)
@@ -44,6 +56,10 @@ test("rejects impostor or dynamically selected policies", () => fixture((root,pu
     `import { Groot, type Access } from "@groot/typescript-runtime"; export const Application = Groot.application({access:Access.heimdall(client, options)})`,
     `import { Groot, Access } from "@groot/typescript-runtime"; export let Application = Groot.application({access:Access.heimdall(client, options)})`,
     `import { Groot, Access } from "@groot/typescript-runtime"; export const Application = Groot.application({access:Access.heimdall(...args)})`,
+    `import { Groot, Access } from "@groot/typescript-runtime"; export const Application = Groot.application({access:Access.heimdallEffect(client)})`,
+    `import { Groot, Access } from "@groot/typescript-runtime"; export const Application = Groot.application({access:Access.heimdallEffect(client, options, extra)})`,
+    `import { Groot, Access } from "@groot/typescript-runtime"; export const Application = Groot.application({access:Access.heimdallEffect(...args)})`,
+    `import { Groot } from "@groot/typescript-runtime"; const Access = {heimdallEffect(){return {}}}; export const Application = Groot.application({access:Access.heimdallEffect(client, options)})`,
     `import { Groot } from "@groot/typescript-runtime"; export const Application = Groot.application({access:choosePolicy()})`,
     `import { Groot } from "@groot/typescript-runtime"; export const Application = Groot.application({access:{}, ...dynamic})`,
     `import { Groot } from "@groot/typescript-runtime"; export const Application = Groot.application({[dynamic]:{}})`,

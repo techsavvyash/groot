@@ -1,5 +1,6 @@
 """Protect fresh Go and Effect Books scaffolds with the official Heimdall test SDKs."""
 import argparse
+from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -51,8 +52,39 @@ def request(addr, path, expected, bearer=None, body=None, headers=()):
         conn.close()
 
 
+@contextmanager
+def scoped_host(command, language, env, stdio=False):
+    """Each Effect host shares one client until its last request has finished."""
+    if language != "typescript":
+        with host(command, env, stdio=stdio) as endpoint:
+            yield endpoint
+        return
+    with TemporaryDirectory(prefix="groot-scope-") as tmp:
+        log = Path(tmp) / "client.log"
+        with host(command, {**env, "BOOKS_TEST_SCOPE_LOG": str(log)}, stdio=stdio) as endpoint:
+            yield endpoint
+            assert log.read_text().splitlines() == ["open"], "expected one live Heimdall client"
+        assert log.read_text().splitlines() == ["open", "close"], "Heimdall client outlived its host"
+
+
+def verify_failed_startup(command):
+    """A failed client must release its resources without exposing the SDK error."""
+    with TemporaryDirectory(prefix="groot-setup-") as tmp:
+        log = Path(tmp) / "client.log"
+        env = {"PATH": "/usr/bin:/bin", "GROOT_ADDR": "127.0.0.1:0",
+               "BOOKS_TEST_FAILURE": "setup", "BOOKS_TEST_SCOPE_LOG": str(log)}
+        result = subprocess.run(command, cwd=command[-1].parent, env=env,
+                                capture_output=True, timeout=15)
+        output = result.stdout + result.stderr
+        assert result.returncode != 0 and b"Heimdall access initialization failed" in output
+        assert b"private-value" not in output and b"Listening on" not in output
+        assert log.read_text().splitlines() == ["open", "close"]
+
+
 def verify_host(command, tools, language):
-    with host(command, {}) as addr:
+    if language == "typescript":
+        verify_failed_startup(command)
+    with scoped_host(command, language, {}) as addr:
         request(addr, "/openapi.json", 404, "owner")
         assert request(addr, PLANS, 401)["code"] == "groot.unauthenticated"
         assert request(addr, PLANS, 401, "private-value")["code"] == "groot.unauthenticated"
@@ -104,7 +136,7 @@ def verify_host(command, tools, language):
         assert client.rpc("tools/list")["tools"] == []
         denied = client.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
         assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.forbidden", denied
-    with host(command, {"BOOKS_TEST_STDIO": "mcp-owner"}, stdio=True) as proc:
+    with scoped_host(command, language, {"BOOKS_TEST_STDIO": "mcp-owner"}, stdio=True) as proc:
         client = MCP(proc)
         assert client.rpc("tools/list")["tools"] == tools
         client.plan(12, 10000, 3, [38000] * 3)
@@ -186,10 +218,20 @@ def install_policy(project, language, env):
         config.write_text(json.dumps(settings))
         text = 'import { policy } from "./access.js"\n' + text
         before, after = "Groot.application({", "Groot.application({ access: policy,"
-        setup = ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", SDK]
+        setup = ["npm", "install", "--strict-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", SDK]
     assert text.count(before) == 1
     app.write_text(text.replace(before, after))
     subprocess.run(setup, cwd=project, env=env, check=True)
+    if not go:
+        # The 0.6.0 SDK resolved a second, incompatible Effect from its own tree.
+        subprocess.run(["node", "--input-type=module", "-e", """
+            import { strictEqual } from "node:assert"
+            import { createRequire } from "node:module"
+            const sdk = createRequire(import.meta.resolve("@techsavvyash/heimdall-sdk/effect"))
+            const host = createRequire(import.meta.resolve("@groot/typescript-runtime"))
+            strictEqual(sdk.resolve("effect"), host.resolve("effect"))
+            strictEqual(sdk.resolve("effect"), createRequire(import.meta.url).resolve("effect"))
+        """], cwd=project, env=env, check=True)
     return mapping
 
 

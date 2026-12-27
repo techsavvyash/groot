@@ -18,7 +18,7 @@ Each checked item describes a tested scenario. Earlier revisions show the progre
 - [Storage, reliability and recovery](https://github.com/techsavvyash/groot/issues/10)
 - [Books developer experience and language parity](https://github.com/techsavvyash/groot/issues/11)
 - [IR stability and fuzz testing](https://github.com/techsavvyash/groot/issues/12)
-- [Heimdall authentication and authorization](https://github.com/techsavvyash/groot/issues/13)
+- [Heimdall authentication and authorization](https://github.com/techsavvyash/groot/issues/13) and [scoped Effect integration](https://github.com/techsavvyash/groot/issues/14)
 
 ## Which design applies?
 
@@ -52,7 +52,7 @@ python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
 
 Add `--postgres` to check that denied callers cannot observe a catalog outage through HTTP or MCP. The test uses a disposable database and verifies that existing authorized sessions recover. This check runs automatically when PostgreSQL verification is enabled.
 
-The test maps five canonical operations to four product permissions. It checks that missing entries stop a build, an unauthorized dependency hides a tool, and provider outages surface as errors. It starts detached applications using the [Go](https://github.com/techsavvyash/groot/tree/main/runtimes/go/access/heimdall) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/heimdall-access.test.ts) adapters with the official SDK fixtures. The release suite also exercises session ownership, rotating stdio credentials and cancellation.
+The test maps five canonical operations to four product permissions. It checks that missing entries stop a build, an unauthorized dependency hides a tool, and provider outages surface as errors. It starts detached applications using the [Go](https://github.com/techsavvyash/groot/tree/main/runtimes/go/access/heimdall) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/heimdall-effect.test.ts) adapters with the official SDK fixtures. In TypeScript it verifies that the SDK and application share one Effect installation and that a host releases its client on both shutdown and failed startup. The release suite also exercises session ownership, rotating stdio credentials and cancellation.
 
 ## Run IR fuzzing
 

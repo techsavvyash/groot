@@ -24,7 +24,7 @@ These are example grants from the [Books test manifest](https://github.com/techs
 python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
 ```
 
-The [smoke test](https://github.com/techsavvyash/groot/blob/main/tests/heimdall/check.py) creates fresh Go and Effect projects, adds the official in-memory SDK fixtures and launches the packaged services outside the source directories. It exercises HTTP, MCP over HTTP and stdio. It also tries a missing permission, a mismatched workspace, two sessions for the same user, and unavailable audit and permission services. To simulate revocation, the fixture allows discovery and then denies `plan.split` on the same MCP connection. The next call fails and the tool disappears from the next listing. The test needs no live identity system. Labels such as `owner` work only in the test fixtures.
+The [smoke test](https://github.com/techsavvyash/groot/blob/main/tests/heimdall/check.py) creates fresh Go and Effect projects, adds the official in-memory SDK fixtures and launches the packaged services outside the source directories. It exercises HTTP, MCP over HTTP and stdio. It also tries a missing permission, a mismatched workspace, two sessions for the same user, and unavailable audit and permission services. To simulate revocation, the fixture allows discovery and then denies `plan.split` on the same MCP connection. The next call fails and the tool disappears from the next listing. The TypeScript exercise adapts the SDK’s Promise-only test fixture to the scoped Effect interface. It checks that one client serves multiple requests, that shutdown releases it and that a startup failure releases resources without exposing the underlying error. The test needs no live identity system. Labels such as `owner` work only in the test fixtures.
 
 With PostgreSQL server tools on your path, append `--postgres` to the command. This starts a temporary server on a private socket, applies the Books migration and tests each service with a read-only role. When the catalog becomes unavailable, an authorized caller sees `invoices.plan_store_unavailable`. Anonymous callers still receive 401 and callers without the grant still receive 403. The exercise verifies recovery on the same MCP session and removes the temporary database.
 
@@ -74,7 +74,7 @@ The conventional bootstrap file opts the project into **GRT307**. Groot checks f
 
 ## Supply the client
 
-Use the [paired Heimdall SDK release](https://github.com/techsavvyash/heimdall/releases/tag/sdk%2Fgo%2Fv0.6.0) and its [bound identity setup](https://github.com/techsavvyash/heimdall/blob/4221f8aa502ac80dd53bfaaf80d75afdd6d2888a/docs/content/guides/v06-identity.md). The product backend creates one client with the deployment configuration, product manifest, session store and identity settings. It owns the client's lifetime and database pool. Keep provider secrets, session encryption keys and handles outside source control. Configure a trusted client ID and workspace for this policy. Replace `web` and `north` below with the values for your deployment.
+Use the [paired Heimdall SDK release](https://github.com/techsavvyash/heimdall/releases/tag/sdk/go/v0.6.1) and its [bound identity setup](https://github.com/techsavvyash/heimdall/blob/07440feb65d80ad2e8b540343f9a5b1e622e7cac/docs/content/guides/v06-identity.md). Your product provides the deployment configuration, product manifest, session store and identity settings. It owns its database pool. In Go, initialize the client in your bootstrap package. In Effect, let the Groot host acquire and release the client. Keep provider secrets, session encryption keys and handles outside source control. Configure a trusted client ID and workspace for this policy. Replace `web` and `north` below with the values for your deployment.
 
 For separate MCP credentials, add `MCPClientID: "tools"` in Go or `mcpClientId: "tools"` in TypeScript. This selects a second registered client for MCP over HTTP and stdio. HTTP keeps using `web`. Without the override, both transports use the default client. Groot chooses the client from its transport configuration. A caller cannot switch clients by supplying a header.
 
@@ -83,7 +83,7 @@ For separate MCP credentials, add `MCPClientID: "tools"` in Go or `mcpClientId: 
 Add the SDK to your service module.
 
 ```sh
-go get github.com/techsavvyash/heimdall/sdk/go@v0.6.0
+go get github.com/techsavvyash/heimdall/sdk/go@v0.6.1
 ```
 
 Create `internal/bootstrap/access.go`. This example assumes the bootstrap package already initializes `client` as a `*heimdall.Client` with bound sessions enabled.
@@ -116,27 +116,34 @@ Add `Access: policy,` to the existing `groot.Application` in `internal/bootstrap
 
 ### Effect TypeScript
 
-Install the SDK in the service and commit the resulting lockfile.
+Install the [0.6.1 release](https://github.com/techsavvyash/heimdall/releases/tag/sdk/go/v0.6.1) in the service and commit its lockfile. The SDK shares the application's Effect installation. Groot uses 4.2.2, which satisfies the SDK's peer range of `>=4.1.4 <4.3.0`.
 
 ```sh
-npm install --ignore-scripts https://github.com/techsavvyash/heimdall/releases/download/sdk/go/v0.6.0/techsavvyash-heimdall-sdk-0.6.0.tgz
+npm install --strict-peer-deps --ignore-scripts https://github.com/techsavvyash/heimdall/releases/download/sdk/go/v0.6.1/techsavvyash-heimdall-sdk-0.6.1.tgz
+npm ls effect
 ```
 
-Enable `"resolveJsonModule": true` under `compilerOptions` in `tsconfig.json`. In `src/bootstrap/access.ts`, import your product's initialized Promise client from its bootstrap module.
+Enable `"resolveJsonModule": true` under `compilerOptions` in `tsconfig.json`. Have your product's `src/bootstrap/identity.ts` export the deployment and manifest as JSON strings and the SDK's `RuntimeOptions` with bound identity enabled. Keep the SDK and provider configuration in bootstrap.
+
+Create `src/bootstrap/access.ts`.
 
 ```ts
 import { Access } from "@groot/typescript-runtime"
-import { client } from "./identity.js"
+import { makeHeimdall } from "@techsavvyash/heimdall-sdk/effect"
+import { configJSON, manifestJSON, runtimeOptions } from "./identity.js"
 import permissions from "./heimdall.permissions.json" with { type: "json" }
 
-export const policy = Access.heimdall(client, {
-  clientId: "web",
-  workspace: "north",
-  permissions,
-})
+export const policy = Access.heimdallEffect(
+  makeHeimdall(configJSON, manifestJSON, runtimeOptions),
+  { clientId: "web", workspace: "north", permissions },
+)
 ```
 
-In `src/bootstrap/application.ts`, import `{ policy }` from `"./access.js"` and set `access: policy` inside `Groot.application({...})`. The adapter wraps SDK calls in cancellable Effects and forwards an abort signal. Handlers can read `Access.Current`. The service's Effect version stays independent of the [0.6.0 SDK's nested Effect dependency](https://github.com/techsavvyash/heimdall/issues/99).
+In `src/bootstrap/application.ts`, import `{ policy }` from `"./access.js"` and set `access: policy` in `Groot.application({...})`. Handlers can read the verified subject and workspace through `Access.Current`.
+
+`makeHeimdall` describes how to acquire the client. Groot runs it once per host, resolves the configured workspace and shares the client across HTTP and MCP. Each request still checks its own session and permissions. Startup fails before serving if the SDK cannot initialize or has no bound authentication method. On shutdown, Groot closes the client's scope. The stdio host owns its own scope.
+
+**Upgrading an existing application.** If your bootstrap already owns a Promise client, keep `Access.heimdall(client, options)`. It still forwards cancellation to the SDK. To move client ownership to Groot, pass the unexecuted `makeHeimdall(...)` Effect to `Access.heimdallEffect`. The permission map, handlers and business code stay the same.
 
 ## Verify before serving
 
@@ -164,7 +171,7 @@ Use short-lived test sessions supplied by your test harness. Keep them out of sh
 
 1. The trusted backend supplies `Authorization: Bearer <opaque Heimdall session handle>` over TLS. Keep browser sessions in the backend or a secure HttpOnly cookie. The Groot adapter reads the authorization header. A browser integration needs a trusted backend to bridge its session to this header. Never put handles in URLs, logs or a checked-in example.
 2. Groot authenticates the handle against the configured client on each request. Provider access tokens, ID tokens and MCP session IDs cannot substitute for the handle. The adapter requests no idle renewal. The product owns sign-in, refresh and logout.
-3. The configured workspace is authoritative. A conflicting, blank or repeated `X-Groot-Workspace` header is rejected. Heimdall checks [current workspace authority and the client's permissions](https://github.com/techsavvyash/heimdall/blob/4221f8aa502ac80dd53bfaaf80d75afdd6d2888a/docs/content/guides/v06-decisions.md) for each required operation. A workspace grant alone cannot establish access to a particular invoice. Enforce record-specific rules in the relevant application operation.
+3. The configured workspace is authoritative. A conflicting, blank or repeated `X-Groot-Workspace` header is rejected. Heimdall checks [current workspace authority and the client's permissions](https://github.com/techsavvyash/heimdall/blob/07440feb65d80ad2e8b540343f9a5b1e622e7cac/docs/content/guides/v06-decisions.md) for each required operation. A workspace grant alone cannot establish access to a particular invoice. Enforce record-specific rules in the relevant application operation.
 4. Pass the verified subject and workspace needed for business rules through an application-owned input. The SDK actor and credentials stay private to the adapter.
 
 | Outcome | HTTP response | MCP discovery after admission |
