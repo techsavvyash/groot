@@ -2,6 +2,7 @@ package migration
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -15,7 +16,9 @@ func classifySQL(sql string) (bool, error) {
 		return false, errors.New("migration contains no statements")
 	}
 	review := false
-	for _, words := range statements {
+	created := map[string]bool{}
+	for _, statement := range statements {
+		words := statement.words
 		switch words[0] {
 		case "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE", "PREPARE",
 			"COPY", "VACUUM", "SET", "RESET", "DISCARD":
@@ -24,9 +27,43 @@ func classifySQL(sql string) (bool, error) {
 		if len(words) > 1 && (words[0] == "CREATE" || words[0] == "DROP" || words[0] == "REINDEX") && slices.Contains(words, "CONCURRENTLY") {
 			return false, errors.New("concurrent DDL is incompatible with managed transactions")
 		}
-		review = review || !additive(words)
+		if additive(words) {
+			if m := createFreshTable.FindStringSubmatch(statement.sql); m != nil {
+				created[strings.ToLower(m[1])] = true
+			}
+			continue
+		}
+		if words[0] == "INSERT" {
+			if m := seedFreshTable.FindStringSubmatch(statement.sql); m != nil && created[strings.ToLower(m[1])] {
+				continue
+			}
+		}
+		review = true
 	}
 	return review, nil
+}
+
+// A table created unconditionally in this migration cannot contain existing
+// rows. Recognize only plain, unqualified names and literal VALUES. In
+// particular IF NOT EXISTS, casts, calls, upserts and queries need review.
+// Matching the original statement is essential: the word scanner discards
+// punctuation, quoted identifiers and strings.
+const (
+	sqlName     = `[a-zA-Z_][a-zA-Z_0-9]{0,62}`
+	seedLiteral = `(?:[+-]?[0-9]+(?:\.[0-9]+)?|'(?:[^']|'')*'|(?i:TRUE|FALSE|NULL))`
+	seedRow     = `\(\s*` + seedLiteral + `(?:\s*,\s*` + seedLiteral + `)*\s*\)`
+)
+
+var (
+	createFreshTable = regexp.MustCompile(`^\s*(?i:CREATE\s+TABLE)\s+(` + sqlName + `)\s*\(`)
+	seedFreshTable   = regexp.MustCompile(`^\s*(?i:INSERT\s+INTO)\s+(` + sqlName + `)\s*` +
+		`(?:\(\s*` + sqlName + `(?:\s*,\s*` + sqlName + `)*\s*\)\s*)?` +
+		`(?i:VALUES)\s*` + seedRow + `(?:\s*,\s*` + seedRow + `)*\s*$`)
+)
+
+type sqlStatement struct {
+	words []string
+	sql   string
 }
 
 func additive(words []string) bool {
@@ -63,16 +100,18 @@ func additive(words []string) bool {
 
 // Recognize statement boundaries without treating literals, dollar-quoted blocks,
 // escaped strings, identifier quotes or nested comments as executable SQL.
-func scanStatements(sql string) ([][]string, error) {
-	var result [][]string
+func scanStatements(sql string) ([]sqlStatement, error) {
+	var result []sqlStatement
 	var words []string
 	other := false
-	flush := func() {
+	start := 0
+	flush := func(end int) {
 		if len(words) > 0 {
-			result = append(result, words)
+			result = append(result, sqlStatement{words, sql[start:end]})
 		} else if other {
-			result = append(result, []string{"OPAQUE"})
+			result = append(result, sqlStatement{[]string{"OPAQUE"}, sql[start:end]})
 		}
+		start = end + 1
 		words = nil
 		other = false
 	}
@@ -144,9 +183,12 @@ func scanStatements(sql string) ([][]string, error) {
 			}
 			other = true
 		case sql[i] == ';':
-			flush()
+			flush(i)
 			i++
 		case identifierByte(sql[i]):
+			if len(words) == 0 && !other {
+				start = i
+			}
 			begin := i
 			for i < len(sql) && identifierByte(sql[i]) {
 				i++
@@ -159,7 +201,7 @@ func scanStatements(sql string) ([][]string, error) {
 			i++
 		}
 	}
-	flush()
+	flush(len(sql))
 	return result, nil
 }
 

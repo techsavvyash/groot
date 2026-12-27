@@ -85,7 +85,7 @@ func TestPostgresMigrationsConcurrentImmutableAndAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	writeMigration(t, root, "migrations/005_create.sql", "CREATE TABLE items (id bigint PRIMARY KEY);")
+	writeMigration(t, root, "migrations/005_create.sql", "CREATE TABLE items (id bigint PRIMARY KEY); INSERT INTO items (id) VALUES (1), (3);")
 	plan, err := Build(root, "shop", "go", "migration_shop")
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +129,10 @@ func TestPostgresMigrationsConcurrentImmutableAndAtomic(t *testing.T) {
 		if err := <-results; err != nil {
 			t.Fatal(err)
 		}
+	}
+	var seeded int
+	if err := connection.QueryRow(ctx, "SELECT COUNT(*) FROM migration_shop.items WHERE id IN (1, 3)").Scan(&seeded); err != nil || seeded != 2 {
+		t.Fatalf("seed rows after concurrent apply: %d (%v)", seeded, err)
 	}
 	status, err = PostgreSQL(ctx, plan, dsn, false, ApplyOptions{})
 	if err != nil || len(status.Pending) != 0 || len(status.Applied) != 1 {
