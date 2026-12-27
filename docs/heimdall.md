@@ -26,6 +26,8 @@ python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
 
 The [smoke test](https://github.com/techsavvyash/groot/blob/main/tests/heimdall/check.py) creates fresh Go and Effect projects, adds the official in-memory SDK fixtures and launches the packaged services outside the source directories. It exercises HTTP, MCP over HTTP and stdio. It also tries a missing permission, a mismatched workspace, two sessions for the same user, and unavailable audit and permission services. To simulate revocation, the fixture allows discovery and then denies `plan.split` on the same MCP connection. The next call fails and the tool disappears from the next listing. The test needs no live identity system. Labels such as `owner` work only in the test fixtures.
 
+With PostgreSQL server tools on your path, append `--postgres` to the command. This starts a temporary server on a private socket, applies the Books migration and tests each service with a read-only role. When the catalog becomes unavailable, an authorized caller sees `invoices.plan_store_unavailable`. Anonymous callers still receive 401 and callers without the grant still receive 403. The exercise verifies recovery on the same MCP session and removes the temporary database.
+
 ## Upgrade an existing application
 
 Generated projects pin their runtime. Before adding the adapter, [update that runtime](quickstart.md#upgrade-a-pinned-runtime) with the current CLI. Review `groot runtime update --dry-run --json` and use the returned plan ID with `groot runtime update --expect ID`. Reinstall TypeScript dependencies with `npm ci`, then run `groot wire` and `groot check`.

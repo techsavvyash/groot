@@ -50,6 +50,8 @@ The published check fetches a fresh GitHub clone, verifies the selected revision
 python3 tests/heimdall/check.py --cli "$(command -v groot)" --installed
 ```
 
+Add `--postgres` to check that denied callers cannot observe a catalog outage through HTTP or MCP. The test uses a disposable database and verifies that existing authorized sessions recover. This check runs automatically when PostgreSQL verification is enabled.
+
 The test maps five canonical operations to four product permissions. It checks that missing entries stop a build, an unauthorized dependency hides a tool, and provider outages surface as errors. It starts detached applications using the [Go](https://github.com/techsavvyash/groot/tree/main/runtimes/go/access/heimdall) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/heimdall-access.test.ts) adapters with the official SDK fixtures. The release suite also exercises session ownership, rotating stdio credentials and cancellation.
 
 ## Run IR fuzzing

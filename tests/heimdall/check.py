@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent / "books"))
 sys.dont_write_bytecode = True
-from parity import host, MCP, PLANS, PREVIEW, TOOL
+from parity import host, MCP, PLANS, PREVIEW, STORE, TOOL
 
 PERMISSIONS = json.loads((HERE / "permissions.json").read_text())
 SDK = json.loads((ROOT / "package.json").read_text())["devDependencies"]["@techsavvyash/heimdall-sdk"]
@@ -110,6 +110,61 @@ def verify_host(command, tools, language):
         client.plan(12, 10000, 3, [38000] * 3)
 
 
+def verify_postgres(cli, project, command, test_env):
+    """Check access before storage and distinguish dependency failures."""
+    sys.path.insert(0, str(HERE.parent / "storage"))
+    from postgres import Postgres
+
+    initdb = shutil.which("initdb", path=os.environ.get("GROOT_PG_BINDIR"))
+    if not initdb:
+        raise SystemExit("--postgres requires the PostgreSQL server tools")
+    with TemporaryDirectory(prefix="grpg-", dir="/tmp") as tmp, Postgres(Path(tmp), Path(initdb).parent) as db:
+        admin = db.env["GROOT_TEST_POSTGRES"]
+        migration_env = {k: v for k, v in test_env.items() if not k.startswith("BOOKS_")}
+        migration_env["GROOT_MIGRATION_DSN"] = admin
+
+        def migrate(action, *extra):
+            return json.loads(subprocess.check_output(
+                [cli, "migrate", action, "--schema", "public", "--json", *extra],
+                cwd=project, env=migration_env, timeout=90))
+
+        plan = migrate("plan")
+        assert not any(step["requiresDestructiveReview"] for step in plan["migrations"])
+        migrate("apply", "--expect", plan["id"])
+        assert not migrate("verify")["pending"]
+        db.sql("CREATE ROLE books_reader LOGIN; GRANT SELECT ON invoices_payment_plans TO books_reader")
+        reader = admin.replace("groot_test@", "books_reader@")
+        assert reader != admin
+        subprocess.run([cli, "test", "--provider", "invoices/catalog=postgres"], cwd=project,
+                       env={**test_env, "GROOT_TEST_POSTGRES": reader}, timeout=420, check=True)
+        settings = {"GROOT_INVOICES__CATALOG__PROVIDER": "postgres",
+                    "GROOT_INVOICES__POSTGRES__DSN": reader}
+        with host(command, settings) as addr:
+            owner = MCP(addr, {"Authorization": "Bearer mcp-owner"})
+            reviewer = MCP(addr, {"Authorization": "Bearer mcp-reviewer"})
+            assert request(addr, PLANS, 200, "owner") == {"counts": [1, 3]}
+            assert reviewer.rpc("tools/list")["tools"] == []
+            owner.plan(12, 10000, 3, [38000] * 3)
+            # Only the disposable catalog is interrupted. A caller without
+            # access must still get a denial, never the store's availability.
+            db.sql("ALTER TABLE invoices_payment_plans RENAME TO unavailable")
+            try:
+                assert request(addr, PLANS, 401)["code"] == "groot.unauthenticated"
+                assert request(addr, PLANS, 403, "reader")["code"] == "groot.forbidden"
+                assert request(addr, PLANS, 503, "owner")["code"] == STORE
+                denied = reviewer.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
+                assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.forbidden"
+                owner.plan(1, 101, 2, STORE)
+                invoice = request(addr, PREVIEW, 200, "reader", {"quantity": 1, "unit_price_paise": 101})
+                assert invoice["total_paise"] == 101
+            finally:
+                db.sql("ALTER TABLE unavailable RENAME TO invoices_payment_plans")
+            assert request(addr, PLANS, 200, "owner") == {"counts": [1, 3]}
+            owner.plan(12, 10000, 3, [38000] * 3)
+        with host(command, {**settings, "BOOKS_TEST_STDIO": "mcp-owner"}, stdio=True) as proc:
+            MCP(proc).plan(12, 10000, 3, [38000] * 3)
+
+
 def install_policy(project, language, env):
     go = language == "go"
     bootstrap = project / ("internal/bootstrap" if go else "src/bootstrap")
@@ -138,7 +193,7 @@ def install_policy(project, language, env):
     return mapping
 
 
-def verify(cli, root, language, installed):
+def verify(cli, root, language, installed, postgres):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "BOOKS_", "PG"))}
     env.update(GOWORK="off", BOOKS_STATIC_ONLY="1")
     if not installed:
@@ -208,17 +263,21 @@ def verify(cli, root, language, installed):
         command.insert(0, Path(shutil.which("node")).resolve())
     verify_host(command, tools, language)
     print(f"Books {language} passed Heimdall operation checks, static contracts, native tests, detached HTTP, MCP and stdio", flush=True)
+    if postgres:
+        verify_postgres(cli, project, command, test_env)
+        print(f"Books {language} passed protected PostgreSQL outage and recovery checks", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--installed", action="store_true", help="Use the installed toolkit instead of this checkout")
+    parser.add_argument("--postgres", action="store_true", help="Also test access during a disposable PostgreSQL outage")
     parser.add_argument("--language", choices=["go", "typescript", "both"], default="both")
     args = parser.parse_args()
     for language in (["go", "typescript"] if args.language == "both" else [args.language]):
         with TemporaryDirectory(prefix="groot-heimdall-") as scratch:
-            verify(args.cli.resolve(strict=True), Path(scratch), language, args.installed)
+            verify(args.cli.resolve(strict=True), Path(scratch), language, args.installed, args.postgres)
 
 
 if __name__ == "__main__":
