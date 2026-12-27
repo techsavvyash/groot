@@ -96,12 +96,22 @@ def main():
         for target in ("go", "typescript") if args.language == "both" else (args.language,):
             exercise(work, env, *binaries, target)
 
-        if args.published and os.environ.get("GROOT_VERIFY_POSTGRES") == "1":
-            postgres_env = dict(env)
+        if args.published:
+            # Exercise a detached installation, including the shipped template
+            # catalog and its pinned runtimes. No framework checkout is required.
+            published_env = dict(env)
             if "GROOT_PG_BINDIR" in os.environ:
-                postgres_env["GROOT_PG_BINDIR"] = os.environ["GROOT_PG_BINDIR"]
-            print(run(work, postgres_env, sys.executable, ROOT / "tests/storage/generated.py",
-                      "--cli", binaries[-1], "--language", args.language, timeout=900), end="", flush=True)
+                published_env["GROOT_PG_BINDIR"] = os.environ["GROOT_PG_BINDIR"]
+            postgres = os.environ.get("GROOT_VERIFY_POSTGRES") == "1" or "GROOT_PG_BINDIR" in published_env
+            cli_args = ("--cli", binaries[-1], "--language", args.language)
+            if postgres:
+                print(run(work, published_env, sys.executable, ROOT / "tests/storage/generated.py",
+                          *cli_args, timeout=900), end="", flush=True)
+            for script in ("parity", "scaffold", "extensions", "iteration"):
+                extra = ["--postgres"] if postgres and script == "parity" else []
+                print(f"Testing installed Books {script}", flush=True)
+                print(run(work, published_env, sys.executable, ROOT / f"tests/books/{script}.py",
+                          *cli_args, *extra, timeout=1500), end="", flush=True)
 
 
 if __name__ == "__main__":

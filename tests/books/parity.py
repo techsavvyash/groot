@@ -365,8 +365,15 @@ def main():
     languages = ["go", "typescript"] if args.language == "both" else [args.language]
     with TemporaryDirectory(prefix="groot-books-") as work:
         builds = [build(args, Path(work), lang) for lang in languages]
+        commands, projects = zip(*builds)
+        if len(commands) == 2:
+            # Run the developer walkthrough against two hosts concurrently.
+            # The client needs neither checkout-relative dependencies nor credentials.
+            demo = Path(__file__).resolve().parents[2] / "examples/books/compare.mjs"
+            with host(commands[0], {}) as go, host(commands[1], {}) as effect:
+                subprocess.run([shutil.which("node"), demo, go.split(":")[1], effect.split(":")[1]],
+                               cwd=work, check=True, timeout=30)
         if args.postgres:
-            commands, projects = zip(*builds)
             verify_postgres(args.cli, commands, projects)
             print("Books PostgreSQL: seeded catalog, live changes and redacted failures passed")
 

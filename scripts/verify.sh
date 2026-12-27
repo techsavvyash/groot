@@ -63,6 +63,7 @@ python3 tests/delivery/install.py
 python3 tests/delivery/upgrade.py
 node --test tests/storage/typescript/read.test.ts
 (cd tests/storage/go && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
+go build -o "$scratch/groot" ./cmd/groot
 if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -v initdb >/dev/null; then
   python3 tests/storage/recovery.py
   python3 tests/storage/postgres.py -- go test -race -count=1 ./internal/migration
@@ -70,10 +71,11 @@ if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -
   python3 tests/storage/generated.py
   (cd tests/storage/go && GOWORK=off python3 ../postgres.py -- go test -race -count=1 ./...)
   python3 tests/storage/cross.py --language both
+  python3 tests/books/parity.py --cli "$scratch/groot" --projects examples/books --postgres
 else
   echo "PostgreSQL server tools unavailable. Set GROOT_PG_BINDIR or require them with GROOT_VERIFY_POSTGRES=1."
+  python3 tests/books/parity.py --cli "$scratch/groot" --projects examples/books
 fi
-go build -o "$scratch/groot" ./cmd/groot
 
 for language in go typescript; do
   (
