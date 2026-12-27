@@ -110,7 +110,8 @@ func inspect(root string, profile *project.Transports, pattern string) (*reader,
 		r.rows[section] = []row{}
 	}
 	for _, section := range []string{"events", "workflows", "storage", "links", "telemetry"} {
-		r.incomplete[section] = true
+		// Native extraction supplies no inventory for declaration-driven facts.
+		delete(r.rows, section)
 	}
 	for _, def := range definitions {
 		r.definitions[def.Key] = def

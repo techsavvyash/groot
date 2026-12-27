@@ -69,6 +69,8 @@ def portable_lock(root, name):
 def verify_identity(root, manifest, language, name):
     assert manifest["name"] == name and manifest["language"] == language, manifest
     assert manifest["diagnostics"] == [], manifest["diagnostics"]
+    # The reviewed extension adds a fourth operation without defining its workflow.
+    assert "workflows" in manifest["incomplete"], manifest["incomplete"]
     operations = {operation["id"] for operation in manifest["operations"]}
     assert {
         "operation:invoices/preview", "operation:invoices/list-plans", "operation:invoices/preview-plan",

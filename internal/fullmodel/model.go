@@ -80,9 +80,14 @@ func Build(root, name, language string, native map[string]any, definitions []con
 			missing[section] = true
 		}
 	}
-	if err := addAuthored(root, language, model, missing); err != nil {
+	nativeWorkflowInventoryComplete := !slices.ContainsFunc([]string{"hosts", "routes", "tools", "operations"}, func(section string) bool {
+		return missing[section] || explicitIncomplete[section]
+	})
+	coverage := make(coverageClaims)
+	if err := addAuthored(root, language, model, missing, coverage); err != nil {
 		return nil, err
 	}
+	coverage.resolve(model, missing, explicitIncomplete, nativeWorkflowInventoryComplete)
 	projectRuntimeTelemetry(model)
 	incomplete := []string{}
 	for _, section := range sections {
@@ -164,7 +169,7 @@ func sortSection(model row, section string) {
 	})
 }
 
-func addAuthored(dir, language string, model row, missing map[string]bool) error {
+func addAuthored(dir, language string, model row, missing map[string]bool, coverage coverageClaims) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -202,14 +207,14 @@ func addAuthored(dir, language string, model row, missing map[string]bool) error
 		if !file.Exists() {
 			continue
 		}
-		if err := mergeAuthored(model, file.Data, filepath.ToSlash(path), module.Name(), missing); err != nil {
+		if err := mergeAuthored(model, file.Data, filepath.ToSlash(path), module.Name(), missing, coverage); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 	}
 	return nil
 }
 
-func mergeAuthored(model row, data []byte, path, owner string, missing map[string]bool) error {
+func mergeAuthored(model row, data []byte, path, owner string, missing map[string]bool, coverage coverageClaims) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil || len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
@@ -229,6 +234,12 @@ func mergeAuthored(model row, data []byte, path, owner string, missing map[strin
 		return errors.New("authored model version must be 2")
 	}
 	delete(authored, "version")
+	if claimed, present := authored["covers"]; present {
+		if err := coverage.record(model, authored, owner, claimed); err != nil {
+			return err
+		}
+		delete(authored, "covers")
+	}
 	for key := range authored {
 		if !slices.Contains(authoredSections, key) {
 			return errors.New("unsupported authored model section")
@@ -296,7 +307,9 @@ func mergeAuthored(model row, data []byte, path, owner string, missing map[strin
 			native = append(native, fields)
 		}
 		model[section] = native
-		delete(missing, section)
+		if !slices.Contains(coverageSections, section) {
+			delete(missing, section)
+		}
 	}
 	return nil
 }

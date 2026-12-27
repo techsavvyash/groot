@@ -30,6 +30,8 @@ MESSAGES = {
 def check_ir(ir):
     assert ir["irVersion"] == "2.0"
     assert not ir["diagnostics"], ir["diagnostics"]
+    assert not ir["incomplete"], ir["incomplete"]
+    assert "covers" not in ir and all("covers" not in module for module in ir["modules"])
     operations = {op["id"]: set(op["portIds"]) for op in ir["operations"]}
     preview, listing, split = ["port:invoices/inbound/" + p for p in ("Preview", "PlanLister", "PlanSplitter")]
     assert operations["operation:invoices/preview"] == {preview}, operations

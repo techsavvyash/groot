@@ -1,4 +1,5 @@
 import { nativeTransports } from "./native-transports.ts"
+import { parseBootstrap } from "./application-bootstrap.ts"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -8,6 +9,24 @@ import { inspect } from "./inspect.ts"
 import { nativeTypes, standardWireTypes } from "./model-types.ts"
 import { projectTransportSchemas } from "./schema-projection.ts"
 import { checkUncatalogedTaggedFailures, readFaultCatalog } from "./fault-catalog.ts"
+
+// The generated bootstrap can remain on disk after a developer replaced or
+// removed the entry point. Its presence alone says nothing about live routes.
+function loadsComposition(source: ts.SourceFile | undefined): boolean {
+  if (!source) return false
+  const relative = "./bootstrap/composition.generated.js"
+  return source.statements.some(statement => {
+    if (ts.isImportDeclaration(statement)) {
+      return !statement.importClause && ts.isStringLiteral(statement.moduleSpecifier) &&
+        statement.moduleSpecifier.text === relative
+    }
+    if (!ts.isExpressionStatement(statement) || !ts.isAwaitExpression(statement.expression)) return false
+    const call = statement.expression.expression
+    if (!ts.isCallExpression(call) || call.expression.kind !== ts.SyntaxKind.ImportKeyword) return false
+    const specifier = call.arguments[0]
+    return !!specifier && ts.isStringLiteral(specifier) && specifier.text === relative
+  })
+}
 
 /** Project only source evidence into IR 2 sections. Unsupported analyses stay explicit. */
 export function model(root: string) {
@@ -49,8 +68,13 @@ export function model(root: string) {
       })
     }
   const files: string[] = []
+  const nativeFiles: string[] = []
+  const moduleRoot = path.join(root, "src/modules") + path.sep
   function walk(dir: string) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.isFile() && e.name.endsWith(".ts") && (dir + path.sep).startsWith(moduleRoot)) {
+        nativeFiles.push(path.join(dir, e.name))
+      }
       if (e.isDirectory() && !["node_modules", "dist", ".git"].includes(e.name))
         walk(path.join(dir, e.name))
       else if (e.isFile() && (e.name === "module.ts" || e.name === "services.ts" && fs.existsSync(path.join(dir, "module.ts")) && /["']\.\/services(?:\.js|\.ts)?["']/.test(fs.readFileSync(path.join(dir, "module.ts"), "utf8"))))
@@ -272,12 +296,14 @@ export function model(root: string) {
   )
   const types: Record<string, unknown>[] = []
   const nativeHandlerContracts = new Set<string>()
+  const typedHandlerContracts = new Set<string>()
   const operations: Record<string, unknown>[] = [],
     routes: Record<string, unknown>[] = [],
     tools: Record<string, unknown>[] = [],
     requirements: Record<string, unknown>[] = [],
     bindings: Record<string, unknown>[] = []
   const manifest = path.join(root, "groot.yaml")
+  let manifestName: string | undefined
   let httpEnabled = true,
     mcpEnabled = true
   if (fs.existsSync(manifest)) {
@@ -287,14 +313,31 @@ export function model(root: string) {
     if (parsed.errors.length || parsed.warnings.length)
       throw new Error("invalid groot.yaml")
     const data = parsed.toJS() as {
+      name?: string
       transports?: { http?: { enabled?: boolean }; mcp?: { enabled?: boolean } }
     } | null
+    manifestName = data?.name
     httpEnabled = data?.transports?.http?.enabled ?? true
     mcpEnabled = data?.transports?.mcp?.enabled ?? true
     if (typeof httpEnabled !== "boolean" || typeof mcpEnabled !== "boolean")
       throw new Error("invalid transport profile")
   }
   const declarations = nativeTransports(root)
+  const application = path.join(root, "src/bootstrap/application.ts")
+  let knownModules = false
+  if (fs.existsSync(application)) {
+    const bootstrap = parseBootstrap(ts.createSourceFile(
+      application, fs.readFileSync(application, "utf8"), ts.ScriptTarget.Latest, true,
+    ))
+    if (manifestName !== undefined && bootstrap.name !== manifestName) {
+      throw new Error("native TypeScript application name disagrees with groot.yaml")
+    }
+    const moduleFiles = files.filter(file => path.basename(file) === "module.ts")
+    knownModules = bootstrap.name === manifestName &&
+      bootstrap.names.length === graph.modules.length && moduleFiles.length === graph.modules.length &&
+      bootstrap.names.every(name => graph.modules.some(m => m.id === `module:${name}`) &&
+        moduleFiles.includes(path.join(root, "src/modules", name, "module.ts")))
+  }
   const hosts = [
     { id: "host:http", transport: "http", enabled: httpEnabled, evidence: "declared" },
     { id: "host:mcp", transport: "mcp", enabled: mcpEnabled, evidence: "declared" },
@@ -306,6 +349,9 @@ export function model(root: string) {
   const generatedEntry = path.join(root, "src/bootstrap/composition.generated.ts")
   const entry = fs.existsSync(generatedEntry) ? generatedEntry : path.join(root, "src/index.ts")
   const entryRelative = path.relative(root, entry).split(path.sep).join("/")
+  let runnerCount = 0
+  let operationLists = 0
+  let staticOperations = entry === generatedEntry
   if (fs.existsSync(entry)) {
     const source = ts.createSourceFile(
       entry,
@@ -349,8 +395,12 @@ export function model(root: string) {
         node.name.text === "operations" &&
         ts.isArrayLiteralExpression(node.initializer)
       ) {
+        operationLists++
         for (const operation of node.initializer.elements) {
-          if (!ts.isObjectLiteralExpression(operation)) continue
+          if (!ts.isObjectLiteralExpression(operation)) {
+            staticOperations = false
+            continue
+          }
           const feature = property(operation, "feature"),
             name = property(operation, "name"),
             execute = property(operation, "execute")
@@ -361,8 +411,10 @@ export function model(root: string) {
             !ts.isStringLiteral(feature) ||
             !ts.isStringLiteral(name) ||
             !graph.modules.some((m) => m.id === `module:${feature.text}`)
-          )
+          ) {
+            staticOperations = false
             continue
+          }
           // A private service also has a generated composition entry, but
           // cannot be invoked through either transport. Keep its provider
           // and port evidence without inventing a public operation for it.
@@ -432,9 +484,13 @@ export function model(root: string) {
             )
           }
           for (const transport of ["http", "mcp"] as const) {
-            if (!isExposed(transport)) continue
+            if (!isExposed(transport)) {
+              if (!disabled(transport)) staticOperations = false
+              continue
+            }
             const id = `${transport === "http" ? "route" : "tool"}:${feature.text}/${name.text}`
             if (property(operation, "contract") || property(operation, "declaredErrors")) nativeHandlerContracts.add(id)
+            if (property(operation, "contract")) typedHandlerContracts.add(id)
             const common = {
               ...standardWireTypes(`module:${feature.text}`,types),
               id,
@@ -503,9 +559,11 @@ export function model(root: string) {
         ts.isCallExpression(node) &&
         ts.isIdentifier(node.expression) &&
         runNames.has(node.expression.text)
-      )
+      ) {
+        runnerCount++
+        if (!ts.isExpressionStatement(node.parent) || node.parent.parent !== source) staticOperations = false
         for (const arg of node.arguments) visit(arg)
-      else ts.forEachChild(node, findRun)
+      } else ts.forEachChild(node, findRun)
     }
     findRun(source)
   }
@@ -530,6 +588,10 @@ export function model(root: string) {
   const diagnostics: Record<string, unknown>[] = []
   if (familyIncomplete) diagnostics.push({ rule: "groot.family.unsupported", severity: "error", message: "Cannot statically resolve provider family" })
   const configFile = path.join(root, "tsconfig.json")
+  let checkedSources = false
+  let knownPortShapes = false
+  let checkedEntry = false
+  let checkedProviders = 0
   if (fs.existsSync(configFile)) {
     const read = ts.readConfigFile(configFile, ts.sys.readFile)
     if (read.error) throw new Error("invalid TypeScript project configuration")
@@ -541,7 +603,15 @@ export function model(root: string) {
       noEmit: true,
     })
     checkUncatalogedTaggedFailures(root, program, catalogTags)
-    nativeTypes(root,program,ports,modules,types)
+    // A removed adapter can still be imported by the previous composition.
+    // Syntax checks alone cannot detect dangling imports or invalid bindings.
+    checkedSources = knownModules && [application, ...nativeFiles].every(file => !!program.getSourceFile(file)) &&
+      program.getSyntacticDiagnostics().length === 0 && program.getSemanticDiagnostics().length === 0
+    checkedEntry = checkedSources && !!program.getSourceFile(generatedEntry) &&
+      loadsComposition(program.getSourceFile(path.join(root, "src/index.ts")))
+    const shapes = nativeTypes(root,program,ports,modules,types)
+    knownPortShapes = shapes.ports
+    knownModules = checkedSources && shapes.modules
     const checker = program.getTypeChecker()
     for (const module of modules) {
       for (const dependency of module.imports) if (!modules.some(other => other.id === dependency))
@@ -584,6 +654,7 @@ export function model(root: string) {
       )
         continue
       const requirementsType = args[2]!
+      if (!(requirementsType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) checkedProviders++
       const dependencies = requirementsType.isUnion()
         ? requirementsType.types
         : [requirementsType]
@@ -732,28 +803,38 @@ export function model(root: string) {
         : 0
   requirements.sort(sortById)
   bindings.sort(sortById)
-  // Uninspected sections are never presented as complete, even when empty.
-  projectTransportSchemas(root,routes,tools,operations,errors,types,nativeHandlerContracts)
-  const incomplete = [
-    "modules",
-    "ports",
-    "providers",
-    "requirements",
-    "bindings",
-    "families",
-    "types",
-    "operations",
-    "hosts",
-    "routes",
-    "tools",
-    "errors",
-    "events",
-    "workflows",
-    "storage",
-    "links",
-    "telemetry",
-  ]
-  void familyIncomplete
+  projectTransportSchemas(root,routes,tools,operations,errors,types,nativeHandlerContracts,typedHandlerContracts)
+  // Native discovery can certify an inventory only when the application and
+  // generated host agree. A missing declaration is not an empty declaration.
+  const knownHosts = checkedEntry && declarations !== undefined
+  const external = [...routes, ...tools]
+  const knownOperations = knownHosts && declarations.custom.length === 0 &&
+    staticOperations && runnerCount === 1 && operationLists === 1 &&
+    external.length === declarations.registrations.length && declarations.registrations.every(reg => {
+      const id = `${reg.transport === "http" ? "route" : "tool"}:${reg.feature}/${reg.name}`
+      const registered = external.find(record => record.id === id)
+      const address = registered?.[reg.transport === "http" ? "path" : "name"] as { kind?: string } | undefined
+      const consumers = requirements.filter(requirement => requirement.consumerId === id)
+      return (address?.kind === "literal" || address?.kind === "config") &&
+        reg.uses.length === consumers.length && reg.uses.every(port =>
+          consumers.some(requirement => requirement.portId === `port:${reg.feature}/inbound/${port}`))
+    })
+  const checkedGraph = knownModules && checkedSources && !familyIncomplete && !diagnostics.length
+  const knownPorts = checkedGraph && knownPortShapes
+  const knownProviders = checkedGraph && checkedProviders === providers.length
+  const knownRequirements = knownPorts && knownProviders && knownOperations
+  const knownBindings = knownRequirements && requirements.every(requirement =>
+    bindings.filter(binding => binding.requirementId === requirement.id).length === 1)
+  const knownTypes = knownPorts && knownOperations && types.every(type => type.kind !== "unknown")
+  const knownErrors = checkedSources && knownOperations && modules.every(module =>
+    fs.existsSync(path.join(moduleRoot, module.id.slice(7), "errors.ts")))
+  const inventory = {
+    modules: knownModules && checkedSources, ports: knownPorts, providers: knownProviders,
+    requirements: knownRequirements, bindings: knownBindings, families: checkedGraph,
+    types: knownTypes, operations: knownOperations, hosts: knownHosts,
+    routes: knownOperations, tools: knownOperations, errors: knownErrors,
+  }
+  const incomplete = Object.entries(inventory).filter(([, known]) => !known).map(([section]) => section)
   return {
     incomplete,
     modules,
@@ -768,16 +849,12 @@ export function model(root: string) {
     routes,
     tools,
     errors,
-    events: [],
-    workflows: [],
-    storage: [],
-    links: [],
-    telemetry: [],
     diagnostics,
   }
 }
 if (
   process.argv[1] &&
+  fs.existsSync(process.argv[1]) &&
   fs.realpathSync(process.argv[1]) ===
     fs.realpathSync(fileURLToPath(import.meta.url))
 ) {

@@ -300,6 +300,7 @@ export function inspectConfig(root: string): Definition[] {
 }
 if (
   process.argv[1] &&
+  fs.existsSync(process.argv[1]) &&
   fs.realpathSync(process.argv[1]) ===
     fs.realpathSync(fileURLToPath(import.meta.url))
 ) {

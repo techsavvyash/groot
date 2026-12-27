@@ -210,6 +210,24 @@ func (r *reader) fields(module, space string, record *types.Struct) []row {
 				constraints[id] = number
 			}
 		}
+		if space == "huma" || space == "parameters" {
+			listType := fieldType
+			for {
+				pointer, ok := listType.Underlying().(*types.Pointer)
+				if !ok {
+					break
+				}
+				listType = pointer.Elem()
+			}
+			switch listType.Underlying().(type) {
+			case *types.Array, *types.Slice:
+				for _, key := range []struct{ tag, constraint string }{{"minItems", "minLength"}, {"maxItems", "maxLength"}} {
+					if number, err := strconv.ParseInt(tag.Get(key.tag), 10, 64); err == nil && number >= 0 {
+						constraints[key.constraint] = number
+					}
+				}
+			}
+		}
 		if pattern := tag.Get("pattern"); pattern != "" {
 			constraints["pattern"] = pattern
 		}

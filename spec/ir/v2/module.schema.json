@@ -12,6 +12,20 @@
     "version": {
       "const": 2
     },
+    "covers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "events",
+          "links",
+          "storage",
+          "telemetry",
+          "workflows"
+        ]
+      }
+    },
     "types": {
       "type": "array",
       "items": {
@@ -207,6 +221,103 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "covers"
+        ],
+        "properties": {
+          "covers": {
+            "contains": {
+              "const": "events"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "events"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "covers"
+        ],
+        "properties": {
+          "covers": {
+            "contains": {
+              "const": "links"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "links"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "covers"
+        ],
+        "properties": {
+          "covers": {
+            "contains": {
+              "const": "storage"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "storage"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "covers"
+        ],
+        "properties": {
+          "covers": {
+            "contains": {
+              "const": "telemetry"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "telemetry"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "covers"
+        ],
+        "properties": {
+          "covers": {
+            "contains": {
+              "const": "workflows"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "workflows"
+        ]
+      }
+    }
+  ],
   "$defs": {
     "declaration": {
       "type": "object",

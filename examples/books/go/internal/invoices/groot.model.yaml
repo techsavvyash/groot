@@ -1,4 +1,5 @@
 version: 2
+covers: [events, links, storage, telemetry, workflows]
 # The module performs no writes, publishes no events and calls no remote services.
 # The hosts supply Groot's standard duration metric and operation span.
 events: []

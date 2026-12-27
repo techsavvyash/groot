@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2] / "spec"
 BASE = ROOT / "ir/v2"
 OUTPUT = BASE / "module.schema.json"
 IR = json.loads((BASE / "application.schema.json").read_text())
+COVERAGE = ("events", "links", "storage", "telemetry", "workflows")
 
 
 def module_schema():
@@ -22,7 +23,19 @@ def module_schema():
         "title": "Groot module facts",
         "description": "Supplement native declarations in groot.model.yaml. Regenerate with python3 tests/model/authoring.py --write.",
         "type": "object", "additionalProperties": False, "required": ["version"],
-        "properties": {"version": {"const": 2}},
+        "properties": {
+            "version": {"const": 2},
+            "covers": {
+                "type": "array", "minItems": 1, "uniqueItems": True,
+                "items": {"enum": list(COVERAGE)},
+            },
+        },
+        "allOf": [
+            {"if": {"required": ["covers"], "properties": {
+                "covers": {"contains": {"const": section}}}},
+             "then": {"required": [section]}}
+            for section in COVERAGE
+        ],
         "$defs": {"declaration": {"type": "object", "not": {"required": ["source"]},
                                   "properties": {"evidence": {"const": "declared"}}}},
     }
@@ -87,9 +100,16 @@ def main():
     registry = Registry().with_resource(IR["$id"], Resource.from_contents(IR))
     module = Draft202012Validator(schema, registry=registry)
     sample = json.loads((ROOT.parent / "tests/model/go.json").read_text())
-    model = {k: sample[k] for k in schema["properties"] if k != "version"}
+    model = {k: sample[k] for k in schema["properties"] if k not in ("version", "covers")}
     model["version"] = 2
     module.validate(model)
+    module.validate({"version": 2, "covers": list(COVERAGE), **{section: [] for section in COVERAGE}})
+    for section in COVERAGE:
+        module.validate({"version": 2, "covers": [section], section: []})
+        assert not module.is_valid({"version": 2, "covers": [section]})
+        assert not module.is_valid({"version": 2, "covers": [section], section: None})
+    for invalid in ([], ["modules"], ["events", "events"], [42], "events"):
+        assert not module.is_valid({"version": 2, "covers": invalid, "events": []})
     for section, child in (("workflows", "steps"), ("types", "fields")):
         parent = next(r for r in model[section] if r.get(child))
         nested = {**parent[child][0], "source": {"file": "fake.go", "line": 7}}

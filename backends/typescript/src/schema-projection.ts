@@ -12,6 +12,7 @@ function addressExpression(expression: StartupString): Row {
 export function projectTransportSchemas(
   root: string, routes: Row[], tools: Row[], operations: Row[], errors: Row[], types: Row[],
   nativeHandlerContracts?: ReadonlySet<string>,
+  typedHandlerContracts?: ReadonlySet<string>,
 ) {
   const reader = new StaticTransportReader(root)
   const registrations = new Set<string>()
@@ -20,6 +21,9 @@ export function projectTransportSchemas(
     const [feature, name] = String(row.operationId).slice(10).split("/")
     if (!feature || !name) throw new Error("invalid native operation identity")
     const native = reader.read(feature, name, transport)
+    if (typedHandlerContracts?.has(String(row.id)) && (!native?.input || !native.output)) {
+      throw new Error(`Missing typed ${transport} contract for ${feature}/${name}. Restore Input and Output in src/modules/${feature}/adapters/inbound/${transport}/${name}.ts and run groot wire.`)
+    }
     if (native && nativeHandlerContracts && !nativeHandlerContracts.has(String(row.id)))
       throw new Error(`Native ${transport} handler for ${feature}/${name} is not registered; declare its capability with --uses`)
     if (native?.input && native.output) {

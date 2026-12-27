@@ -131,6 +131,11 @@ func (c *controller) execute(ctx context.Context,_ *mcp.CallToolRequest,value Re
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, section := range []string{"events", "links", "storage", "telemetry", "workflows"} {
+		if _, present := native[section]; present {
+			t.Fatalf("native model fabricated an empty declaration-only section %s", section)
+		}
+	}
 	definitions, err := declarations.ReadConfig(application)
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +143,9 @@ func (c *controller) execute(ctx context.Context,_ *mcp.CallToolRequest,value Re
 	document, err := fullmodel.Build(application, "shop", "go", native, definitions)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if incomplete := fmt.Sprint(document["incomplete"]); !strings.Contains(incomplete, "workflows") {
+		t.Fatalf("portable model lost the missing native workflow evidence: %s", incomplete)
 	}
 	find := func(section, id string) map[string]any {
 		t.Helper()

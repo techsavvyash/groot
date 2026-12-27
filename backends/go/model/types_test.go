@@ -22,6 +22,23 @@ func TestHumaBodyProjectsPayloadInsteadOfTransportWrapper(t *testing.T) {
 	}
 }
 
+func TestHumaListFieldConstraints(t *testing.T) {
+	item := types.Typ[types.Int64]
+	body := types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, nil, "Counts", types.NewSlice(item), false),
+		types.NewField(token.NoPos, nil, "Fixed", types.NewPointer(types.NewArray(item, 10)), false),
+		types.NewField(token.NoPos, nil, "Name", types.Typ[types.String], false),
+	}, []string{`json:"counts" minItems:"1" maxItems:"120"`, `maxItems:"10"`, `minItems:"2" maxItems:"40"`})
+	reader := reader{types: map[string]row{}}
+	fields := reader.fields("invoices", "huma", body)
+	counts := fields[0]["constraints"].(row)
+	fixed := fields[1]["constraints"].(row)
+	if counts["minLength"] != int64(1) || counts["maxLength"] != int64(120) ||
+		fixed["maxLength"] != int64(10) || fields[2]["constraints"] != nil {
+		t.Fatalf("incorrect projected list constraints: %+v", fields)
+	}
+}
+
 func TestControlParametersAreExcludedFromDomainContracts(t *testing.T) {
 	pkg := types.NewPackage("context", "context")
 	contextType := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Context", nil), types.NewInterfaceType(nil, nil), nil)
