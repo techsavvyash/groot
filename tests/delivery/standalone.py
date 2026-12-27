@@ -95,8 +95,16 @@ def exercise(work, env, cli, language, version):
         call(app, check_env, cli, "build")
         doctor = json.loads(call(app, check_env, cli, "doctor", "--json"))
         assert doctor["valid"] and doctor["cliVersion"] == version["cliVersion"], doctor
-        entrypoint = app / ("dist/app/books" if language == "go" else "dist/app/index.js")
+        manifest = json.loads((app / "dist/groot/manifest.json").read_text())
+        assert manifest["language"] == language and manifest["project"] == app.name
+        assert manifest["cliVersion"] == version["cliVersion"]
+        assert manifest["entrypoint"] in manifest["files"]
+        relative = Path(manifest["entrypoint"]).relative_to("dist/app")
+        assert ".." not in relative.parts
+        entrypoint = app / "dist/app" / relative
         assert entrypoint.is_file(), f"missing build artifact {entrypoint.name}"
+        if language == "go":
+            assert os.access(entrypoint, os.X_OK), "Go service entrypoint is not executable"
         assert not invoked.exists(), f"{language} invoked an unrelated toolchain"
     print(f"Verified detached {language} Books from {version['cliVersion']}", flush=True)
 
