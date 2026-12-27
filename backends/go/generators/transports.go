@@ -19,6 +19,7 @@ type transportOptions struct {
 	ports, operations                  []string
 	controllerFields                   []string
 	controller, method, path, toolName string
+	explicitPorts                      bool
 }
 
 var generatedRouteSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]*$`)
@@ -49,6 +50,7 @@ func parseTransportArgs(args []string, kind, feature, name string) (transportOpt
 		}
 		switch flag {
 		case "--uses":
+			opts.explicitPorts = true
 			for entry := range strings.SplitSeq(value, ",") {
 				port, err := selectedPort(entry)
 				if err != nil {
@@ -115,15 +117,16 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 	if err := g.noType(dir, "Register"+title(name)); err != nil {
 		return nil, err
 	}
-	ports, operations, echo, err := g.verifyInboundPorts(feature, opts.ports)
+	ports, err := g.verifyInboundPorts(feature, opts.ports)
 	if err != nil {
 		return nil, err
 	}
-	for _, operation := range operations {
+	for _, operation := range ports.operations {
 		if operation != declarations.OperationID(feature, name) && !slices.Contains(opts.operations, operation) {
 			opts.operations = append(opts.operations, operation)
 		}
 	}
+	echo := !slices.ContainsFunc(ports.contracts, func(port *types.Interface) bool { return !echoMethod(port) })
 	if len(args) == 0 && pkg == fallback && echo && len(opts.operations) == 0 {
 		files := httpFiles
 		if kind == "mcp" {
@@ -141,15 +144,25 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 		return g.transportChanges(feature, kind, g.featurePath(feature)+"adapters/inbound/"+host, "Register"+title(name), changes)
 	}
 	adapterPath := g.featurePath(feature) + "adapters/inbound/" + host
+	var projection *typedTransport
+	if !echo {
+		if len(opts.ports) != 1 || !opts.explicitPorts {
+			return nil, errors.New("non-echo native handlers require one explicit --uses port; register a handwritten adapter to compose ports or choose a custom contract")
+		}
+		projection, err = projectTypedTransport(kind, title(name), ports.path, opts.ports[0], ports.contracts[0], opts.method)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var files []source
 	if opts.controller != "" {
-		fields, err := g.controllerFields(dir, adapterPath, ports, title(name), opts)
+		fields, err := g.controllerFields(dir, adapterPath, ports.path, title(name), opts)
 		if err != nil {
 			return nil, err
 		}
 		if fields == nil {
 			controllerFile := "controller_" + strings.ToLower(opts.controller) + ".go"
-			files = append(files, source{controllerFile, nativeController(pkg, ports, opts)})
+			files = append(files, source{controllerFile, nativeController(pkg, ports.path, opts)})
 			for index := range opts.ports {
 				opts.controllerFields = append(opts.controllerFields, transportArgument(index))
 			}
@@ -157,7 +170,7 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 			opts.controllerFields = fields
 		}
 	}
-	files = append(files, source{name + ".go", nativeTransport(kind, feature, name, pkg, ports, opts, echo)})
+	files = append(files, source{name + ".go", nativeTransport(kind, feature, name, pkg, ports.path, opts, projection)})
 	changes, err := g.createFiles(dir, files)
 	if err != nil {
 		return nil, err
@@ -165,11 +178,17 @@ func (g generation) planTransport(kind, feature, name string, args []string) ([]
 	return g.transportChanges(feature, kind, adapterPath, "Register"+title(name), changes)
 }
 
-func (g generation) verifyInboundPorts(feature string, names []string) (string, []string, bool, error) {
+type inboundTransportPorts struct {
+	path       string
+	operations []string
+	contracts  []*types.Interface
+}
+
+func (g generation) verifyInboundPorts(feature string, names []string) (inboundTransportPorts, error) {
 	path := g.featurePath(feature) + "ports/inbound"
 	modules, err := declarations.Read(g.dir)
 	if err != nil {
-		return "", nil, false, err
+		return inboundTransportPorts{}, err
 	}
 	provided := inboundPorts(modules, path)
 	var module declarations.Module
@@ -181,7 +200,7 @@ func (g generation) verifyInboundPorts(feature string, names []string) (string, 
 	}
 	files, err := g.packageFiles(featureDir(feature))
 	if err != nil {
-		return "", nil, false, err
+		return inboundTransportPorts{}, err
 	}
 	for _, file := range files {
 		slug, ok := strings.CutPrefix(filepath.Base(file), "providers_")
@@ -192,45 +211,45 @@ func (g generation) verifyInboundPorts(feature string, names []string) (string, 
 	}
 	for _, name := range names {
 		if !provided[name] {
-			return "", nil, false, fmt.Errorf("no declared provider for inbound port %s; generate or bind its service first", name)
+			return inboundTransportPorts{}, fmt.Errorf("no declared provider for inbound port %s; generate or bind its service first", name)
 		}
 	}
 	packages, err := gosource.Load(g.dir, path)
 	if err != nil {
-		return "", nil, false, err
+		return inboundTransportPorts{}, err
 	}
 	pkg := packages[0]
 	if len(pkg.Errors) != 0 {
-		return "", nil, false, fmt.Errorf("load inbound ports: %s", pkg.Errors[0])
+		return inboundTransportPorts{}, fmt.Errorf("load inbound ports: %s", pkg.Errors[0])
 	}
 	if err := gosource.Ready(pkg); err != nil {
-		return "", nil, false, err
+		return inboundTransportPorts{}, err
 	}
-	echo := true
+	result := inboundTransportPorts{path: path}
 	for _, name := range names {
 		object := pkg.Types.Scope().Lookup(name)
 		if object == nil || !types.IsInterface(object.Type()) {
-			return "", nil, false, fmt.Errorf("inbound port %s is not a named interface", name)
+			return inboundTransportPorts{}, fmt.Errorf("inbound port %s is not a named interface", name)
 		}
-		method := types.NewMethodSet(object.Type()).Lookup(nil, "Execute")
-		if method == nil {
-			echo = false
-			continue
-		}
-		sig := method.Obj().Type().(*types.Signature)
-		echo = echo && sig.Params().Len() == 2 && sig.Results().Len() == 2 && !sig.Variadic() &&
-			sig.Params().At(0).Type().String() == "context.Context" && types.Identical(sig.Params().At(1).Type(), types.Typ[types.String]) &&
-			types.Identical(sig.Results().At(0).Type(), types.Typ[types.String]) && types.Identical(sig.Results().At(1).Type(), types.Universe.Lookup("error").Type())
-	}
-	operations := make([]string, 0, len(names))
-	for _, name := range names {
+		result.contracts = append(result.contracts, object.Type().Underlying().(*types.Interface))
 		operation := declarations.InboundOperation(module, name)
 		if operation == "" {
 			operation = declarations.OperationID(feature, name)
 		}
-		operations = append(operations, operation)
+		result.operations = append(result.operations, operation)
 	}
-	return path, operations, echo, nil
+	return result, nil
+}
+
+func echoMethod(port *types.Interface) bool {
+	method := types.NewMethodSet(port).Lookup(nil, "Execute")
+	if method == nil {
+		return false
+	}
+	sig := method.Obj().Type().(*types.Signature)
+	return sig.Params().Len() == 2 && sig.Results().Len() == 2 && !sig.Variadic() &&
+		isContext(sig.Params().At(0).Type()) && types.Identical(sig.Params().At(1).Type(), types.Typ[types.String]) &&
+		types.Identical(sig.Results().At(0).Type(), types.Typ[types.String]) && types.Identical(sig.Results().At(1).Type(), types.Universe.Lookup("error").Type())
 }
 
 func arguments(ports []string) (declared, values, fields string) {
@@ -326,7 +345,7 @@ func (g generation) controllerFields(dir, adapterPath, portPath, action string, 
 	return names, nil
 }
 
-func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptions, echo bool) string {
+func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptions, projection *typedTransport) string {
 	action := title(name)
 	tool := strings.ReplaceAll(feature+"_"+name, "-", "_")
 	if opts.toolName != "" {
@@ -353,9 +372,9 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		src.WriteString("\"net/http\"\n\"github.com/danielgtaylor/huma/v2\"\n")
 	} else {
 		src.WriteString("\"github.com/modelcontextprotocol/go-sdk/mcp\"\n")
-		if !echo {
-			src.WriteString("\"errors\"\n")
-		}
+	}
+	if projection != nil {
+		projection.writeImports(&src)
 	}
 	src.WriteString(")\n")
 	many := len(opts.ports) > 1
@@ -364,7 +383,9 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		outputField, outputType, tag = "Results", "[]string", "results"
 	}
 	resultShape := fmt.Sprintf("%s %s %cjson:%q%c", outputField, outputType, 96, tag, 96)
-	if kind == "http" {
+	if projection != nil {
+		projection.writeDTOs(&src)
+	} else if kind == "http" {
 		if queryInput {
 			fmt.Fprintf(&src, "type %sInput struct {Value string %cquery:\"value\" required:\"true\"%c}\n", action, 96, 96)
 		} else {
@@ -388,6 +409,15 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		fmt.Fprintf(&src, "mcp.AddTool(server,&mcp.Tool{Name:%q,Description:%q,Meta:mcp.Meta{\"groot.dev/operationId\":%q,\"groot.dev/uses\":[]string{%s}}},\n", tool, "Run "+feature+" "+name, "operation:"+feature+"/"+name, capabilities)
 		fmt.Fprintf(&src, "func(ctx context.Context,_ *mcp.CallToolRequest,input %sInput)(*mcp.CallToolResult,%sOutput,error){\n", action, action)
 	}
+	if projection != nil {
+		port := transportArgument(0)
+		if opts.controller != "" {
+			port = "c." + opts.controllerFields[0]
+		}
+		projection.writeInvocation(&src, port)
+		src.WriteString("})\n}\n")
+		return src.String()
+	}
 	var names []string
 	for index := range opts.ports {
 		port := transportArgument(index)
@@ -397,30 +427,20 @@ func nativeTransport(kind, feature, name, pkg, ports string, opts transportOptio
 		result := fmt.Sprintf("value%d", index+1)
 		names = append(names, result)
 		switch {
-		case !echo:
-			fmt.Fprintf(&src, "_=%s\n", port)
 		case kind == "http":
 			fmt.Fprintf(&src, "%s,err:=%s.Execute(ctx,%s)\nif err!=nil{return nil,huma.Error500InternalServerError(\"Internal error\")}\n", result, port, inputValue)
 		default:
 			fmt.Fprintf(&src, "%s,err:=%s.Execute(ctx,input.Value)\nif err!=nil{return nil,%sOutput{},err}\n", result, port, action)
 		}
 	}
-	if !echo {
-		if kind == "http" {
-			src.WriteString("return nil,huma.NewError(501,\"Implement the selected inbound port calls\")\n")
-		} else {
-			fmt.Fprintf(&src, "return nil,%sOutput{},errors.New(\"implement the selected inbound port calls\")\n", action)
-		}
+	value := names[0]
+	if many {
+		value = "[]string{" + strings.Join(names, ",") + "}"
+	}
+	if kind == "http" {
+		fmt.Fprintf(&src, "output:=new(%sOutput)\noutput.Body.%s=%s\nreturn output,nil\n", action, outputField, value)
 	} else {
-		value := names[0]
-		if many {
-			value = "[]string{" + strings.Join(names, ",") + "}"
-		}
-		if kind == "http" {
-			fmt.Fprintf(&src, "output:=new(%sOutput)\noutput.Body.%s=%s\nreturn output,nil\n", action, outputField, value)
-		} else {
-			fmt.Fprintf(&src, "return nil,%sOutput{%s:%s},nil\n", action, outputField, value)
-		}
+		fmt.Fprintf(&src, "return nil,%sOutput{%s:%s},nil\n", action, outputField, value)
 	}
 	src.WriteString("})\n}\n")
 	return src.String()
