@@ -136,7 +136,7 @@ func (src SourceReader) readConfig(dir string, bindings map[ConfigBinding]string
 }
 
 func (src SourceReader) packageConfigReader(pkg *packages.Package, root string) configReader {
-	base := reader{Package: pkg, root: root, values: make(map[types.Object]ast.Expr), seen: make(map[string]string)}
+	base := reader{Package: pkg, source: src, root: root, values: make(map[types.Object]ast.Expr), seen: make(map[string]string)}
 	for _, initializer := range pkg.TypesInfo.InitOrder {
 		if len(initializer.Lhs) == 1 {
 			base.values[initializer.Lhs[0]] = initializer.Rhs
@@ -144,7 +144,6 @@ func (src SourceReader) packageConfigReader(pkg *packages.Package, root string) 
 	}
 	return configReader{
 		reader:     base,
-		source:     src,
 		tracked:    make(map[types.Object]bool),
 		keys:       make(map[*ast.CallExpr]string),
 		conditions: make(map[int]*ast.CallExpr),
@@ -228,6 +227,9 @@ func (src SourceReader) resolveFamilyConfig(root string, definitions []config.De
 
 func (src SourceReader) loadCandidateConfig(root string, ref configGroupRef) ([]config.Definition, error) {
 	pkgs, err := src.Load(root, ref.pkg)
+	if cancelled := src.Context().Err(); cancelled != nil {
+		return nil, cancelled
+	}
 	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) != 0 {
 		return nil, fmt.Errorf("candidate configuration package could not be loaded; check go.mod and run go mod tidy")
 	}
@@ -305,7 +307,6 @@ func configPatterns(root string) ([]string, error) {
 
 type configReader struct {
 	reader
-	source     SourceReader
 	tracked    map[types.Object]bool
 	keys       map[*ast.CallExpr]string
 	conditions map[int]*ast.CallExpr

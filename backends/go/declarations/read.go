@@ -130,7 +130,7 @@ func (src SourceReader) Read(dir string) ([]Module, error) {
 		if !ok || typ.Obj().Pkg() == nil || typ.Obj().Pkg().Path() != runtimePath || typ.Obj().Name() != "Module" {
 			continue
 		}
-		r := reader{Package: p, root: root, seen: seen, values: map[types.Object]ast.Expr{}}
+		r := reader{Package: p, source: src, root: root, seen: seen, values: map[types.Object]ast.Expr{}}
 		for _, init := range p.TypesInfo.InitOrder {
 			if len(init.Lhs) == 1 {
 				r.values[init.Lhs[0]] = init.Rhs
@@ -166,6 +166,7 @@ func (src SourceReader) Read(dir string) ([]Module, error) {
 
 type reader struct {
 	*packages.Package
+	source SourceReader
 	root   string
 	seen   map[string]string
 	values map[types.Object]ast.Expr

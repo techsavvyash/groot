@@ -39,6 +39,23 @@ func loadTestPackages(t *testing.T, loader *Loader, root string, patterns ...str
 	return pkgs
 }
 
+func TestOmittedLoaderDoesNotSharePackages(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := newLoadFixture(t)
+	var loader *Loader
+	if err := loader.Context().Err(); err != nil {
+		t.Fatal(err)
+	}
+	first := loadTestPackages(t, loader, root, "./a")[0]
+	if err := os.WriteFile(filepath.Join(root, "a", "a.go"), []byte("package a\nconst Updated = 2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	second := loadTestPackages(t, loader, root, "./a")[0]
+	if first == second || second.Types.Scope().Lookup("Updated") == nil {
+		t.Fatal("an omitted loader reused stale package facts")
+	}
+}
+
 func TestLoaderReusesSuccessfulLoadsAndClonesSlices(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	root := newLoadFixture(t)

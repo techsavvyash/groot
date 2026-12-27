@@ -28,7 +28,8 @@ func Load(root string, patterns ...string) ([]*packages.Package, error) {
 // Loader reuses successful package reads within one read-only pass. The zero
 // value is ready to use. Discard it before mutating sources or changing the
 // build environment. It is sequential and the packages must be treated as
-// read-only. Each caller owns its result slice.
+// read-only. Each caller owns its result slice. A nil loader performs
+// independent loads, so optional readers need no initialization.
 type Loader struct {
 	ctx    context.Context
 	loaded map[loadKey][]*packages.Package
@@ -44,13 +45,16 @@ func NewLoader(ctx context.Context) *Loader {
 }
 
 func (l *Loader) Context() context.Context {
-	if l.ctx != nil {
+	if l != nil && l.ctx != nil {
 		return l.ctx
 	}
 	return context.Background()
 }
 
 func (l *Loader) Load(root string, patterns ...string) ([]*packages.Package, error) {
+	if l == nil {
+		return Load(root, patterns...)
+	}
 	if err := l.Context().Err(); err != nil {
 		return nil, err
 	}

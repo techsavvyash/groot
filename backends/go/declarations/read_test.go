@@ -1,12 +1,16 @@
 package declarations
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/techsavvyash/groot/backends/go/source"
 )
 
 func TestReadProviderErrors(t *testing.T) {
@@ -81,5 +85,100 @@ var Services = groot.Services(
 				t.Fatalf("expected %q at %s, got %v", tc.message, servicesFile, err)
 			}
 		})
+	}
+}
+
+func TestCandidateConfigPreservesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reader := SourceReader{Loader: source.NewLoader(ctx)}
+	_, err := reader.loadCandidateConfig(t.TempDir(), configGroupRef{pkg: "example.test/settings", name: "Config"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
+func TestReadFamilyWithImportedConfiguration(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	const module = "example.com/shop"
+	const adapter = module + "/internal/payments/adapters/outbound/store"
+	const settings = module + "/internal/payments/settings"
+	const ports = module + "/internal/payments/ports/outbound"
+	for name, content := range map[string]string{
+		"go.mod": fmt.Sprintf("module %s\n\ngo 1.25.0\n\nrequire %s v0.0.0\n\nreplace %s => %q\n", module, runtimePath, runtimePath, filepath.Join(root, "runtimes/go")),
+		"internal/payments/module.go": `package payments
+import (
+	groot "` + runtimePath + `"
+	"` + adapter + `"
+	"` + ports + `"
+)
+var Module = groot.Module{Name: "payments", Families: []groot.ProviderFamily{
+	groot.Family("repository").As(groot.Port[outbound.Repository]()).
+		Providers(groot.Provide(store.NewMemory).Named("memory"),
+			groot.Provide(store.NewPostgres).Named("postgres").Config(store.Config)).
+		Select(Choice),
+}}
+`,
+		"internal/payments/config.go": `package payments
+import (
+	c "` + configPackage + `"
+	"` + settings + `"
+)
+var Choice = c.Provider[any]("repository.provider", c.Values("memory", "postgres"), c.Default("memory"))
+var Config = c.Group("payments", Choice, c.Group("limits", settings.Limit))
+`,
+		"internal/payments/settings/limits.go": `package settings
+import c "` + configPackage + `"
+var Limit = c.Int("daily", c.Default(3))
+`,
+		"internal/payments/ports/outbound/store.go": "package outbound\ntype Repository interface{ Save() }\n",
+		"internal/payments/adapters/outbound/store/store.go": `package store
+import c "` + configPackage + `"
+type Memory struct{}
+func (*Memory) Save() {}
+func NewMemory() *Memory { panic("must not execute") }
+type Postgres struct{}
+func (*Postgres) Save() {}
+func NewPostgres() *Postgres { panic("must not execute") }
+var Config = c.Group("payments", c.Secret("postgres.dsn", c.Required()))
+`,
+	} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "mod", "tidy")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go mod tidy: %v\n%s", err, out)
+	}
+	reader := SourceReader{Loader: source.NewLoader(t.Context())}
+	modules, err := reader.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const selector = "payments.repository.provider"
+	if len(modules) != 1 || len(modules[0].Families) != 1 || modules[0].Families[0].SelectorKey != selector {
+		t.Fatalf("expected statically resolved family, got %+v", modules)
+	}
+	defs, bindings, err := reader.ReadConfigBindings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key := bindings[ConfigBinding{Package: settings, Name: "Limit"}]; key != "payments.limits.daily" {
+		t.Fatalf("expected imported key binding, got %q", key)
+	}
+	if len(defs) != 3 || defs[1].Key != "payments.postgres.dsn" || defs[1].When == nil ||
+		defs[1].When.Key != selector || defs[1].When.Equals != "postgres" {
+		t.Fatalf("expected conditional candidate configuration, got %+v", defs)
 	}
 }
