@@ -68,10 +68,15 @@ func (rt *Runtime) ready(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"status":"ready"}`))
 }
 
-func writePublic(w http.ResponseWriter, status int, code, message string) {
-	if status == http.StatusUnauthorized && code == "groot.unauthenticated" {
+func writeAccessFailure(w http.ResponseWriter, decision access.Decision) {
+	if decision == access.Unauthenticated {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
+	status, code, message := decision.Public()
+	writePublic(w, status, code, message)
+}
+
+func writePublic(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(struct {
@@ -162,25 +167,27 @@ func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request) (*http.Requ
 			return fail(401, "groot.unauthenticated", "Authentication required")
 		}
 	} else {
+		reject := func(decision access.Decision) (*http.Request, func(), bool) {
+			release()
+			writeAccessFailure(w, decision)
+			return nil, nil, false
+		}
 		transport := "http"
 		if r.URL.Path == "/mcp" {
 			transport = "mcp"
 		}
 		workspace := r.Header.Values("X-Groot-Workspace")
 		if len(workspace) > 1 || (len(workspace) == 1 && (workspace[0] == "" || strings.ContainsRune(workspace[0], ','))) {
-			status, code, message := access.Forbidden.Public()
-			return fail(status, code, message)
+			return reject(access.Forbidden)
 		}
 		if len(r.Header.Values("Authorization")) > 1 {
-			status, code, message := access.Unauthenticated.Public()
-			return fail(status, code, message)
+			return reject(access.Unauthenticated)
 		}
 		verified, decision := rt.access.Verify(ctx, access.Credentials{
 			Bearer: bearer(r), RequestedWorkspace: r.Header.Get("X-Groot-Workspace"), Transport: transport, Peer: peer, Proxied: proxied,
 		})
 		if decision != access.Allow {
-			status, code, message := decision.Public()
-			return fail(status, code, message)
+			return reject(decision)
 		}
 		ctx = verified
 	}

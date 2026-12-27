@@ -47,6 +47,9 @@ func TestLoopbackIsNotAProxyTrustPolicy(t *testing.T) {
 			if w.Code != test.status {
 				t.Fatalf("got %d, want %d: %s", w.Code, test.status, w.Body.String())
 			}
+			if challenge := w.Header().Get("WWW-Authenticate"); challenge != "" {
+				t.Errorf("a local-only service cannot accept the advertised challenge %q", challenge)
+			}
 		})
 	}
 	t.Setenv("GROOT_MCP_STDIO", "false")
@@ -131,6 +134,13 @@ func TestVerifiedPrincipalAndComposedToolPermissions(t *testing.T) {
 		}
 		if response.StatusCode != test.status {
 			t.Fatalf("HTTP %s: got %d, want %d", test.token, response.StatusCode, test.status)
+		}
+		wantChallenge := ""
+		if test.status == http.StatusUnauthorized {
+			wantChallenge = "Bearer"
+		}
+		if got := response.Header.Get("WWW-Authenticate"); got != wantChallenge {
+			t.Errorf("HTTP %d: challenge %q, want %q", test.status, got, wantChallenge)
 		}
 		_ = response.Body.Close()
 	}

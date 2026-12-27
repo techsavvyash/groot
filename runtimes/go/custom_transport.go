@@ -68,13 +68,13 @@ func (host extensionHost) Handle(pattern, operation string, handler http.Handler
 	host.runtime.mux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, finish := host.runtime.telemetry.Start(r.Context(), host.kind, operation)
 		if decision := access.Check(ctx, operation); decision != access.Allow {
-			status, code, message := decision.Public()
+			_, code, _ := decision.Public()
 			outcome := telemetry.Rejected
 			if decision == access.Unavailable {
 				outcome = telemetry.Failed
 			}
 			finish(outcome, code)
-			writePublic(w, status, code, message)
+			writeAccessFailure(w, decision)
 			return
 		}
 		capture := &extensionResponse{ResponseWriter: w}
