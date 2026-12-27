@@ -26,7 +26,7 @@ With Go 1.25 or newer, run the following command.
 go install github.com/techsavvyash/groot/cmd/groot@latest
 ```
 
-For a repeatable install, replace `@latest` with a release tag such as `@v0.3.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
+For a repeatable install, replace `@latest` with a release tag such as `@v0.4.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
 
 ### Check your installation
 
@@ -125,6 +125,8 @@ In the service implementation, replace the echo with a string prefix. For Go, re
 The development server prepares a candidate separately and keeps the current address stable. A compile error or startup failure leaves the last healthy service running. Correct the source and save again. The [developer reload test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/dev.py) exercises both failures, recovery and shutdown on Unix. Go MCP stdio runs as a single process without HTTP proxying.
 
 Run `groot wire` before committing changed declarations. The development server uses a temporary build, so a working dev server alone does not mean the tracked generated files are current. Keep `.groot-wire.json` together with the generated Go injector files. The CLI verifies their hashes before writing and stops if someone has edited them.
+
+If a web client runs on another origin, [configure CORS and host middleware](hosting.md#use-a-separate-browser-origin) in the application bootstrap. [Per-route limits](hosting.md#set-limits-per-route) let attachment uploads use a larger budget. To plan future work in an existing PostgreSQL transaction, [schedule the first outbox delivery](migrations.md#schedule-a-reminder).
 
 ## Configuration and tests
 

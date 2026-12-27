@@ -71,6 +71,8 @@ groot dev
 
 POST `{"value":"example"}` to `http://127.0.0.1:8080/v1/shipping/quote` with `Content-Type: application/json`. Both handlers call the same editable starter service. Change the rule in `internal/shipping/app/quote.go` or `src/modules/shipping/app/quote.ts`. Run `groot openapi` and `groot mcp tools` to inspect each public contract.
 
+For a browser front end, [configure CORS and host middleware](docs/hosting.md#use-a-separate-browser-origin) and [set upload limits per route](docs/hosting.md#set-limits-per-route). For reminders and scheduled notifications, [enqueue an event for a future instant](docs/migrations.md#schedule-a-reminder) in the same transaction as the business write.
+
 Already know the architecture? Save [the payments example](tests/planning/payments.yaml) as `application.yaml` in a new directory. Choose a language, run `groot plan`, review the files, then run `groot apply --expect PLAN_ID` with the displayed identifier. A [larger declaration](tests/planning/repository.yaml) includes shared instances, alternate storage providers and independent transport handlers. See the [planning guide](docs/planning.md).
 
 The new `README.md` and `AGENTS.md` include project-specific guidance for developers and coding agents. Commit the generated `.groot/runtime` directory and dependency locks. On a fresh TypeScript checkout, run `npm ci`. For framework development you can opt in to using a local checkout with `--framework /path/to/groot` or `GROOT_FRAMEWORK`.
@@ -129,7 +131,7 @@ If the Go runtime changed, publish its nested module tag (`runtimes/go/vX.Y.Z`) 
 ```sh
 go run ./internal/toolkit/cmd/pack
 go test ./internal/toolkit/...
-GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.3.0 dist/v0.3.0 --update-installer
+GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.4.0 dist/v0.4.0 --update-installer
 python3 tests/delivery/install_binary.py
 node --test site/release-manifest.test.mjs
 ./site/build.sh
