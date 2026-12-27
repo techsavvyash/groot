@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,10 +23,14 @@ type Limits struct {
 	RequestTimeout time.Duration
 	ReadyTimeout   time.Duration
 	DrainTimeout   time.Duration
+	// HTTPRoutes overrides request limits on exact registered HTTP method
+	// and path patterns. Zero override fields inherit the host default.
+	HTTPRoutes map[string]RequestLimits
 }
 
 func (limits Limits) defaults() (Limits, error) {
-	if limits.BodyBytes == math.MaxInt64 || limits.BodyBytes < 0 || limits.Concurrent < 0 || limits.RequestTimeout < 0 || limits.ReadyTimeout < 0 || limits.DrainTimeout < 0 {
+	if !(RequestLimits{BodyBytes: limits.BodyBytes, RequestTimeout: limits.RequestTimeout}).valid() ||
+		limits.Concurrent < 0 || limits.ReadyTimeout < 0 || limits.DrainTimeout < 0 {
 		return Limits{}, errors.New("runtime limits must be positive")
 	}
 	if limits.BodyBytes == 0 {
@@ -45,13 +48,18 @@ func (limits Limits) defaults() (Limits, error) {
 	if limits.DrainTimeout == 0 {
 		limits.DrainTimeout = 10 * time.Second
 	}
+	routes, err := snapshotRouteLimits(limits.HTTPRoutes)
+	if err != nil {
+		return Limits{}, err
+	}
+	limits.HTTPRoutes = routes
 	return limits, nil
 }
 
 // ReadyCheck checks one dependency required by the active runtime graph.
 type ReadyCheck func(context.Context) error
 
-func (rt *Runtime) ready(w http.ResponseWriter, r *http.Request) {
+func (rt *Runtime) ready(w http.ResponseWriter, r *http.Request, probe, origins string) {
 	if rt.draining.Load() {
 		writePublic(w, 503, "groot.not_ready", "Not ready")
 		return
@@ -63,6 +71,9 @@ func (rt *Runtime) ready(w http.ResponseWriter, r *http.Request) {
 			writePublic(w, 503, "groot.not_ready", "Not ready")
 			return
 		}
+	}
+	if origins != "" && r.Method == http.MethodGet && r.Header.Get("X-Groot-Dev-Probe") == probe && len(r.Header.Values("X-Groot-Dev-Probe")) == 1 {
+		w.Header().Set("X-Groot-Dev-Origins", origins)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"status":"ready"}`))
@@ -135,6 +146,10 @@ func localOrigin(request *http.Request) bool {
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && strings.EqualFold(parsed.Host, request.Host)
 }
 
+func directLoopback(r *http.Request) bool {
+	return requestPeer(r.RemoteAddr).IsLoopback() && isLocalHost(r.Host) && !forwarded(r)
+}
+
 func bearer(r *http.Request) string {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -147,30 +162,52 @@ func bearer(r *http.Request) string {
 	return parts[1]
 }
 
+func admissionWriter(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	if original, ok := r.Context().Value(hostWriterKey{}).(http.ResponseWriter); ok {
+		return original
+	}
+	return w
+}
+
+// Prevent HTTP/1 from draining an unread body before sending a host rejection.
+func rejectUnreadBody(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor == 1 && r.Body != nil && r.Body != http.NoBody {
+		w.Header().Set("Connection", "close")
+		_ = http.NewResponseController(admissionWriter(w, r)).SetReadDeadline(time.Now())
+	}
+}
+
 func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request, pattern string) (*http.Request, func(), bool) {
 	if rt.draining.Load() {
+		rejectUnreadBody(w, r)
 		writePublic(w, 503, "groot.shutting_down", "Service is draining")
 		return nil, nil, false
 	}
 	select {
 	case rt.inflight <- struct{}{}:
 	default:
+		rejectUnreadBody(w, r)
 		writePublic(w, 429, "groot.busy", "Too many requests")
 		return nil, nil, false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), rt.limits.RequestTimeout)
+	limits := rt.limits.forPattern(pattern)
+	ctx, cancel := context.WithTimeout(r.Context(), limits.RequestTimeout)
 	release := func() { cancel(); <-rt.inflight }
 	fail := func(status int, code, message string) (*http.Request, func(), bool) {
 		release()
+		rejectUnreadBody(w, r)
 		writePublic(w, status, code, message)
 		return nil, nil, false
 	}
-	if r.ContentLength > rt.limits.BodyBytes {
+	if r.ContentLength > limits.BodyBytes {
 		return fail(413, "groot.invalid_request", "Request body too large")
 	}
 	peer, proxied := requestPeer(r.RemoteAddr), forwarded(r)
 	if rt.access == nil {
-		if !peer.IsLoopback() || !isLocalHost(r.Host) || proxied || !localOrigin(r) {
+		cors, _ := r.Context().Value(corsOriginKey{}).(corsOrigin)
+		if !peer.IsLoopback() || !isLocalHost(r.Host) || proxied ||
+			!localOrigin(r) && (cors.origin == "" || cors.origin != r.Header.Get("Origin") ||
+				cors.method != r.Method || cors.pattern != pattern) {
 			return fail(401, "groot.unauthenticated", "Authentication required")
 		}
 	} else {
@@ -180,6 +217,7 @@ func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request, pattern str
 		}
 		reject := func(decision access.Decision) (*http.Request, func(), bool) {
 			release()
+			rejectUnreadBody(w, r)
 			writeAccessFailure(w, decision, resource)
 			return nil, nil, false
 		}
@@ -224,17 +262,20 @@ func (rt *Runtime) admission(w http.ResponseWriter, r *http.Request, pattern str
 	}
 	if r.Body != nil && r.Body != http.NoBody {
 		deadline, _ := ctx.Deadline()
-		controller := http.NewResponseController(w)
-		if controller.SetReadDeadline(deadline) == nil {
-			defer controller.SetReadDeadline(time.Time{})
-		}
-		content, err := io.ReadAll(io.LimitReader(r.Body, rt.limits.BodyBytes+1))
-		_ = r.Body.Close()
-		if int64(len(content)) > rt.limits.BodyBytes {
+		original := admissionWriter(w, r)
+		controller := http.NewResponseController(original)
+		deadlineSet := controller.SetReadDeadline(deadline) == nil
+		content, err := io.ReadAll(http.MaxBytesReader(original, r.Body, limits.BodyBytes))
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
 			return fail(413, "groot.invalid_request", "Request body too large")
 		}
 		if err != nil {
 			return fail(400, "groot.invalid_request", "Invalid request body")
+		}
+		_ = r.Body.Close()
+		if deadlineSet {
+			_ = controller.SetReadDeadline(time.Time{})
 		}
 		// OAuth clients need a transport challenge before JSON-RPC decodes
 		// the tool's arguments. The SDK middleware checks the actual call

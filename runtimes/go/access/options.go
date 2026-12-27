@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/techsavvyash/groot/runtimes/go/access/internal/weburl"
+	"github.com/techsavvyash/groot/runtimes/go/internal/weburl"
 )
 
 // Options configures transport checks independently of identity verification.

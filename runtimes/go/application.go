@@ -3,6 +3,7 @@ package groot
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/techsavvyash/groot/runtimes/go/access"
 	"github.com/techsavvyash/groot/runtimes/go/telemetry"
@@ -11,13 +12,15 @@ import (
 
 // Application explicitly selects the modules and hosts in a native service.
 type Application struct {
-	Name       string
-	Modules    []Module
-	Transports []transport.Declaration
-	Access     *access.Policy
-	Limits     Limits
-	Readiness  []ReadyCheck
-	Telemetry  telemetry.Options
+	Name           string
+	Modules        []Module
+	Transports     []transport.Declaration
+	Access         *access.Policy
+	Limits         Limits
+	HTTPMiddleware []func(http.Handler) http.Handler
+	CORS           *CORS
+	Readiness      []ReadyCheck
+	Telemetry      telemetry.Options
 }
 
 func Modules(modules ...Module) []Module { return append([]Module(nil), modules...) }
@@ -80,6 +83,8 @@ func RunApplication(app Application, build func(Config) (*Runtime, func(), error
 		}
 		cfg.Access = app.Access
 		cfg.Limits = app.Limits
+		cfg.HTTPMiddleware = app.HTTPMiddleware
+		cfg.CORS = app.CORS
 		cfg.Readiness = append([]ReadyCheck(nil), app.Readiness...)
 		cfg.Telemetry = app.Telemetry
 		runtime, cleanup, err := build(cfg)

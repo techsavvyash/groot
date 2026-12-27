@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/techsavvyash/groot/runtimes/go/access"
-	"github.com/techsavvyash/groot/runtimes/go/access/internal/weburl"
+	"github.com/techsavvyash/groot/runtimes/go/internal/weburl"
 )
 
 // MCPIntrospection configures a trusted authorization server and the explicit

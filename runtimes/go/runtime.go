@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -37,12 +40,14 @@ type Config struct {
 	// In this mode, all application diagnostics must go to stderr.
 	MCPStdio bool
 	// DisableHTTP and DisableMCP hide the corresponding public transport.
-	DisableHTTP bool
-	DisableMCP  bool
-	Telemetry   telemetry.Options
-	Access      *access.Policy
-	Limits      Limits
-	Readiness   []ReadyCheck
+	DisableHTTP    bool
+	DisableMCP     bool
+	Telemetry      telemetry.Options
+	Access         *access.Policy
+	Limits         Limits
+	HTTPMiddleware []func(http.Handler) http.Handler
+	CORS           *CORS
+	Readiness      []ReadyCheck
 
 	startup          context.Context
 	settings         *config.Store
@@ -52,28 +57,42 @@ type Config struct {
 }
 
 type Runtime struct {
-	HTTP          huma.API
-	MCP           *mcp.Server
-	mux           *http.ServeMux
-	faults        *fault.Registry
-	settings      *config.Store
-	telemetry     *telemetry.Recorder
-	access        *access.Policy
-	publicRoutes  sync.Map
-	tools         toolCatalog
-	metadata      http.Handler
-	limits        Limits
-	readiness     []ReadyCheck
-	inflight      chan struct{}
-	draining      atomic.Bool
-	rejectedRoute atomic.Bool
-	transports    []transport.Declaration
+	HTTP             huma.API
+	MCP              *mcp.Server
+	mux              *http.ServeMux
+	host             http.Handler
+	hasMiddleware    bool
+	httpEnabled      bool
+	businessRoutes   sync.Map
+	routeLimitErrors sync.Map
+	faults           *fault.Registry
+	settings         *config.Store
+	telemetry        *telemetry.Recorder
+	access           *access.Policy
+	publicRoutes     sync.Map
+	tools            toolCatalog
+	metadata         http.Handler
+	limits           Limits
+	readiness        []ReadyCheck
+	inflight         chan struct{}
+	draining         atomic.Bool
+	rejectedRoute    atomic.Bool
+	transports       []transport.Declaration
 }
 
 func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 	limits, err := config.Limits.defaults()
 	if err != nil {
 		return nil, err
+	}
+	cors, err := newCORSPolicy(config.CORS, os.Getenv("GROOT_ENV") == "production")
+	if err != nil {
+		return nil, err
+	}
+	for _, middleware := range config.HTTPMiddleware {
+		if middleware == nil {
+			return nil, errors.New("HTTP middleware cannot be nil")
+		}
 	}
 	var policy *access.Policy
 	if config.Access != nil {
@@ -144,10 +163,33 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 	})
 	rt := &Runtime{
 		HTTP: api, MCP: server, mux: mux, faults: registry, settings: config.settings, telemetry: recorder,
-		tools: tools, access: policy, limits: limits, readiness: append([]ReadyCheck(nil), config.Readiness...), inflight: make(chan struct{}, limits.Concurrent),
+		httpEnabled: !config.DisableHTTP,
+		tools:       tools, access: policy, limits: limits, readiness: append([]ReadyCheck(nil), config.Readiness...), inflight: make(chan struct{}, limits.Concurrent),
 	}
-	rt.HTTP = businessAPI{API: api, adapter: businessAdapter{Adapter: api.Adapter(), runtime: rt}}
-	mux.HandleFunc("GET /readyz", rt.ready)
+	rt.HTTP = businessAPI{API: api, adapter: &businessAdapter{Adapter: api.Adapter(), runtime: rt}}
+	rt.host = http.HandlerFunc(rt.serveHTTP)
+	if !config.MCPStdio {
+		for i := len(config.HTTPMiddleware) - 1; i >= 0; i-- {
+			rt.host = config.HTTPMiddleware[i](rt.host)
+			if rt.host == nil {
+				return nil, errors.New("HTTP middleware returned no handler")
+			}
+		}
+		rt.hasMiddleware = len(config.HTTPMiddleware) != 0
+		if cors != nil {
+			rt.host = cors.wrap(rt, rt.host)
+		}
+	}
+	// Only the supervisor that started this development revision can read
+	// its origin list. The ordinary readiness endpoint keeps its public shape.
+	probe := os.Getenv("GROOT_DEV_CORS_PROBE")
+	var origins string
+	if cors != nil && probe != "" {
+		origins = strings.Join(slices.Sorted(maps.Keys(cors.origins)), ",")
+	}
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		rt.ready(w, r, probe, origins)
+	})
 	if policy != nil {
 		if resource := policy.MCPResource(); resource != nil && !config.DisableMCP {
 			rt.metadata = auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
@@ -161,7 +203,15 @@ func New(config Config, catalogs ...fault.Catalog) (*Runtime, error) {
 }
 
 func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if rt.hasMiddleware {
+		r = r.WithContext(context.WithValue(r.Context(), hostWriterKey{}, w))
+	}
+	rt.host.ServeHTTP(w, r)
+}
+
+func (rt *Runtime) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt.rejectedRoute.Load() {
+		rejectUnreadBody(w, r)
 		writePublic(w, http.StatusServiceUnavailable, "groot.internal", "Service unavailable")
 		return
 	}
@@ -174,6 +224,11 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, pattern := rt.mux.Handler(r)
 	if pattern == "" || r.Method == "GET" && (pattern == "GET /healthz" || pattern == "GET /readyz") {
 		rt.mux.ServeHTTP(w, r)
+		return
+	}
+	if _, invalid := rt.routeLimitErrors.Load(pattern); invalid {
+		rejectUnreadBody(w, r)
+		writePublic(w, http.StatusServiceUnavailable, "groot.internal", "Service unavailable")
 		return
 	}
 	r, release, allowed := rt.admission(w, r, pattern)
@@ -284,6 +339,10 @@ func (rt *Runtime) Serve(ctx context.Context, listener net.Listener) error {
 	if rt.rejectedRoute.Load() {
 		_ = listener.Close()
 		return errReservedRoute
+	}
+	if err := rt.checkHTTPRouteLimits(); err != nil {
+		_ = listener.Close()
+		return err
 	}
 	if address, ok := listener.Addr().(*net.TCPAddr); ok && !address.IP.IsLoopback() && rt.access == nil {
 		_ = listener.Close()

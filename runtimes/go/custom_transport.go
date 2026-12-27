@@ -19,25 +19,45 @@ var errReservedRoute = errors.New("business routes cannot use reserved managemen
 
 type businessAPI struct {
 	huma.API
-	adapter huma.Adapter
+	adapter *businessAdapter
 }
 
 func (api businessAPI) Adapter() huma.Adapter { return api.adapter }
 
-type businessAdapter struct {
-	huma.Adapter
-	runtime *Runtime
+func (api businessAPI) DocumentOperation(op *huma.Operation) {
+	if api.adapter.documented == nil {
+		api.adapter.documented = make(map[string]*huma.Operation)
+	}
+	api.adapter.documented[strings.ToUpper(op.Method)+" "+op.Path] = op
+	if !op.Hidden {
+		api.OpenAPI().AddOperation(op)
+	}
 }
 
-func (adapter businessAdapter) Handle(op *huma.Operation, handler func(huma.Context)) {
+type businessAdapter struct {
+	huma.Adapter
+	runtime    *Runtime
+	documented map[string]*huma.Operation
+}
+
+func (adapter *businessAdapter) Handle(op *huma.Operation, handler func(huma.Context)) {
+	pattern := strings.ToUpper(op.Method) + " " + op.Path
+	direct := adapter.documented[pattern] == op
+	delete(adapter.documented, pattern)
 	if transport.ReservedPath(op.Path) {
 		adapter.runtime.rejectedRoute.Store(true)
 		return
 	}
+	if adapter.runtime.httpEnabled {
+		adapter.runtime.applyNativeBodyLimit(op, pattern, direct)
+	}
 	adapter.Adapter.Handle(op, handler)
+	if adapter.runtime.httpEnabled {
+		adapter.runtime.businessRoutes.Store(pattern, true)
+	}
 	// Key by the pattern registered with humago, never by a caller's URL.
 	if adapter.runtime.access.Public(explicitOperations(op.Metadata)...) {
-		adapter.runtime.publicRoutes.Store(strings.ToUpper(op.Method)+" "+op.Path, true)
+		adapter.runtime.publicRoutes.Store(pattern, true)
 	}
 }
 
@@ -100,6 +120,7 @@ func (host extensionHost) Handle(pattern, operation string, handler http.Handler
 		}()
 		handler.ServeHTTP(capture, r.WithContext(ctx))
 	}))
+	host.runtime.businessRoutes.Store(pattern, true)
 	if host.runtime.access.Public(operation) {
 		host.runtime.publicRoutes.Store(pattern, true)
 	}
