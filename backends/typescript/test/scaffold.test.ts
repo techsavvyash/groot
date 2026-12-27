@@ -854,3 +854,115 @@ test("custom typed ports receive working typed transport handlers", { timeout: 1
     assert.equal(fs.existsSync(path.join(root,"src/modules/shipping/adapters/inbound/http/unsupported.ts")),false)
   } finally {fs.rmSync(dir,{recursive:true,force:true})}
 })
+
+test("wire recovers missing generated artifacts and removes obsolete typed handlers safely", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "groot-wire-repair-"))
+  const example = path.resolve(import.meta.dirname, "../../../examples/books/typescript")
+  const make = (name: string) => {
+    const root = path.join(temp, name)
+    fs.cpSync(example, root, { recursive: true, filter: source => !["node_modules", "dist", ".groot"].includes(path.basename(source)) })
+    fs.symlinkSync(path.join(example, "node_modules"), path.join(root, "node_modules"), "dir")
+    return root
+  }
+  const run = (root: string) => spawnSync(process.execPath, [scaffold, "wire"], { cwd: root, encoding: "utf8" })
+  try {
+    for (const [name, removed, ledger] of [
+      ["composition", "src/bootstrap/composition.generated.ts", true],
+      ["composition-no-ledger", "src/bootstrap/composition.generated.ts", false],
+      ["settings", "src/settings.ts", false],
+      ["metadata", ".groot.json", true],
+      ["metadata-no-ledger", ".groot.json", false],
+    ] as const) {
+      const root = make(name)
+      fs.rmSync(path.join(root, removed))
+      if (!ledger) fs.rmSync(path.join(root, ".groot-generated.json"))
+      const result = run(root)
+      assert.equal(result.status, 0, `${name}: ${result.stderr}`)
+      assert.ok(fs.existsSync(path.join(root, removed)))
+    }
+    const edited = make("edited")
+    const composition = path.join(edited, "src/bootstrap/composition.generated.ts")
+    fs.appendFileSync(composition, "// user edit\n")
+    const before = fs.readFileSync(composition, "utf8")
+    assert.notEqual(run(edited).status, 0)
+    assert.equal(fs.readFileSync(composition, "utf8"), before)
+    fs.rmSync(path.join(edited, ".groot-generated.json"))
+    assert.notEqual(run(edited).status, 0)
+    assert.equal(fs.readFileSync(composition, "utf8"), before)
+
+    const disabled = make("disabled-route")
+    const disabledRegistration = path.join(disabled, "src/modules/invoices/adapters/inbound/http/registrations.ts")
+    const registrationsBefore = fs.readFileSync(disabledRegistration, "utf8")
+    const disabledController = path.join(disabled, "src/modules/invoices/adapters/inbound/http/invoices.controller.ts")
+    const controllerBefore = fs.readFileSync(disabledController, "utf8")
+    fs.writeFileSync(disabledRegistration, 'export const Registrations = [{"feature":"invoices","name":"list-plans","uses":["PlanLister"]}] as const\n')
+    let disabledResult = run(disabled)
+    assert.equal(disabledResult.status, 0, disabledResult.stderr)
+    assert.equal(fs.readFileSync(disabledController, "utf8"), controllerBefore)
+    const disabledItem = JSON.parse(fs.readFileSync(path.join(disabled, ".groot.json"), "utf8")).find((item: {name:string; transport?:string}) => item.name === "preview" && item.transport === "http")
+    assert.equal(disabledItem?.http, false)
+    fs.writeFileSync(disabledRegistration, registrationsBefore)
+    disabledResult = run(disabled)
+    assert.equal(disabledResult.status, 0, disabledResult.stderr)
+    assert.equal(fs.readFileSync(disabledController, "utf8"), controllerBefore)
+
+    const linked = make("dangling-link")
+    const missingTarget = path.join(linked, "missing-destination")
+    fs.symlinkSync(missingTarget, path.join(linked, "src/modules/broken"), "dir")
+    const linkedResult = spawnSync(process.execPath, [scaffold, "generate", "module", "broken"], { cwd: linked, encoding: "utf8" })
+    assert.notEqual(linkedResult.status, 0)
+    assert.match(linkedResult.stderr, /symbolic link/)
+    assert.equal(fs.existsSync(missingTarget), false)
+
+    const missingController = make("missing-controller")
+    const controllerPath = "src/modules/invoices/adapters/inbound/http/invoices.controller.ts"
+    fs.rmSync(path.join(missingController, controllerPath))
+    const recoveredController = run(missingController)
+    assert.equal(recoveredController.status, 0, recoveredController.stderr)
+    assert.match(fs.readFileSync(path.join(missingController, controllerPath), "utf8"), /preview/)
+
+    const guarded = make("edited-controller")
+    const guardedController = path.join(guarded, controllerPath)
+    fs.appendFileSync(guardedController, "// hand edit\n")
+    const guardedBefore = fs.readFileSync(guardedController, "utf8")
+    fs.writeFileSync(path.join(guarded, "src/modules/invoices/adapters/inbound/http/registrations.ts"), 'export const Registrations = [{"feature":"invoices","name":"list-plans","uses":["PlanLister"]}] as const\n')
+    fs.rmSync(path.join(guarded, "src/modules/invoices/adapters/inbound/http/preview.ts"))
+    assert.notEqual(run(guarded).status, 0)
+    assert.equal(fs.readFileSync(guardedController, "utf8"), guardedBefore)
+
+    const removed = make("removed-route")
+    const registration = path.join(removed, "src/modules/invoices/adapters/inbound/http/registrations.ts")
+    fs.writeFileSync(registration, 'export const Registrations = [{"feature":"invoices","name":"preview","uses":["Preview"],"controller":"Invoices"}] as const\n')
+    fs.rmSync(path.join(removed, "src/modules/invoices/adapters/inbound/http/list-plans.ts"))
+    const result = run(removed)
+    assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(fs.readFileSync(path.join(removed, "src/bootstrap/composition.generated.ts"), "utf8"), /inbound\/http\/list-plans\.js/)
+
+    const controllerRemoved = make("removed-controller-route")
+    fs.writeFileSync(path.join(controllerRemoved, "src/modules/invoices/adapters/inbound/http/registrations.ts"), 'export const Registrations = [{"feature":"invoices","name":"list-plans","uses":["PlanLister"]}] as const\n')
+    fs.rmSync(path.join(controllerRemoved, "src/modules/invoices/adapters/inbound/http/preview.ts"))
+    const repaired = run(controllerRemoved)
+    assert.equal(repaired.status, 0, repaired.stderr)
+    assert.equal(fs.readFileSync(path.join(controllerRemoved, controllerPath), "utf8"), "export {}\n")
+  } finally { fs.rmSync(temp, { recursive: true, force: true }) }
+})
+
+test("wire recovers metadata for an implicit service transport", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "groot-implicit-repair-"))
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
+  try {
+    assert.equal(run(dir, "new", "demo").status, 0)
+    const root = path.join(dir, "demo")
+    assert.equal(run(root, "generate", "service", "shipping/quote").status, 0)
+    assert.equal(run(root, "generate", "http", "shipping/quote").status, 0)
+    fs.symlinkSync(path.resolve(import.meta.dirname, "../../../examples/books/typescript/node_modules"), path.join(root, "node_modules"), "dir")
+    let result = run(root, "wire")
+    assert.equal(result.status, 0, result.stderr)
+    const metadata = path.join(root, ".groot.json")
+    const before = fs.readFileSync(metadata, "utf8")
+    fs.rmSync(metadata)
+    result = run(root, "wire")
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(fs.readFileSync(metadata, "utf8"), before)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})

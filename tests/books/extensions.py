@@ -4,12 +4,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
 sys.dont_write_bytecode = True
 from parity import MCP, PLANS, PREVIEW, TOOL, host, http
-from scaffold import run
+from scaffold import run, snapshot, unchanged
 
 
 ESTIMATE = "/v1/invoices/estimate"
@@ -95,6 +96,48 @@ def exercise(cli, parent, language):
         command.insert(0, Path(shutil.which("node")).resolve())
     verify_live(command, dist / "contracts")
     print(f"Books {language}: generated typed HTTP controller and zero-argument MCP tool passed", flush=True)
+    if language == "typescript":
+        http_dir = project / "src/modules/invoices/adapters/inbound/http"
+        controller = http_dir / "invoices.controller.ts"
+        original = snapshot(project)
+        controller.unlink()
+        groot("wire")
+        unchanged(original, snapshot(project))
+
+        # Removing a registration retires only its generated re-export. An
+        # edit to the controller must prevent publication of the whole set.
+        declarations = http_dir / "registrations.ts"
+        content = declarations.read_text()
+        entries = json.loads(content[content.index("["):content.rindex("]") + 1])
+        retained = [entry for entry in entries if entry["name"] != "estimate"]
+        assert len(retained) == len(entries) - 1
+        disabled = "export const Registrations = " + json.dumps(retained) + " as const\n"
+        declarations.write_text(disabled)
+        groot("wire")
+        groot("contracts", "export")
+        assert ESTIMATE not in json.loads((project / "api/openapi.json").read_text())["paths"]
+        assert (http_dir / "estimate.ts").is_file()
+        declarations.write_text(content)
+        groot("wire")
+        groot("contracts", "export")
+        unchanged(original, snapshot(project))
+
+        declarations.write_text(disabled)
+        (http_dir / "estimate.ts").unlink()
+        owned = controller.read_bytes()
+        assert b"estimate" in owned
+        controller.write_bytes(owned + b"// Hand-written addition.\n")
+        protected = snapshot(project)
+        failed = subprocess.run([cli, "wire"], cwd=project, env=env, text=True, capture_output=True, timeout=240)
+        assert failed.returncode and controller.name in failed.stderr, failed.stderr
+        unchanged(protected, snapshot(project))
+        controller.write_bytes(owned)
+        groot("wire")
+        assert "estimate" not in controller.read_text() and "preview" in controller.read_text()
+        groot("contracts", "export")
+        assert ESTIMATE not in json.loads((project / "api/openapi.json").read_text())["paths"]
+        assert json.loads(groot("check", "--json")) == []
+        print("Books typescript: protected controller repair and registration removal passed", flush=True)
 
 
 def main():

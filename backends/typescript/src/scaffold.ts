@@ -42,7 +42,17 @@ const pascal = (s: string) =>
     .split("-")
     .map((x) => x[0]!.toUpperCase() + x.slice(1))
     .join("")
+function assertSafeTarget(root: string, file: string) {
+  const relative = path.relative(root, file)
+  if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) throw new Error("target is outside project")
+  let current = root
+  for (const part of relative.split(path.sep)) {
+    current = path.join(current, part)
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`symbolic link in target: ${current}`)
+  }
+}
 function write(file: string, content: string, overwrite = true) {
+  assertSafeTarget(process.cwd(), file)
   fs.mkdirSync(path.dirname(file), { recursive: true })
   if (overwrite || !fs.existsSync(file)) fs.writeFileSync(file, content)
 }
@@ -53,13 +63,21 @@ let generated: Record<string, string> = {}
 let serviceRequirements: { feature: string; name: string; ports: { symbol: string; file: string }[] } | undefined
 let checkingWire = false
 let validatingWire = false
+let recoveringLedger = false
+let temporaryWireRender = false
+let preparingRender = false
 function generatedWrite(root: string, file: string, content: string) {
   if (checkingWire) {
     if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== content)
       throw new Error(
         `stale wiring: ${path.relative(root, file)}; run groot wire`,
       )
-  } else write(file, content)
+  } else {
+    if (temporaryWireRender && preparingRender && !generated[path.relative(root, file)] && fs.existsSync(file)) return
+    if ((recoveringLedger || !generated[path.relative(root, file)]) && fs.existsSync(file) && fs.readFileSync(file, "utf8") !== content && !(temporaryWireRender && generated[path.relative(root, file)]))
+      throw new Error(`untracked generated target: ${path.relative(root, file)}`)
+    write(file, content)
+  }
   generated[path.relative(root, file)] = digest(content)
 }
 function editableModule(rel: string) {
@@ -186,7 +204,10 @@ function addNativeRegistration(root: string, item: Item, transport: "http" | "mc
 }
 function reconcileNative(root: string, items: Item[]): Item[] {
   const native = nativeTransports(root); if (!native) return items
-  const result = items.map(item => ({ ...item, http: false, mcp: false }))
+  const result = items.map(item => ({ ...item, http: false, mcp: false,
+    ...(!item.transport && item.uses && item.http !== item.mcp &&
+      !native.registrations.some(registration => registration.feature === item.feature && registration.name === item.name && registration.transport === (item.http ? "http" : "mcp"))
+      ? { transport: item.http ? "http" as const : "mcp" as const } : {}) }))
   for (const registration of native.registrations) {
     const item = result.find(item => item.feature === registration.feature && item.name === registration.name && item.transport === registration.transport) ?? result.find(item => item.feature === registration.feature && item.name === registration.name && !item.transport)
     if (!item) throw new Error(`native operation ${registration.feature}/${registration.name} requires an existing handler`)
@@ -194,7 +215,41 @@ function reconcileNative(root: string, items: Item[]): Item[] {
     if (JSON.stringify(expected) !== JSON.stringify(registration.uses) || item.controller !== registration.controller) throw new Error(`native operation ${registration.feature}/${registration.name} does not match its handler`)
     item[registration.transport] = true
   }
-  return result
+  // Keep disabled declarations while their handler remains available for re-enabling.
+  return result.filter(item => {
+    if (!item.uses || item.http || item.mcp) return true
+    const transport = item.transport ?? "mcp"
+    return fs.existsSync(path.join(root, "src/modules", item.feature, "adapters/inbound", transport, item.name + ".ts"))
+  })
+}
+
+function recoverNativeMetadata(root: string): Item[] {
+  const native = nativeTransports(root)
+  if (!native) throw new Error("missing .groot.json and native transport declarations; restore metadata")
+  const items: Item[] = []
+  const modules = path.join(root, "src/modules")
+  if (fs.existsSync(modules)) for (const entry of fs.readdirSync(modules, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !slug.test(entry.name)) continue
+    const app = path.join(modules, entry.name, "app")
+    if (!fs.existsSync(app)) continue
+    for (const file of fs.readdirSync(app)) {
+      const name = file.endsWith(".ts") ? file.slice(0, -3) : ""
+      if (slug.test(name) && fs.existsSync(path.join(modules, entry.name, "ports/inbound", file)))
+        items.push({ feature: entry.name, name, http: false, mcp: false })
+    }
+  }
+  for (const registration of native.registrations) {
+    const implicit = items.find(item => item.feature === registration.feature && item.name === registration.name && !item.uses)
+    const handler = path.join(root, "src/modules", registration.feature, "adapters/inbound", registration.transport, registration.name + ".ts")
+    if (implicit && !registration.controller && registration.uses.length === 1 && registration.uses[0] === pascal(registration.name) && !fs.existsSync(handler)) {
+      implicit[registration.transport] = true
+    } else items.push({
+      feature: registration.feature, name: registration.name, http: registration.transport === "http",
+      mcp: registration.transport === "mcp", transport: registration.transport, uses: registration.uses,
+      ...(registration.controller ? { controller: registration.controller } : {}),
+    })
+  }
+  return items
 }
 function applicationModules(root: string, requested: readonly string[], update: boolean): string[] {
   const file = path.join(root, "src/bootstrap/application.ts")
@@ -705,7 +760,7 @@ function special(): boolean {
     let current = root
     for (const part of path.relative(root, target).split(path.sep)) {
       current = path.join(current, part)
-      if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink())
+      if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink())
         throw new Error(`symbolic link in target: ${current}`)
     }
   }
@@ -1409,7 +1464,9 @@ function main() {
     }
     const root = process.cwd(),
       metadata = path.join(root, ".groot.json")
-    let items = JSON.parse(fs.readFileSync(metadata, "utf8")) as Item[]
+    let items = fs.existsSync(metadata)
+      ? JSON.parse(fs.readFileSync(metadata, "utf8")) as Item[]
+      : action === "wire" ? recoverNativeMetadata(root) : (() => { throw new Error("missing .groot.json; run groot wire") })()
     if (
       !Array.isArray(items) ||
       items.some(
@@ -1425,7 +1482,8 @@ function main() {
     )
       throw new Error("invalid Groot metadata")
     const manifest = path.join(root, ".groot-generated.json")
-    generated = JSON.parse(fs.readFileSync(manifest, "utf8")) as Record<
+    recoveringLedger = action === "wire" && !fs.existsSync(manifest)
+    generated = recoveringLedger ? {} : JSON.parse(fs.readFileSync(manifest, "utf8")) as Record<
       string,
       string
     >
@@ -1440,11 +1498,19 @@ function main() {
       const target = path.resolve(root, file)
       if (
         !target.startsWith(root + path.sep) ||
-        !fs.existsSync(target) ||
-        digest(fs.readFileSync(target, "utf8")) !== hash
+        (!fs.existsSync(target) ? action !== "wire" || ![".groot.json", "src/index.ts", "src/bootstrap/composition.generated.ts", "src/settings.ts"].includes(file) : digest(fs.readFileSync(target, "utf8")) !== hash)
       )
         throw new Error(`generated file modified: ${file}`)
     }
+    if (!fs.existsSync(metadata)) {
+      const recovered = [...items].sort((a, b) => `${a.feature}/${a.name}`.localeCompare(`${b.feature}/${b.name}`))
+      const content = JSON.stringify(recovered, null, 2) + "\n"
+      if (generated[".groot.json"] && digest(content) !== generated[".groot.json"])
+        throw new Error("cannot safely reconstruct .groot.json; restore the original metadata")
+      if (!generated[".groot.json"] && !fs.existsSync(path.join(root, "src/bootstrap/composition.generated.ts")))
+        throw new Error("cannot safely reconstruct .groot.json without existing composition; restore the original metadata")
+    }
+    const previousItems = items
     if (action !== "generate") items = reconcileNative(root, items)
     if (action === "generate") {
       const [feature, name] = value!.split("/") as [string, string]
@@ -1503,7 +1569,7 @@ function main() {
       let current = root
       for (const part of path.relative(root, target).split(path.sep)) {
         current = path.join(current, part)
-        if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink())
+        if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink())
           throw new Error(`symbolic link in target: ${current}`)
       }
       const rel = path.relative(root, target)
@@ -1511,32 +1577,80 @@ function main() {
         (rel === "src/index.ts" || rel === "src/bootstrap/composition.generated.ts" ||
           rel === "src/settings.ts") &&
         fs.existsSync(target) &&
-        !generated[rel]
+        !generated[rel] && action !== "wire"
       )
         throw new Error(`untracked generated target: ${rel}`)
     }
+    const metadataContent = JSON.stringify(items, null, 2) + "\n"
+    if ((recoveringLedger || !generated[".groot.json"]) && fs.existsSync(metadata) && fs.readFileSync(metadata, "utf8") !== metadataContent)
+      throw new Error("untracked generated target: .groot.json")
     checkingWire = action === "check-wire"
     if (action === "wire") {
+      const trackedBeforeWire = new Set(Object.keys(generated))
       const artifacts = ["src/index.ts", "src/bootstrap/composition.generated.ts", "src/settings.ts"]
       const originals = new Map(artifacts.map(rel => {
         const target = path.join(root, rel)
         return [target, fs.existsSync(target) ? fs.readFileSync(target) : undefined] as const
       }))
       try {
+        // Repair only controllers whose previous generated ownership is proven.
+        const removedControllers = new Map<string, Item>()
+        for (const old of previousItems) {
+          if (!old.uses || !old.controller || items.some(item => item.feature === old.feature && item.name === old.name && item.transport === old.transport && item.controller === old.controller)) continue
+          const transport = old.transport ?? (old.http ? "http" : "mcp")
+          const controller = old.controller.replace(/[A-Z]/g, (ch, index) => (index ? "-" : "") + ch.toLowerCase())
+          removedControllers.set(`src/modules/${old.feature}/adapters/inbound/${transport}/${controller}.controller.ts`, old)
+        }
+        for (const item of items) {
+          if (!item.uses || !item.controller) continue
+          const transport = item.transport ?? (item.http ? "http" : "mcp")
+          const controller = item.controller.replace(/[A-Z]/g, (ch, index) => (index ? "-" : "") + ch.toLowerCase())
+          const rel = `src/modules/${item.feature}/adapters/inbound/${transport}/${controller}.controller.ts`
+          if (!fs.existsSync(path.join(root, rel))) removedControllers.set(rel, item)
+        }
+        for (const [rel, removed] of removedControllers) {
+          const target = path.join(root, rel)
+          let current = root
+          for (const part of rel.split("/")) {
+            current = path.join(current, part)
+            if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`symbolic link in target: ${current}`)
+          }
+          const original = fs.existsSync(target) ? fs.readFileSync(target) : undefined
+          if (!generated[rel] || original && digest(original.toString("utf8")) !== generated[rel]) throw new Error(`generated file modified: ${rel}`)
+          originals.set(target, original)
+          const transport = removed.transport ?? (removed.http ? "http" : "mcp")
+          const active = items.filter(item => item.uses && item.feature === removed.feature && (item.transport ?? (item.http ? "http" : "mcp")) === transport && item.controller === removed.controller)
+          const exports = active.map(item => {
+            const symbol = pascal(item.name), member = symbol[0]!.toLowerCase() + symbol.slice(1)
+            return `export { handle as ${member}, declaredErrors as ${member}Errors } from "./${item.name}.js"`
+          }).join("\n")
+          writeTracked(root, target, exports ? exports + "\n" : "export {}\n")
+        }
         // Prepare against the current settings and generated host before validating.
+        temporaryWireRender = true
+        preparingRender = true
         render(root, items, true, true)
+        preparingRender = false
         validatingWire = true
         render(root, items, true)
+        for (const [target, original] of originals) {
+          const rel = path.relative(root, target)
+          if (original !== undefined && !trackedBeforeWire.has(rel) && fs.existsSync(target) && !original.equals(fs.readFileSync(target)))
+            throw new Error(`untracked generated target: ${rel}`)
+        }
+        temporaryWireRender = false
       } catch (error) {
+        temporaryWireRender = false
+        preparingRender = false
         for (const [target, original] of originals) {
           if (original === undefined) fs.rmSync(target, { force: true })
-          else fs.writeFileSync(target, original)
+          else if (!fs.existsSync(target) || !original.equals(fs.readFileSync(target))) fs.writeFileSync(target, original)
         }
         throw error
       }
     } else render(root, items, action !== "generate")
     if (checkingWire) return
-    writeTracked(root, metadata, JSON.stringify(items, null, 2) + "\n")
+    writeTracked(root, metadata, metadataContent)
     write(manifest, JSON.stringify(generated, null, 2) + "\n")
   } else
     throw new Error(

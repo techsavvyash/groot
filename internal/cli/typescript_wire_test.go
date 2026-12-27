@@ -1,11 +1,56 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/techsavvyash/groot/internal/filetree"
 )
+
+func TestManagedControllersRequireOriginalOwnership(t *testing.T) {
+	const handler = "src/modules/invoices/adapters/inbound/http/invoices.controller.ts"
+	const other = "src/modules/invoices/adapters/inbound/http/preview.ts"
+	const ledger = ".groot-generated.json"
+	source := func(value string) filetree.File {
+		return filetree.ExistingFile([]byte(value), 0644)
+	}
+	meta := func(key string, file filetree.File) filetree.File {
+		t.Helper()
+		data, err := json.Marshal(map[string]string{key: wireDigest(file)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return source(string(data))
+	}
+	initial, revised := source("export { handle } from './estimate.js'"), source("export {}")
+	old := map[string]filetree.File{handler: initial, ledger: meta(handler, initial)}
+	candidate := map[string]filetree.File{handler: revised, ledger: meta(handler, revised)}
+	assertOnlyController := func() {
+		t.Helper()
+		if paths, err := managedControllers(old, candidate); err != nil || len(paths) != 1 || paths[0] != handler {
+			t.Fatalf("expected one verified controller, got %v, %v", paths, err)
+		}
+	}
+	assertOnlyController()
+	delete(old, handler)
+	assertOnlyController()
+	old[handler] = source("hand edited")
+	if _, err := managedControllers(old, candidate); err == nil {
+		t.Fatal("accepted replacing a hand-edited controller")
+	}
+	old[handler] = initial
+	candidate[handler] = source("unexpected candidate")
+	if _, err := managedControllers(old, candidate); err == nil {
+		t.Fatal("accepted an unverified replacement")
+	}
+	old[ledger] = meta(other, initial)
+	if paths, err := managedControllers(old, candidate); err != nil || len(paths) > 0 {
+		t.Fatalf("new ledger or ordinary handler expanded allowed writes: %v, %v", paths, err)
+	}
+}
 
 func TestManagedTypeScriptWirePublishesOnlyValidatedArtifacts(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {

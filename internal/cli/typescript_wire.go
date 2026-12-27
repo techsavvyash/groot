@@ -1,16 +1,58 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/planning"
 )
+
+var generatedControllerPath = regexp.MustCompile(`^src/modules/[a-z][a-z0-9]*(-[a-z0-9]+)*/adapters/inbound/(http|mcp)/[a-z][a-z0-9]*(-[a-z0-9]+)*\.controller\.ts$`)
+var generatedControllerHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Controller re-exports become stale when a registration disappears. Only
+// the original ledger can grant permission to modify these module files.
+// An entry added by the candidate does not confer ownership.
+func managedControllers(before, after map[string]filetree.File) ([]string, error) {
+	const ledger = ".groot-generated.json"
+	var previous, next map[string]string
+	if !before[ledger].Exists() {
+		return nil, nil
+	}
+	if json.Unmarshal(before[ledger].Data, &previous) != nil || previous == nil ||
+		json.Unmarshal(after[ledger].Data, &next) != nil || next == nil {
+		return nil, errors.New("invalid TypeScript generated-file ledger")
+	}
+	var controllers []string
+	for _, name := range slices.Sorted(maps.Keys(previous)) {
+		if !generatedControllerPath.MatchString(name) {
+			continue
+		}
+		path := filepath.FromSlash(name)
+		old, candidate := before[path], after[path]
+		if old.Equal(candidate) && previous[name] == next[name] {
+			// Controllers can contain hand edits. A revision that leaves
+			// both the file and its ownership unchanged need not adopt it.
+			continue
+		}
+		if !generatedControllerHash.MatchString(previous[name]) || old.Exists() && wireDigest(old) != previous[name] {
+			return nil, fmt.Errorf("generated controller modified: %s", name)
+		}
+		hash, tracked := next[name]
+		if tracked != candidate.Exists() || tracked && hash != wireDigest(candidate) {
+			return nil, fmt.Errorf("generated controller does not match the candidate ledger: %s", name)
+		}
+		controllers = append(controllers, name)
+	}
+	return controllers, nil
+}
 
 func managedTypeScriptWire(dir, framework, configDirectory string) error {
 	root, err := os.OpenRoot(dir)
@@ -55,6 +97,11 @@ func managedTypeScriptWire(dir, framework, configDirectory string) error {
 		".groot.json", ".groot-generated.json", "src/index.ts", "src/settings.ts",
 		"src/bootstrap/composition.generated.ts",
 	}
+	controllers, err := managedControllers(before, after)
+	if err != nil {
+		return err
+	}
+	artifacts = append(artifacts, controllers...)
 	allowed := make(map[string]bool, len(artifacts))
 	changes := make([]filetree.Change, 0, len(artifacts))
 	for _, path := range artifacts {
