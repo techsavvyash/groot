@@ -51,7 +51,7 @@ type reader struct {
 // Inspect extracts validated native declarations and annotates unsupported
 // evidence. Configuration and application metadata are supplied by the caller.
 func Inspect(root string) (map[string]any, error) {
-	reader, err := inspect(root, nil)
+	reader, err := inspect(root, nil, "./...")
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,9 @@ func Inspect(root string) (map[string]any, error) {
 
 // ErrorContracts returns public declarations for native HTTP and MCP responses.
 func ErrorContracts(root string) ([]fault.OperationContract, error) {
-	reader, err := inspect(root, nil)
+	// The fault projection feeds Wire generation, which must be able to repair
+	// an injector compiled against older port or provider declarations.
+	reader, err := inspect(root, nil, "./internal/...")
 	if err != nil {
 		return nil, err
 	}
@@ -69,14 +71,14 @@ func ErrorContracts(root string) ([]fault.OperationContract, error) {
 
 // ErrorContractsForTransports projects public failures for enabled native hosts.
 func ErrorContractsForTransports(root string, profile project.Transports) ([]fault.OperationContract, error) {
-	reader, err := inspect(root, &profile)
+	reader, err := inspect(root, &profile, "./internal/...")
 	if err != nil {
 		return nil, err
 	}
 	return reader.errorContracts, nil
 }
 
-func inspect(root string, profile *project.Transports) (*reader, error) {
+func inspect(root string, profile *project.Transports, pattern string) (*reader, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -93,7 +95,7 @@ func inspect(root string, profile *project.Transports) (*reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	pkgs, err := source.Load(root, "./...")
+	pkgs, err := source.Load(root, pattern)
 	if err != nil {
 		return nil, fmt.Errorf("load Go project sources: %w", err)
 	}

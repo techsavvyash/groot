@@ -48,17 +48,15 @@ func VerifyAt(root string, update bool) []check.Diagnostic {
 func VerifyAtContext(ctx context.Context, root string, update bool) []check.Diagnostic {
 	diagnostics, err := check.Scan(root)
 	if err != nil {
-		if d, ok := declarationDiagnostic(root, err); ok {
-			return []check.Diagnostic{d}
+		if graph := declarationDiagnostics(root, err); len(graph) > 0 {
+			return graph
 		}
 		return []check.Diagnostic{{Rule: "GRT100", Remediation: err.Error()}}
 	} else if len(diagnostics) == 0 {
 		if err = wire(ctx, root, update); err != nil {
 			var native *wireFailure
-			var graph []check.Diagnostic
-			if d, ok := declarationDiagnostic(root, err); ok {
-				graph = []check.Diagnostic{d}
-			} else if errors.As(err, &native) {
+			graph := declarationDiagnostics(root, err)
+			if len(graph) == 0 && errors.As(err, &native) {
 				graph = wireGraphDiagnostics(root, native.output)
 			}
 			if len(graph) == 0 {
@@ -74,15 +72,22 @@ func VerifyAtContext(ctx context.Context, root string, update bool) []check.Diag
 	return diagnostics
 }
 
-func declarationDiagnostic(root string, err error) (check.Diagnostic, bool) {
+func declarationDiagnostics(root string, err error) []check.Diagnostic {
+	if grouped, ok := err.(interface{ Unwrap() []error }); ok {
+		var diagnostics []check.Diagnostic
+		for _, cause := range grouped.Unwrap() {
+			diagnostics = append(diagnostics, declarationDiagnostics(root, cause)...)
+		}
+		return diagnostics
+	}
 	var declaration *declarations.GraphError
 	if !errors.As(err, &declaration) {
-		return check.Diagnostic{}, false
+		return nil
 	}
 	d := check.Diagnostic{Rule: declaration.Rule, Chain: declaration.Chain, Remediation: declaration.Remediation}
 	absolute, _ := filepath.Abs(root)
 	setWirePosition(&d, absolute, []string{declaration.Position.Filename, strconv.Itoa(declaration.Position.Line), strconv.Itoa(declaration.Position.Column)})
-	return d, true
+	return []check.Diagnostic{d}
 }
 
 func serviceRoot(root string) error {

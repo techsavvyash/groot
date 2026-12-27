@@ -217,7 +217,7 @@ func (r *reader) register(pkg *packages.Package, module, transport string, owner
 		r.diagnostic("GRT402", "warning", "transport registration expression could not be resolved statically", id, source)
 	}
 	r.diagnoseDuplicate(section, key, entity, source)
-	r.transportTypes(pkg, module, transport, registered.callback, entity)
+	r.transportTypes(pkg, module, transport, registered, entity)
 	r.operationFaults(pkg, transport, registered, entity, op)
 	for _, port := range ports {
 		r.requirement(id, port, 1, source)
@@ -313,33 +313,27 @@ func (r *reader) handlerPorts(pkg *packages.Package, owner *ast.FuncDecl, callba
 	}
 	// References in the callback distinguish ports actually used from other
 	// parameters made available to a shared controller registration function.
-	body := callback
-	if expression, ok := callback.(*ast.Ident); ok {
-		if object, ok := pkg.TypesInfo.Uses[expression].(*types.Func); ok {
-			for _, file := range pkg.Syntax {
-				for _, declaration := range file.Decls {
-					if fn, ok := declaration.(*ast.FuncDecl); ok && pkg.TypesInfo.Defs[fn.Name] == object {
-						ast.Inspect(fn.Body, func(node ast.Node) bool {
-							if id, ok := node.(*ast.Ident); ok {
-								if used := pkg.TypesInfo.Uses[id]; used != nil {
-									add(used.Type())
-								}
-							}
-							return true
-						})
-					}
+	visited := make(map[*types.Func]bool)
+	var discover func(*packages.Package, ast.Node)
+	discover = func(owner *packages.Package, body ast.Node) {
+		ast.Inspect(body, func(node ast.Node) bool {
+			switch used := node.(type) {
+			case *ast.Ident:
+				if object := owner.TypesInfo.Uses[used]; object != nil {
+					add(object.Type())
+				}
+			case *ast.CallExpr:
+				if callee := typeutil.StaticCallee(owner.TypesInfo, used); callee != nil {
+					r.visitCallable(callee, visited, discover)
 				}
 			}
-		}
+			return true
+		})
 	}
-	ast.Inspect(body, func(node ast.Node) bool {
-		if id, ok := node.(*ast.Ident); ok {
-			if used := pkg.TypesInfo.Uses[id]; used != nil {
-				add(used.Type())
-			}
-		}
-		return true
-	})
+	if method, ok := symbolReference(pkg, callback).(*types.Func); ok {
+		r.visitCallable(method, visited, discover)
+	}
+	discover(pkg, callback)
 	if len(ports) == 0 && owner != nil {
 		if function, ok := pkg.TypesInfo.Defs[owner.Name].(*types.Func); ok {
 			params := function.Signature().Params()
@@ -392,8 +386,8 @@ func slugOf(name string) string {
 	return safeID(out.String())
 }
 
-func (r *reader) transportTypes(pkg *packages.Package, module, transport string, callback ast.Expr, entity row) {
-	t := pkg.TypesInfo.TypeOf(callback)
+func (r *reader) transportTypes(pkg *packages.Package, module, transport string, registration registration, entity row) {
+	t := pkg.TypesInfo.TypeOf(registration.callback)
 	if t == nil {
 		r.incomplete["types"] = true
 		return
@@ -404,10 +398,13 @@ func (r *reader) transportTypes(pkg *packages.Package, module, transport string,
 		return
 	}
 	input, output := 1, 0
+	var inputOverride, outputOverride bool
 	if transport == "mcp" {
 		input, output = 2, 1
+		inputOverride = r.mcpSchemaOverride(pkg, module, entity, registration.metadata, "input", "InputSchema")
+		outputOverride = r.mcpSchemaOverride(pkg, module, entity, registration.metadata, "output", "OutputSchema")
 	}
-	if signature.Params().Len() > input {
+	if !inputOverride && signature.Params().Len() > input {
 		typ := signature.Params().At(input).Type()
 		if transport == "http" {
 			if id := r.humaInput(module, typ); id != "" {
@@ -417,7 +414,7 @@ func (r *reader) transportTypes(pkg *packages.Package, module, transport string,
 			entity["inputTypeId"] = r.describeType(module, "wire", typ)
 		}
 	}
-	if signature.Results().Len() > output+1 {
+	if !outputOverride && signature.Results().Len() > output+1 {
 		typ := signature.Results().At(output).Type()
 		space := "wire"
 		if transport == "http" {

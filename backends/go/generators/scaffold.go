@@ -197,6 +197,7 @@ func Injector(dir string, update bool) error {
 	defer gen.root.Close()
 	i := 0
 	var catalogFeatures []string
+	var missingProviders []error
 	needsSettings := false
 	for _, feature := range features {
 		if !feature.IsDir() || !namePattern.MatchString(feature.Name()) {
@@ -263,11 +264,12 @@ func Injector(dir string, update bool) error {
 					continue
 				}
 				if !legacy[port] && !declared[port] {
-					return &declarations.GraphError{
+					missingProviders = append(missingProviders, &declarations.GraphError{
 						Rule: "GRT202", Position: registration.source,
 						Chain:       []string{registration.pkg + "." + registration.function, pkg + "/ports/inbound." + port},
 						Remediation: "Declare or bind a provider for the required inbound port in this module.",
-					}
+					})
+					continue
 				}
 				if !used["ports"] {
 					fmt.Fprintf(&imports, "ports%d %q\n", i, pkg+"/ports/inbound")
@@ -309,6 +311,9 @@ func Injector(dir string, update bool) error {
 			}
 		}
 		i++
+	}
+	if len(missingProviders) > 0 {
+		return errors.Join(missingProviders...)
 	}
 	configFeatures, err := declarations.ConfigFeatures(dir)
 	if err != nil {

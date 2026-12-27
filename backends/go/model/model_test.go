@@ -104,12 +104,22 @@ import (
  "`+payments+`ports/inbound"
 )
 type Request struct{ Amount int64 `+"`json:\"amount\"`"+` }
-type Response struct{ Result int64 `+"`json:\"result\"`"+` }
+type Response struct{ Result []int64 `+"`json:\"result\"`"+` }
 func RegisterCharge(server *mcp.Server,charge inbound.Charge){
- mcp.AddTool(server,&mcp.Tool{Name:"charge_account",Meta:mcp.Meta{"groot.dev/operationId":"operation:payments/charge"}},func(ctx context.Context,_ *mcp.CallToolRequest,value Request)(*mcp.CallToolResult, Response,error){
-  result,err:=charge.Execute(ctx,value.Amount)
-  return nil,Response{result},err
- })
+ c:=controller{charge:charge}
+ c.register(server)
+}
+type controller struct{ charge inbound.Charge }
+func (c *controller) register(server *mcp.Server) {
+ mcp.AddTool(server,&mcp.Tool{
+  Name:"charge_account",Meta:mcp.Meta{"groot.dev/operationId":"operation:payments/charge"},
+  OutputSchema:map[string]any{"type":"object","additionalProperties":false,"required":[]string{"result"},
+   "properties":map[string]any{"result":map[string]any{"type":"array","minItems":1,"maxItems":3,"items":map[string]any{"type":"integer"}}}},
+ },c.execute)
+}
+func (c *controller) execute(ctx context.Context,_ *mcp.CallToolRequest,value Request)(*mcp.CallToolResult, Response,error){
+ result,err:=c.charge.Execute(ctx,value.Amount)
+ return nil,Response{[]int64{result}},err
 }
 `)
 	cmd := exec.CommandContext(t.Context(), "go", "mod", "tidy")
@@ -169,11 +179,22 @@ func RegisterCharge(server *mcp.Server,charge inbound.Charge){
 	if tool["operationId"] != route["operationId"] {
 		t.Fatal("transports do not share the operation")
 	}
+	output := find("types", tool["outputTypeId"].(string))
+	result := output["fields"].([]any)[0].(map[string]any)
+	resultList := find("types", result["typeId"].(string))
+	constraints := resultList["constraints"].(map[string]any)
+	resultItem := find("types", resultList["elementTypeId"].(string))
+	if output["evidence"] != "declared" || output["source"] == nil || result["nullable"] != false ||
+		resultList["nullable"] == true || fmt.Sprint(constraints["minLength"]) != "1" || fmt.Sprint(constraints["maxLength"]) != "3" ||
+		resultItem["representation"] != "integer" {
+		t.Fatalf("explicit MCP output schema did not override the nullable Go slice: %v %v %v", output, resultList, resultItem)
+	}
 	if got := find("hosts", "host:mcp")["enabled"]; got != false {
 		t.Errorf("MCP enabled = %v", got)
 	}
 	find("families", "family:payments/journal")
 	find("requirements", "requirement:payments/Charger/provider/payments/outbound/Journal")
+	find("requirements", "requirement:payments/charge/tool/payments/inbound/Charge")
 	encoded, _ := json.Marshal(document["bindings"])
 	if !strings.Contains(string(encoded), `{"requirementId":"requirement:payments/Charger/provider/payments/outbound/Journal","targetId":"family:payments/journal"}`) {
 		t.Errorf("missing family binding: %s", encoded)
@@ -187,6 +208,23 @@ func RegisterCharge(server *mcp.Server,charge inbound.Charge){
 	if raw, _ := json.Marshal(tool["name"]); string(raw) != `{"kind":"literal","value":"charge_account"}` {
 		t.Fatalf("MCP public name lost: %s", raw)
 	}
+	mcpPath := "internal/payments/adapters/inbound/mcp/charge.go"
+	mcpSource, err := os.ReadFile(filepath.Join(application, mcpPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(mcpPath, strings.Replace(string(mcpSource), `"minItems":1`, `"contains":map[string]any{"type":"integer"}`, 1))
+	unsupported, err := model.Inspect(application)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostics, _ := json.Marshal(unsupported["diagnostics"])
+	tools, _ := json.Marshal(unsupported["tools"])
+	if !strings.Contains(string(diagnostics), "cannot project explicit MCP output schema") || strings.Contains(string(tools), "outputTypeId") ||
+		!strings.Contains(fmt.Sprint(unsupported["incomplete"]), "types") {
+		t.Fatalf("unsupported schema must report uncertainty without a guessed type: %s %s", diagnostics, tools)
+	}
+	write(mcpPath, string(mcpSource))
 	path := "internal/payments/adapters/inbound/httpapi/charge.go"
 	original, err := os.ReadFile(filepath.Join(application, path))
 	if err != nil {

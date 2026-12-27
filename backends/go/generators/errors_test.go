@@ -93,6 +93,13 @@ func TestGeneratedErrorCatalog(t *testing.T) {
 		!strings.Contains(string(tools), "groot.dev/errors") || !strings.Contains(string(tools), "payments.store_unavailable") {
 		t.Fatalf("native contract omitted catalog metadata: %s %s", api, tools)
 	}
+	// Changing a provider or port can invalidate the previous Wire output.
+	// The source-only fault projection must still allow repairing that output.
+	stale, err := os.OpenFile("cmd/service/wire_gen.go", os.O_APPEND|os.O_WRONLY, 0)
+	must(t, err)
+	_, err = stale.WriteString("\nvar _ removedPort\n")
+	must(t, err)
+	must(t, stale.Close())
 	must(t, Injector(".", true))
 	run("tool", "wire", "gen", "-generate_command=go tool wire", "./cmd/service")
 	run("test", "./...")

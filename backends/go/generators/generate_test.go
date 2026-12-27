@@ -1,6 +1,8 @@
 package scaffold
 
 import (
+	"bytes"
+	"go/format"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,6 +68,16 @@ func TestGenerateFamilyAndPortBinding(t *testing.T) {
 		must(t, err)
 		if !strings.Contains(string(data), want) {
 			t.Errorf("%s implementation should contain %q", name, want)
+		}
+	}
+	for _, path := range []string{"module.go", "family_repository.go", "config.go"} {
+		path = filepath.Join("internal/payments", path)
+		data, err := os.ReadFile(path)
+		must(t, err)
+		formatted, err := format.Source(data)
+		must(t, err)
+		if !bytes.Equal(formatted, data) {
+			t.Errorf("generated updates left %s unformatted", path)
 		}
 	}
 	for _, name := range []string{"postgres", "cache"} {

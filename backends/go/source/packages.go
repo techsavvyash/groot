@@ -69,8 +69,13 @@ func load(conf *packages.Config, patterns []string) ([]*packages.Package, error)
 			if !strings.HasPrefix(pattern, "./") {
 				return pkg.PkgPath == pattern
 			}
-			directory := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(pattern, "./")))
+			suffix, subtree := strings.CutSuffix(strings.TrimPrefix(pattern, "./"), "/...")
+			directory := filepath.Join(root, filepath.FromSlash(suffix))
 			return slices.ContainsFunc(pkg.GoFiles, func(file string) bool {
+				if subtree {
+					relative, err := filepath.Rel(directory, file)
+					return err == nil && filepath.IsLocal(relative)
+				}
 				return filepath.Dir(file) == directory
 			})
 		}) {

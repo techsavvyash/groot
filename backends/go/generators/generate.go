@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/format"
@@ -50,6 +51,21 @@ func GenerateAt(root, kind, target string, args ...string) error {
 	changes, err := gen.plan(kind, target, args)
 	if err != nil {
 		return err
+	}
+	for index, change := range changes {
+		if !change.Old.Exists() || !change.New.Exists() || filepath.Ext(change.Path) != ".go" {
+			continue
+		}
+		original, err := format.Source(change.Old.Data)
+		if err != nil || !bytes.Equal(original, change.Old.Data) {
+			// Keep unrelated handwritten formatting in existing declarations.
+			continue
+		}
+		data, err := format.Source(change.New.Data)
+		if err != nil {
+			return fmt.Errorf("format generated update to %s: %w", change.Path, err)
+		}
+		changes[index].New = filetree.ExistingFile(data, change.New.Mode)
 	}
 	return filetree.Apply(gen.root, changes)
 }
