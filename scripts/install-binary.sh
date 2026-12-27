@@ -35,7 +35,14 @@ target=$(CDPATH= cd -- "$target" && pwd -P)
 binary=$target/groot
 receipt=$target/.groot-binary.sha256
 lock=$target/.groot-install-lock
-if ! mkdir "$lock" 2>/dev/null; then printf 'Another installer is using %s.\n' "$target" >&2; exit 1; fi
+if ! problem=$(mkdir "$lock" 2>&1); then
+    if [ -d "$lock" ]; then
+        printf 'Another installer is using %s.\n' "$target" >&2
+    else
+        printf '%s\n' "$problem" >&2
+    fi
+    exit 1
+fi
 stage=
 cleanup() { [ -z "$stage" ] || rm -f -- "$stage"; rm -f -- "$lock/receipt" "$lock/previous"; rmdir "$lock"; }
 trap cleanup 0
@@ -58,6 +65,12 @@ stage=$(mktemp "$target/.groot-download.XXXXXX")
 curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 1 "https://github.com/techsavvyash/groot/releases/download/$version/groot-$platform" -o "$stage" </dev/null
 if [ "$(digest "$stage")" != "$expected" ]; then printf '%s\n' 'Downloaded Groot checksum does not match.' >&2; exit 1; fi
 chmod 755 "$stage"
+# Some shells check mode bits alone for -x, even on a noexec mount.
+# The version command needs neither a language toolchain nor a writable cache.
+if ! probe=$("$stage" version 2>&1); then
+    printf 'Cannot run Groot in %s. Check your platform and GROOT_INSTALL_DIR.\n%s\n' "$target" "$probe" >&2
+    exit 1
+fi
 # Write the receipt before replacement. If interrupted, a mismatched receipt fails closed.
 if [ -f "$receipt" ]; then cp "$receipt" "$lock/previous"; fi
 printf '%s\n' "$expected" > "$lock/receipt"

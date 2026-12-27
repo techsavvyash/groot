@@ -117,8 +117,32 @@ class InstallerTest(unittest.TestCase):
         (self.bin / "groot").write_text("old")
         self.assertEqual(self.run_installer().returncode, 0)
         (self.bin / ".groot-install-lock").mkdir()
-        self.assertNotEqual(self.run_installer().returncode, 0)
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Another installer", result.stderr)
         self.assertEqual((self.bin / "groot").read_bytes(), PAYLOAD)
+
+    def test_target_storage_failure_is_not_reported_as_concurrency(self):
+        mkdir = self.tools / "mkdir"
+        mkdir.write_text('#!/bin/sh\ncase "$1" in */.groot-install-lock) '
+                         'echo "No space left on device" >&2; exit 1;; esac\nexec /bin/mkdir "$@"\n')
+        mkdir.chmod(0o755)
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No space left on device", result.stderr)
+        self.assertNotIn("Another installer", result.stderr)
+        self.assertFalse((self.root / "download").exists())
+
+    def test_noexec_target_leaves_existing_installation_intact(self):
+        self.assertEqual(self.run_installer().returncode, 0)
+        chmod = self.tools / "chmod"
+        chmod.write_text("#!/bin/sh\nexit 0\n")
+        chmod.chmod(0o755)
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GROOT_INSTALL_DIR", result.stderr)
+        self.assertEqual((self.bin / "groot").read_bytes(), PAYLOAD)
+        self.assertFalse((self.bin / ".groot-install-lock").exists())
 
 
 if __name__ == "__main__":
