@@ -1,27 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
   <!-- Folder tabs share a sprout. Opening the folder reveals the first sheet. -->
   <symbol id="folder" viewBox="0 0 20 18">
-    <path fill="var(--rim)" d="M1 4h1V3h6v1h2v1h8v1h1v10h-1v1H2v-1H1z"/>
-    <path fill="var(--shine)" d="M2 4h6v1h1v1h9v2H2z"/>
-    <path fill="var(--shade)" d="M2 5h6v1h1v1h9v9H2z"/>
-    <path fill="var(--front)" d="M2 8h16v6h-1v1H3v-1H2z"/>
-    <path fill="var(--shine)" d="M2 8h16v1H2zM3 9h1v2H3z"/>
-    <path fill="var(--shade)" d="M12 12h4v1h-4z"/>
+    <path fill="var(--rim, #397635)" d="M1 4h1V3h6v1h2v1h8v1h1v10h-1v1H2v-1H1z"/>
+    <path fill="var(--shine, #dcff87)" d="M2 4h6v1h1v1h9v2H2z"/>
+    <path fill="var(--shade, #67a733)" d="M2 5h6v1h1v1h9v9H2z"/>
+    <path fill="var(--front, #a2d849)" d="M2 8h16v6h-1v1H3v-1H2z"/>
+    <path fill="var(--shine, #dcff87)" d="M2 8h16v1H2zM3 9h1v2H3z"/>
+    <path fill="var(--shade, #67a733)" d="M12 12h4v1h-4z"/>
     <path fill="#39994c" d="M13 6V4h-2V3h-1V1h3v1h1v1h1V2h3v2h-1v1h-2v1z"/>
     <path fill="#bafb52" d="M10 1h3v1h1v1h-2V2h-2zM15 3V2h3v1h-1v1h-2z"/>
   </symbol>
   <symbol id="folder-open" viewBox="0 0 20 18">
-    <path fill="var(--rim)" d="M0 4h1V3h6v1h2v1h8v1h1v2h2v4h-1v3h-1v2H2v-1H1v-4H0z"/>
-    <path fill="var(--shine)" d="M1 4h6v1h1v1h9v2H1z"/>
-    <path fill="var(--shade)" d="M1 5h6v1h1v1h9v5H2v-2H1z"/>
+    <path fill="var(--rim, #397635)" d="M0 4h1V3h6v1h2v1h8v1h1v2h2v4h-1v3h-1v2H2v-1H1v-4H0z"/>
+    <path fill="var(--shine, #dcff87)" d="M1 4h6v1h1v1h9v2H1z"/>
+    <path fill="var(--shade, #67a733)" d="M1 5h6v1h1v1h9v5H2v-2H1z"/>
     <path fill="#fff7ce" d="M3 7h13v4H3z"/>
     <path fill="#c5d6ac" d="M4 8h9v1H4z"/>
     <path fill="#429944" d="M13 7V4h-2V3h-1V1h3v1h1v1h1V1h1V0h4v2h-1v1h-1v1h-3v3z"/>
     <path fill="#bffc46" d="M10 1h3v1h1v1h-2V2h-2zM15 2V1h1V0h4v1h-2v1h-1v1h-2z"/>
-    <path fill="var(--rim)" d="M2 13h1v-3h1V8h6V7h9v3h-1v3h-1v3H2z"/>
-    <path fill="var(--front)" d="M3 14h1v-3h1V9h6V8h8v3h-1v3h-1v2H3z"/>
-    <path fill="var(--shine)" d="M3 14h1v-3h1V9h6V8h8v1h-8v1H6v2H5v2H4v1H3z"/>
-    <path fill="var(--shade)" d="M4 15h12v-2h1v-3h1V9h1v2h-1v3h-1v2H4z"/>
+    <path fill="var(--rim, #397635)" d="M2 13h1v-3h1V8h6V7h9v3h-1v3h-1v3H2z"/>
+    <path fill="var(--front, #a2d849)" d="M3 14h1v-3h1V9h6V8h8v3h-1v3h-1v2H3z"/>
+    <path fill="var(--shine, #dcff87)" d="M3 14h1v-3h1V9h6V8h8v1h-8v1H6v2H5v2H4v1H3z"/>
+    <path fill="var(--shade, #67a733)" d="M4 15h12v-2h1v-3h1V9h1v2h-1v3h-1v2H4z"/>
   </symbol>
 
   <!-- Get started: an open field guide, a bolt, a magic wand and a blueprint. -->

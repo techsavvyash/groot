@@ -2,11 +2,11 @@
 // different hooks should make the build fail so the integration is reviewed.
 import { readFileSync, writeFileSync } from "node:fs"
 
-const path = "quartz/components/scripts/mermaid.inline.ts"
+let path = "quartz/components/scripts/mermaid.inline.ts"
 let source = readFileSync(path, "utf8")
 function replaceOnce(original, updated) {
   if (source.includes(updated)) return
-  if (source.split(original).length !== 2) throw new Error("Unexpected Quartz Mermaid source at " + original)
+  if (source.split(original).length !== 2) throw new Error("Unexpected " + path + " at " + original)
   source = source.replace(original, updated)
 }
 
@@ -30,4 +30,20 @@ replaceOnce("    await mermaid.run({ nodes })", `    try {
 replaceOnce("  await renderMermaid()", `  await renderMermaid()
   if (retired) return`)
 
+writeFileSync(path, source)
+
+// A long-lived tab must not morph new navigation markup into an old app.
+// Older Quartz routers replace the unmarked stylesheet with the next page's.
+// Preserve it only when we know both pages share the same assets.
+path = "quartz/components/scripts/spa.inline.ts"
+source = readFileSync(path, "utf8")
+replaceOnce("  normalizeRelativeURLs(html, url)", `  normalizeRelativeURLs(html, url)
+  const active = document.head.querySelector<HTMLLinkElement>("link[data-groot-docs]")
+  const next = html.head.querySelector<HTMLLinkElement>("link[data-groot-docs]")
+  if (!active || !next || active.href !== next.href) {
+    if (isBack) window.location.replace(url)
+    else window.location.assign(url)
+    return
+  }
+  active.dataset.persist = next.dataset.persist = "true"`)
 writeFileSync(path, source)

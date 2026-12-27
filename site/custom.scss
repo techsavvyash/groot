@@ -252,7 +252,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, pre:focus-visible {
       border-radius: 5px;
       &:hover { background: var(--highlight); color: var(--secondary); }
     }
-    .toggle-folders:not(.expand) .plus, .close-chapters { display: none; }
+    button[hidden], .toggle-folders:not(.expand) .plus, .close-chapters { display: none; }
   }
   .file-tree {
     padding: 0 .9rem 2rem 0;
@@ -299,7 +299,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, pre:focus-visible {
       line-height: 1.33;
       color: var(--quiet);
       &:hover { color: var(--dark); }
-      &[aria-current] { background: var(--pick); color: var(--secondary); font-weight: 640; }
+      &[aria-current] { background: var(--pick); color: var(--secondary); font-weight: 640; box-shadow: none; }
       &::before, &::after {
         content: "";
         position: absolute;
@@ -741,7 +741,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, pre:focus-visible {
       border-bottom: 1px solid var(--lightgray);
       h2 { font-size: .765rem; }
       button { width: 44px; height: 44px; }
-      .close-chapters { display: grid; }
+      .close-chapters { display: grid; position: static; justify-content: center; }
     }
     .file-tree { padding: .44rem .7rem max(1rem, env(safe-area-inset-bottom)); }
     summary {

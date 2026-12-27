@@ -66,7 +66,7 @@ export const Skip: QuartzComponent = () => (
 
 function FileIcon({ name }: { name: string }) {
   return (
-    <svg class="file-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+    <svg class="file-icon" width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
       <use href={"/forest/explorer.svg#" + name} />
     </svg>
   )
@@ -78,7 +78,7 @@ export const Chapters: QuartzComponent = props => {
     <nav id="chapters" aria-label="Documentation">
       <div class="explorer-tools">
         <h2>Explorer</h2>
-        <button type="button" class="toggle-folders" aria-label="Collapse all folders" title="Collapse all folders">
+        <button type="button" class="toggle-folders" hidden aria-label="Collapse all folders" title="Collapse all folders">
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true">
             <path d="M2 13V3q0-1 1-1h10" />
             <rect x="6" y="6" width="12" height="12" rx="1.5" />
@@ -100,7 +100,7 @@ export const Chapters: QuartzComponent = props => {
                 <svg class="disclosure" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="m5 3 4 4-4 4" />
                 </svg>
-                <svg class="folder-icon" viewBox="0 0 20 18" aria-hidden="true" shape-rendering="crispEdges">
+                <svg class="folder-icon" width="24" height="22" viewBox="0 0 20 18" aria-hidden="true" shape-rendering="crispEdges">
                   <use class="shut" href="/forest/explorer.svg#folder" />
                   <use class="opened" href="/forest/explorer.svg#folder-open" />
                 </svg>
@@ -108,7 +108,7 @@ export const Chapters: QuartzComponent = props => {
               </summary>
               <div class="files">
                 {files.map(file => (
-                  <a href={"/" + file.slug} aria-current={file.current ? "page" : undefined}>
+                  <a href={"/" + file.slug} data-router-ignore aria-current={file.current ? "page" : undefined}>
                     <FileIcon name={file.slug} />{file.name}
                   </a>
                 ))}

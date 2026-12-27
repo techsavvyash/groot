@@ -68,6 +68,23 @@ function descendants(node, tag) {
 const symbols = descendants(parse(read("forest/explorer.svg")), "symbol").map(node => attrs(node).id)
 assert.deepEqual(symbols.sort(), ["folder", "folder-open", ...chapters.map(file => file.slice(0, -5))].sort(),
   "Give each chapter its own pixel icon in forest/explorer.svg")
+const revision = read("documentation.html").match(/href="\/index\.css\?v=([a-f0-9]{16})"/)?.[1]
+assert(revision, "Missing versioned docs stylesheet")
+for (const file of [...chapters, "404.html"]) {
+  const html = read(file)
+  assert(html.includes(`<link href="/index.css?v=${revision}" rel="stylesheet" data-groot-docs/>`),
+    file + " must let the router check the stylesheet before persisting it")
+  for (const script of ["prescript", "postscript"]) {
+    assert(html.includes(`src="/${script}.js?v=${revision}"`), file + " mixed documentation versions")
+  }
+}
+const sprite = "/forest/explorer.svg?v=" + revision + "#"
+function checkIcon(node, name, width, height, file) {
+  const icons = descendants(node, "svg").map(attrs).filter(icon => icon.class === name)
+  assert.equal(icons.length, 1, file + " missing " + name)
+  assert.deepEqual([icons[0].width, icons[0].height], [String(width), String(height)],
+    file + " needs a compact " + name + " before the stylesheet loads")
+}
 for (const file of chapters) {
   const elements = ids.get(file)
   for (const id of ["chapter", "chapters", "docs-menu", "docs-theme"]) {
@@ -79,13 +96,15 @@ for (const file of chapters) {
   for (const folder of folders) {
     const [summary] = descendants(folder, "summary")
     assert(summary && text(summary).trim(), file + " missing folder label")
+    checkIcon(summary, "folder-icon", 24, 22, file)
     assert.deepEqual(descendants(summary, "use").map(node => attrs(node).href),
-      ["/forest/explorer.svg#folder", "/forest/explorer.svg#folder-open"])
+      [sprite + "folder", sprite + "folder-open"])
   }
   const files = folders.flatMap(folder => descendants(folder, "a"))
   for (const entry of files) {
+    checkIcon(entry, "file-icon", 18, 18, file)
     assert.deepEqual(descendants(entry, "use").map(node => attrs(node).href),
-      ["/forest/explorer.svg#" + attrs(entry).href.slice(1)], file + " incorrect file icon")
+      [sprite + attrs(entry).href.slice(1)], file + " incorrect file icon")
   }
   const entries = files.map(attrs)
   assert.equal(entries.filter(a => a["aria-current"] === "page").length, 1, file + " should highlight one chapter")

@@ -57,6 +57,10 @@ function setupExplorer(nav: HTMLElement, signal: AbortSignal) {
     for (const folder of folders) folder.open = expand
     rememberFolders()
   }, { signal })
+  // Tabs still running the pre-explorer script get native folders and links.
+  // Let Quartz take over only once the matching controls are connected.
+  toggle.hidden = false
+  tree.querySelectorAll("a[data-router-ignore]").forEach(link => link.removeAttribute("data-router-ignore"))
 
   function reveal(item: HTMLElement) {
     if (!tree.clientHeight) return
