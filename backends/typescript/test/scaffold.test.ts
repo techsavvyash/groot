@@ -47,7 +47,8 @@ test("wire composes module settings and startup validates before acquisition", a
   const run = (cwd: string, ...args: string[]) =>
     spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
   try {
-    assert.equal(run(dir, "new", "demo").status, 0)
+    const created = run(dir, "new", "demo")
+    assert.equal(created.status, 0, created.stderr)
     const project = path.join(dir, "demo")
     assert.equal(
       run(project, "generate", "service", "payments/create").status,
@@ -153,7 +154,8 @@ test("module, config, ports and layout refactor preserve handwritten files", () 
   const run = (cwd: string, ...args: string[]) =>
     spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: "utf8" })
   try {
-    assert.equal(run(dir, "new", "demo").status, 0)
+    const created = run(dir, "new", "demo")
+    assert.equal(created.status, 0, created.stderr)
     const project = path.join(dir, "demo")
     assert.equal(
       run(project, "generate", "module", "payments", "--layout", "split")

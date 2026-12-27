@@ -13,7 +13,8 @@ test("access inventory matches actual composed roots and dependencies and fails 
   try {
     const root = path.join(scratch,"books")
     fs.cpSync(example,root,{recursive:true,filter:source=>!["node_modules","dist",".groot"].includes(path.basename(source))})
-    fs.symlinkSync(path.join(example,"node_modules"),path.join(root,"node_modules"),"dir")
+    // A fresh checkout installs the workspaces, including the runtime under test.
+    fs.symlinkSync(path.resolve(import.meta.dirname,"../../../node_modules"),path.join(root,"node_modules"),"dir")
     const request = (operation = "access-operations") => {
       const result = spawnSync(process.execPath,[protocol,"request",operation,root],{encoding:"utf8",maxBuffer:4*1024*1024})
       assert.equal(result.status,0,result.stderr)
@@ -36,9 +37,15 @@ test("access inventory matches actual composed roots and dependencies and fails 
     assert.equal(protectedApp.payload,original.payload)
     assert.match(request("heimdall-operations").error ?? "",/Heimdall/)
 
-    // The test example can have an older installed runtime pin. Static
-    // discovery must still never evaluate the trusted factory declaration.
-    fs.writeFileSync(path.join(root,"src/bootstrap/access.ts"),`import { Access as Auth } from "@groot/typescript-runtime"\n// @ts-ignore fixture may use an older runtime pin\nexport const policy = Auth.heimdallWithBackend(null, {})\nthrow new Error("PRIVATE_POLICY_CANARY")`)
+    // Static discovery must never evaluate the trusted factory declaration.
+    fs.writeFileSync(path.join(root,"src/bootstrap/access.ts"),`
+      import { Access as Auth } from "@groot/typescript-runtime"
+      export const policy = Auth.heimdallWithBackend({
+        authenticate: async () => { throw new Error("unreachable") },
+        tenant: () => ({ require: async () => {} }),
+      }, { clientId: "web", workspace: "north", permissions: {} })
+      throw new Error("PRIVATE_POLICY_CANARY")
+    `)
     const heimdall = request("heimdall-operations")
     assert.equal(heimdall.error,undefined)
     assert.equal(heimdall.payload,original.payload)
