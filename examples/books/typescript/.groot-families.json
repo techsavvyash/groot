@@ -1,0 +1,17 @@
+[
+  {
+    "feature": "invoices",
+    "name": "catalog",
+    "ports": [
+      {
+        "symbol": "PlanStore",
+        "file": "plan-store"
+      }
+    ],
+    "candidates": [
+      "memory",
+      "postgres"
+    ],
+    "default": "memory"
+  }
+]

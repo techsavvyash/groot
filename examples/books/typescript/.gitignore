@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+/config/local.yaml
+/.groot/*
+!/.groot/runtime/
+!/.groot/runtime/typescript/dist/
+!/.groot/runtime/typescript/dist/**

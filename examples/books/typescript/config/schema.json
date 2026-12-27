@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "invoices": {
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "default": "memory",
+              "enum": [
+                "memory",
+                "postgres"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "catalog.provider": {
+          "default": "memory",
+          "enum": [
+            "memory",
+            "postgres"
+          ],
+          "type": "string"
+        },
+        "postgres": {
+          "additionalProperties": false,
+          "properties": {
+            "dsn": {
+              "type": "string",
+              "writeOnly": true
+            }
+          },
+          "type": "object"
+        },
+        "postgres.dsn": {
+          "type": "string",
+          "writeOnly": true
+        }
+      },
+      "type": "object"
+    },
+    "invoices.catalog.provider": {
+      "default": "memory",
+      "enum": [
+        "memory",
+        "postgres"
+      ],
+      "type": "string"
+    },
+    "invoices.postgres.dsn": {
+      "type": "string",
+      "writeOnly": true
+    }
+  },
+  "title": "Groot configuration overlay",
+  "type": "object"
+}

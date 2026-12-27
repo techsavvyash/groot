@@ -1,0 +1,16 @@
+[
+  {
+    "feature": "invoices",
+    "port": "PlanLister",
+    "portFile": "plan-lister",
+    "implementation": "PlansService",
+    "implementationFile": "plans"
+  },
+  {
+    "feature": "invoices",
+    "port": "PlanSplitter",
+    "portFile": "plan-splitter",
+    "implementation": "PlansService",
+    "implementationFile": "plans"
+  }
+]

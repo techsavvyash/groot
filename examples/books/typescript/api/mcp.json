@@ -1,0 +1,88 @@
+{
+  "tools": [
+    {
+      "_meta": {
+        "groot.dev/errors": [
+          {
+            "code": "invoices.invalid_line",
+            "kind": "invalid",
+            "message": "Invalid quantity or unit price",
+            "status": 400
+          },
+          {
+            "code": "invoices.plan_store_unavailable",
+            "kind": "unavailable",
+            "message": "Payment plans temporarily unavailable",
+            "status": 503
+          },
+          {
+            "code": "invoices.plan_unavailable",
+            "kind": "invalid",
+            "message": "Payment plan unavailable",
+            "status": 400
+          }
+        ],
+        "groot.dev/operationId": "operation:invoices/preview-plan"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Preview an invoice and split its discounted total into payments",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "payments": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "price_paise": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "units": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "units",
+          "price_paise",
+          "payments"
+        ],
+        "type": "object"
+      },
+      "name": "preview_payment_plan",
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "instalments_paise": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "maxItems": 120,
+            "minItems": 1,
+            "type": "array"
+          },
+          "total_paise": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_paise",
+          "instalments_paise"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

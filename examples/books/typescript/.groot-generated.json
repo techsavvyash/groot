@@ -1,0 +1,15 @@
+{
+  ".groot.json": "23206e3def2d2f869231aac8b7af4d20cb19b88ddc3f3a399b90b0a474e0b7b5",
+  "src/settings.ts": "daf6def0956d2b5172844df28daee5c9400e2760c8d04e62c400321724634fc6",
+  "src/bootstrap/composition.generated.ts": "2f39c96d0c808dae1109055a8f6bc318b39f449c9e67792a93e2e58543b1189d",
+  "src/modules/invoices/services.ts": "c7cc4b697cc936bd80bedc43868fadb39eab4696866db48c42d1110e1346691a",
+  "src/modules/invoices/module.ts": "473b662952227f0736c4ec86ea6ed458c7f010c37638d388289da1333dcd634f",
+  "src/modules/invoices/families/catalog-config.ts": "86de3eaff6d42fb85a44b350f44a17c11769ce4f42737270bf8b6eb3523094b1",
+  ".groot-families.json": "bd392b085f58a057b7ad6ed9e396f5ad7a71a82f6c3d7b9d70a47e5ee5a18b84",
+  "src/modules/invoices/families/adapter-postgres-postgres-config.ts": "9f26877645acb6ec78c7b56013fd64e3393fdc2b9a40fa2d39d08d1b392b2f95",
+  ".groot-port-bindings.json": "8e33a571a0c73bb88e81593551d2b9a5c149a56b4ad58877fc0d5641f3344277",
+  "src/modules/invoices/adapters/inbound/http/invoices.controller.ts": "520485afec84a2865ab10df4d5e4b86fded389e6c28733163c2bd7958ddaef20",
+  "src/modules/invoices/adapters/inbound/mcp/payments.controller.ts": "a4ac658cb91ae90d7153e863250827801b177a6641434d5534d40d3040ee2602",
+  "src/modules/invoices/errors.ts": "ccb9f013170da36dc65dab86e1214ff5047ba2aaf28f15e067a0d5e677c76c2a",
+  ".groot-errors.json": "bbfeff8cc2aaab37e3d5586ae017fc915f2d56d583243a080f4af1447f041b8d"
+}

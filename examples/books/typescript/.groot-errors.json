@@ -1,0 +1,17 @@
+[
+  {
+    "feature": "invoices",
+    "name": "invalid-line",
+    "kind": "invalid"
+  },
+  {
+    "feature": "invoices",
+    "name": "plan-unavailable",
+    "kind": "invalid"
+  },
+  {
+    "feature": "invoices",
+    "name": "plan-store-unavailable",
+    "kind": "unavailable"
+  }
+]
