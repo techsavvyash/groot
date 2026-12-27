@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 
 	"example.com/books/internal/invoices/domain"
@@ -13,8 +15,23 @@ import (
 type PreviewInput struct{ Body PreviewRequest }
 
 type PreviewRequest struct {
-	Quantity int64 `json:"quantity" minimum:"1" maximum:"100000" example:"12" doc:"Number of units"`
-	Unit     int64 `json:"unit_price_paise" minimum:"1" maximum:"1000000000" example:"10000" doc:"Price per unit in INR paise"`
+	Quantity httpx.JSONInt64 `json:"quantity" minimum:"1" maximum:"100000" example:"12" doc:"Number of units"`
+	Unit     httpx.JSONInt64 `json:"unit_price_paise" minimum:"1" maximum:"1000000000" example:"10000" doc:"Price per unit in INR paise"`
+}
+
+// UnmarshalJSON enforces the two exact wire names in the closed preview DTO.
+func (input *PreviewRequest) UnmarshalJSON(data []byte) error {
+	var fields map[string]httpx.JSONInt64
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	quantity, hasQuantity := fields["quantity"]
+	unit, hasUnit := fields["unit_price_paise"]
+	if len(fields) != 2 || !hasQuantity || !hasUnit {
+		return errors.New("invalid invoice preview fields")
+	}
+	*input = PreviewRequest{Quantity: quantity, Unit: unit}
+	return nil
 }
 
 type PreviewOutput struct{ Body PreviewResponse }
@@ -42,7 +59,7 @@ func (c *InvoicesController) RegisterPreview(api huma.API) {
 }
 
 func (c *InvoicesController) previewInvoice(ctx context.Context, input *PreviewInput) (*PreviewOutput, error) {
-	totals, err := c.preview.Calculate(input.Body.Quantity, input.Body.Unit)
+	totals, err := c.preview.Calculate(int64(input.Body.Quantity), int64(input.Body.Unit))
 	if err != nil {
 		return nil, httpx.Public(ctx, err, domain.ErrInvalidLine)
 	}

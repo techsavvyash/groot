@@ -1,6 +1,7 @@
 package groot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,7 +180,11 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				}
 			}
 			ctx, finish := recorder.Start(ctx, "mcp", details.id)
-			if !knownTool {
+			var arguments []byte
+			if knownTool {
+				arguments = bytes.TrimSpace(call.Params.Arguments)
+			}
+			if !knownTool || len(arguments) != 0 && arguments[0] != '{' {
 				finish(telemetry.Rejected, "groot.invalid_request")
 				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "Tool call failed"}
 			}
@@ -192,7 +197,7 @@ func observeMCP(server *mcp.Server, name string, registry *fault.Registry, recor
 				finish(outcome, code)
 				return mcpx.AccessFailure(code, message), nil
 			}
-			if details.input != nil && invalidToolArguments(details.input, call.Params.Arguments) {
+			if details.input != nil && invalidToolArguments(details.input, arguments) {
 				finish(telemetry.Rejected, "groot.invalid_request")
 				return mcpx.InvalidInput(), nil
 			}

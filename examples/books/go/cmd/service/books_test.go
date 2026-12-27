@@ -43,14 +43,14 @@ func exerciseBooks(t *testing.T) {
 	}
 	defer cleanup()
 
-	request := func(method, path, body string, want int, out any) {
+	requestWithContentType := func(method, path, body, contentType string, want int, out any) {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		// Match the local listener. httptest's default peer is off-loopback.
 		r.RemoteAddr = "127.0.0.1:4321"
 		r.Host = "127.0.0.1"
-		if body != "" {
-			r.Header.Set("Content-Type", "application/json")
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
 		}
 		w := httptest.NewRecorder()
 		rt.ServeHTTP(w, r)
@@ -63,6 +63,14 @@ func exerciseBooks(t *testing.T) {
 			}
 		}
 	}
+	request := func(method, path, body string, want int, out any) {
+		t.Helper()
+		contentType := ""
+		if body != "" {
+			contentType = "application/json"
+		}
+		requestWithContentType(method, path, body, contentType, want, out)
+	}
 	var preview struct {
 		Subtotal int64 `json:"subtotal_paise"`
 		Discount int64 `json:"discount_paise"`
@@ -74,12 +82,24 @@ func exerciseBooks(t *testing.T) {
 	if preview.Subtotal != 120000 || preview.Discount != 6000 || preview.Total != 114000 {
 		t.Fatalf("unexpected total %+v", preview)
 	}
+	for _, contentType := range []string{"application/json", "APPLICATION/JSON", "application/vnd.books+json", "application/json; charset=utf-8", ""} {
+		original := preview
+		requestWithContentType("POST", previewPath, `{"quantity":1.2e1,"unit_price_paise":10000.0}`, contentType, 200, &preview)
+		if preview != original {
+			t.Fatalf("unexpected total for %q: %+v", contentType, preview)
+		}
+	}
 	for _, invalid := range []string{
 		`{"quantity":0,"unit_price_paise":10000}`,
 		`{"quantity":100001,"unit_price_paise":10000}`,
 		`{"quantity":12,"unit_price_paise":1000000001}`,
 		`{"quantity":"12","unit_price_paise":10000}`,
 		`{"quantity":1.5,"unit_price_paise":10000}`,
+		`{"quantity":12.00000000000000001,"unit_price_paise":10000}`,
+		`{"QUANTITY":12,"unit_price_paise":10000}`,
+		`{"quantity":12,"UNIT_PRICE_PAISE":10000}`,
+		`{"quantity":12,"QUANTITY":12,"unit_price_paise":10000}`,
+		`{"quantity":12,"unit_price_paise":10000,"UNIT_PRICE_PAISE":10000}`,
 		`{"quantity":12}`,
 		`{"quantity":12,"unit_price_paise":10000,"extra":"private"}`,
 	} {
@@ -90,6 +110,23 @@ func exerciseBooks(t *testing.T) {
 		request("POST", previewPath, invalid, 422, &failure)
 		if failure.Code != "groot.invalid_request" || failure.Message != "Invalid request" {
 			t.Fatalf("unexpected validation error %+v", failure)
+		}
+	}
+	for _, tc := range []struct {
+		body, contentType string
+		status            int
+	}{
+		{"", "application/json", 400},
+		{`{"quantity":`, "application/json", 400},
+		{`{"quantity":12,"unit_price_paise":10000}`, "text/plain", 415},
+	} {
+		var failure struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		requestWithContentType("POST", previewPath, tc.body, tc.contentType, tc.status, &failure)
+		if failure.Code != "groot.invalid_request" || failure.Message != "Invalid request" {
+			t.Fatalf("unexpected error response %+v", failure)
 		}
 	}
 	var plans struct {

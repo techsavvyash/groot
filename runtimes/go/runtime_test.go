@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/techsavvyash/groot/runtimes/go"
 	"github.com/techsavvyash/groot/runtimes/go/fault"
@@ -26,6 +27,41 @@ import (
 
 var errStore = errors.New("private store cause")
 var store = fault.Define(errStore, "orders.store", fault.Unavailable, "Please retry")
+
+func TestMCPArgumentEnvelope(t *testing.T) {
+	rt := newRuntime(t)
+	mcp.AddTool(rt.MCP, &mcp.Tool{Name: "list"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, struct{}, error) {
+		return nil, struct{}{}, nil
+	})
+	server := httptest.NewServer(rt)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	for _, input := range []any{nil, json.RawMessage(`{}`)} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list", Arguments: input})
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("expected successful no-arg call, got %+v %v", result, err)
+		}
+	}
+	for _, raw := range []string{`[]`, `null`, `true`, `12`, `"private-argument"`} {
+		_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list", Arguments: json.RawMessage(raw)})
+		var protocol *jsonrpc.Error
+		if !errors.As(err, &protocol) || protocol.Code != jsonrpc.CodeInvalidParams || protocol.Message != "Tool call failed" {
+			t.Errorf("invalid argument envelope %.30s: %v", raw, err)
+		}
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list", Arguments: map[string]string{"unknown": "private-argument"}})
+	if err != nil || result == nil || !result.IsError || result.Meta[mcpx.CodeKey] != "groot.invalid_request" || strings.Contains(fmt.Sprintf("%+v", result), "private-argument") {
+		t.Fatalf("JSON object schema failure: %+v %v", result, err)
+	}
+}
 
 func newRuntime(t *testing.T) *groot.Runtime {
 	t.Helper()
