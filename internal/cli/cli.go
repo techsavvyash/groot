@@ -20,7 +20,8 @@ import (
 )
 
 const usage = `Usage:
-  groot new [--lang go|typescript] [--framework dir] [--module path] [--pin-runtime] name
+  groot templates [--json]
+  groot new [--lang go|typescript] [--template NAME] [--framework dir] [--module path] [--pin-runtime] name
   groot generate service feature/name [--requires PORT[,PORT]]
   groot generate http feature/name [--uses PORT[,PORT]] [--controller NAME] [--method METHOD] [--path PATH]
   groot generate mcp feature/name [--uses PORT[,PORT]] [--controller NAME] [--name TOOL]
@@ -77,6 +78,8 @@ func Run(args []string) error {
 		return runRuntime(args[1:])
 	case "new":
 		return newProject(args[1:])
+	case "templates":
+		return listTemplates(args[1:])
 	case "version":
 		return runVersion(args[1:])
 	case "doctor":
@@ -312,6 +315,16 @@ func newProject(args []string) error {
 	if !applicationDirectory.MatchString(options.name) {
 		return errors.New("project name must be lower-case kebab-case")
 	}
+	if options.template != "" {
+		app := planning.Application{Name: options.name, Language: options.language, Module: options.module, Template: options.template}
+		if err := stageNewProject(".", options.name, func(parent string) error {
+			return prepareTemplate(parent, framework, app, false)
+		}); err != nil {
+			return err
+		}
+		fmt.Printf("Created %s (%s) from %s. Run cd %s && groot dev\n", options.name, options.language, options.template, options.name)
+		return nil
+	}
 	create := func(parent string) error { return createProject(parent, options, framework, pin) }
 	if pin && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
 		return stageNewProject(".", options.name, create)
@@ -349,8 +362,8 @@ func createProject(parent string, options newOptions, framework string, pin bool
 }
 
 type newOptions struct {
-	name, language, framework, module string
-	pinRuntime                        bool
+	name, language, framework, module, template string
+	pinRuntime                                  bool
 }
 
 func parseNew(args []string) (newOptions, error) {
@@ -359,6 +372,13 @@ func parseNew(args []string) (newOptions, error) {
 	flags.StringVar(&options.language, "lang", "go", "project language (go or typescript)")
 	flags.StringVar(&options.framework, "framework", "", "path to local Groot checkout")
 	flags.StringVar(&options.module, "module", "", "Go module path")
+	flags.Func("template", "starter name from groot templates", func(name string) error {
+		if !applicationDirectory.MatchString(name) || len(name) > 64 || options.template != "" {
+			return errors.New("expected one lowercase template name")
+		}
+		options.template = name
+		return nil
+	})
 	flags.BoolVar(&options.pinRuntime, "pin-runtime", false, "vendor the selected Groot runtime toolkit")
 	if err := flags.Parse(args); err != nil {
 		return options, err

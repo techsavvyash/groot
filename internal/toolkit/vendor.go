@@ -195,6 +195,9 @@ func pinDependency(root *os.Root, language string) (filetree.Change, error) {
 			return filetree.Change{}, errors.New("TypeScript project is missing dependencies")
 		}
 		dependencies["@groot/typescript-runtime"] = "file:./" + BundleDir + "/typescript"
+		if _, usesStorage := dependencies["@groot/typescript-storage"]; usesStorage {
+			dependencies["@groot/typescript-storage"] = "file:./" + BundleDir + "/typescript/storage"
+		}
 		data, err = json.MarshalIndent(pkg, "", "  ")
 		if err != nil {
 			return filetree.Change{}, err

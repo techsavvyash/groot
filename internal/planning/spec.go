@@ -30,6 +30,7 @@ type Application struct {
 	Name     string `yaml:"name"`
 	Language string `yaml:"language"`
 	Module   string `yaml:"module,omitempty"`
+	Template string `yaml:"template,omitempty"`
 }
 
 // Validate also applies to an effective target selected at the command line.
@@ -43,7 +44,46 @@ func (app Application) Validate() error {
 	if app.Module != "" && (app.Language != "go" || module.CheckPath(app.Module) != nil) {
 		return errors.New("application module must be a valid module path for a Go project")
 	}
+	if app.Template != "" && !validSlug(app.Template) {
+		return errors.New("application template must be a lowercase slug of at most 64 characters")
+	}
 	return nil
+}
+
+// WithTarget records the effective project identity while preserving the
+// reviewed declarations, including additional operations on a starter.
+func WithTarget(data []byte, app Application) ([]byte, error) {
+	if err := app.Validate(); err != nil {
+		return nil, err
+	}
+	if app.Language == "go" && app.Module == "" {
+		app.Module = "example.com/" + app.Name
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode {
+		pairs := doc.Content[0].Content
+		for i := 0; i+1 < len(pairs); i += 2 {
+			if pairs[i].Value == "application" {
+				if err := pairs[i+1].Encode(app); err != nil {
+					return nil, err
+				}
+				var result bytes.Buffer
+				encoder := yaml.NewEncoder(&result)
+				encoder.SetIndent(2)
+				if err := encoder.Encode(&doc); err != nil {
+					return nil, err
+				}
+				if err := encoder.Close(); err != nil {
+					return nil, err
+				}
+				return result.Bytes(), nil
+			}
+		}
+	}
+	return nil, errors.New("expected a project application declaration")
 }
 
 // Spec contains the same ordered native steps for new and existing projects.

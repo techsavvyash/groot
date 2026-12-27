@@ -111,6 +111,9 @@ cp -R "$stage/source/runtimes/go" "$stage/source/runtimes/typescript" "$stage/to
 if [ -d "$stage/source/runtimes/typescript-storage" ]; then
     cp -R "$stage/source/runtimes/typescript-storage" "$stage/toolkit/runtimes/"
 fi
+if [ -d "$stage/source/internal/starter/cmd/package" ]; then
+    (cd "$stage/source" && GOWORK=off go run -mod=readonly ./internal/starter/cmd/package "$stage/toolkit")
+fi
 mv "$stage/source/node_modules" "$stage/toolkit/node_modules"
 printf '%s\n' "$commit" > "$stage/toolkit/TOOLKIT_VERSION"
 

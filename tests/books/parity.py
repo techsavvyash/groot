@@ -1,0 +1,373 @@
+"""Exercise the two Books templates through their detached release entrypoints."""
+import argparse
+from contextlib import contextmanager, ExitStack
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+
+
+PREVIEW = "/v1/invoices/preview"
+PLANS = "/v1/payment-plans"
+TOOL = "preview_payment_plan"
+INVALID = "invoices.invalid_line"
+UNAVAILABLE = "invoices.plan_unavailable"
+STORE = "invoices.plan_store_unavailable"
+MESSAGES = {
+    INVALID: "Invalid quantity or unit price",
+    UNAVAILABLE: "Payment plan unavailable",
+    STORE: "Payment plans temporarily unavailable",
+}
+
+
+def check_ir(ir):
+    assert ir["irVersion"] == "2.0"
+    assert not ir["diagnostics"], ir["diagnostics"]
+    operations = {op["id"]: set(op["portIds"]) for op in ir["operations"]}
+    preview, listing, split = ["port:invoices/inbound/" + p for p in ("Preview", "PlanLister", "PlanSplitter")]
+    assert operations["operation:invoices/preview"] == {preview}, operations
+    assert operations["operation:invoices/list-plans"] == {listing}, operations
+    assert operations["operation:invoices/preview-plan"] == {preview, split}, operations
+    providers = [p for p in ir["providers"] if {listing, split} & set(p["portIds"])]
+    assert len(providers) == 1 and {listing, split} <= set(providers[0]["portIds"]), providers
+    bound = {b["requirementId"]: b["targetId"] for b in ir["bindings"]}
+    edges = {(r["consumerId"], r["portId"]): bound[r["id"]] for r in ir["requirements"]}
+    assert edges["route:invoices/list-plans", listing] == edges["tool:invoices/preview-plan", split] == providers[0]["id"]
+    assert edges["route:invoices/preview", preview] == edges["tool:invoices/preview-plan", preview]
+    family, = ir["families"]
+    assert family["selectorKey"] == "invoices.catalog.provider"
+    assert {c["name"] for c in family["candidates"]} == {"memory", "postgres"}
+    store, = ir["storage"]
+    assert edges[providers[0]["id"], store["portId"]] == family["id"]
+    assert {p["providerId"] for p in store["implementations"]} == {c["providerId"] for c in family["candidates"]}
+    assert {w["operationId"] for w in ir["workflows"]} == set(operations)
+    assert not any(s["kind"] == "write" for w in ir["workflows"] for s in w["steps"])
+    assert {w["operationId"] for w in ir["workflows"] if any(
+        s.get("targetId") == store["id"] and s["kind"] == "read" for s in w["steps"]
+    )} == {"operation:invoices/list-plans", "operation:invoices/preview-plan"}
+    tool, = ir["tools"]
+    assert tool["name"]["value"] == TOOL and tool["readOnly"] is True
+    assert {(r["method"], r["path"]["value"]) for r in ir["routes"]} == {("POST", PREVIEW), ("GET", PLANS)}
+
+
+def check_errors(entries, codes):
+    assert {e["code"]: (e["message"], e["status"]) for e in entries} == {
+        code: (MESSAGES[code], 503 if code == STORE else 400) for code in codes
+    }, entries
+
+
+def fields(schema, *names):
+    assert schema["type"] == "object"
+    assert set(schema["required"]) == set(schema["properties"]) == set(names), schema
+    for name, prop in schema["properties"].items():
+        if name in ("instalments_paise", "counts"):
+            assert prop["type"] == "array", prop
+            prop = prop["items"]
+        assert prop["type"] == "integer", prop
+    return schema["properties"]
+
+
+def check_contracts(spec, tools):
+    def schema(body):
+        obj = body["content"]["application/json"]["schema"]
+        if "$ref" in obj:
+            obj = spec["components"]["schemas"][obj["$ref"].split("/")[-1]]
+        return obj
+
+    post = spec["paths"][PREVIEW]["post"]
+    get = spec["paths"][PLANS]["get"]
+    assert post["operationId"] == "previewInvoice" and get["operationId"] == "listPaymentPlans"
+    assert not get.get("parameters") and "requestBody" not in get
+    assert "422" in post["responses"] and "503" in get["responses"]
+    for error in (schema(post["responses"]["422"]), schema(get["responses"]["503"])):
+        assert set(error["required"]) == set(error["properties"]) == {"code", "message"}, error
+    check_errors(post["x-groot-errors"], [INVALID])
+    check_errors(get["x-groot-errors"], [STORE])
+    line = schema(post["requestBody"])
+    assert line["additionalProperties"] is False
+    props = fields(line, "quantity", "unit_price_paise")
+    for name, limit in (("quantity", 100000), ("unit_price_paise", 10**9)):
+        assert (props[name]["minimum"], props[name]["maximum"]) == (1, limit)
+    fields(schema(post["responses"]["200"]), "subtotal_paise", "discount_paise", "total_paise")
+    counts = fields(schema(get["responses"]["200"]), "counts")["counts"]
+    assert counts.get("maxItems") == 120 and counts.get("minItems", 0) == 0
+    tool, = tools
+    assert tool["name"] == TOOL and tool["annotations"]["readOnlyHint"] is True
+    assert tool["_meta"]["groot.dev/operationId"] == "operation:invoices/preview-plan"
+    assert not tool["annotations"].get("destructiveHint")
+    check_errors(tool["_meta"]["groot.dev/errors"], MESSAGES)
+    assert tool["inputSchema"]["additionalProperties"] is False
+    fields(tool["inputSchema"], "units", "price_paise", "payments")
+    amounts = fields(tool["outputSchema"], "total_paise", "instalments_paise")["instalments_paise"]
+    assert (amounts.get("minItems"), amounts.get("maxItems")) == (1, 120), amounts
+
+
+@contextmanager
+def host(command, env, stdio=False):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        addr = "127.0.0.1:%d" % sock.getsockname()[1]
+    flags = {"GROOT_MCP_STDIO": "1"} if stdio else {"GROOT_ADDR": addr}
+    with subprocess.Popen(command, cwd=command[-1].parent, env={"PATH": "/usr/bin:/bin", **env, **flags},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE if stdio else None) as proc:
+        try:
+            if stdio:
+                yield proc
+                return
+            deadline = monotonic() + 15
+            while proc.poll() is None and monotonic() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", int(addr.split(":")[1])), timeout=1):
+                        break
+                except OSError:
+                    sleep(0.1)
+            else:
+                raise AssertionError(f"Books host failed to start (exit {proc.poll()})")
+            yield addr
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+
+
+def http(addr, path, body=None, status=200, headers=None):
+    conn = HTTPConnection(addr, timeout=10)
+    try:
+        data = json.dumps(body) if body is not None else None
+        conn.request("GET" if data is None else "POST", path, data,
+                     {"Content-Type": "application/json", **(headers or {})})
+        with conn.getresponse() as response:
+            if headers is None:
+                assert response.status == status, (path, body, status, response.status)
+            else:
+                if response.getheader("Mcp-Session-Id"):
+                    headers["Mcp-Session-Id"] = response.getheader("Mcp-Session-Id")
+                if "id" not in body:
+                    assert response.status in (200, 202, 204)
+                    return
+                assert response.status == 200, (body["method"], response.status)
+                if response.headers.get_content_type() == "text/event-stream":
+                    for line in response:
+                        if line.startswith(b"data:") and line[5:].strip():
+                            return json.loads(line[5:])
+                    raise AssertionError("MCP response ended before the event")
+            return json.load(response)
+    finally:
+        conn.close()
+
+
+class MCP:
+    """One initialized client over either streamable HTTP or newline-delimited stdio."""
+    def __init__(self, endpoint):
+        self.endpoint = endpoint
+        self.headers = {"Accept": "application/json, text/event-stream"}
+        self.sequence = 0
+        info = self.rpc("initialize", protocolVersion="2025-06-18", capabilities={},
+                        clientInfo={"name": "books-test", "version": "1"})
+        self.headers["MCP-Protocol-Version"] = info["protocolVersion"]
+        self.rpc("notifications/initialized")
+
+    def rpc(self, method, **params):
+        message = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not method.startswith("notifications/"):
+            self.sequence += 1
+            message["id"] = self.sequence
+        if isinstance(self.endpoint, str):
+            reply = http(self.endpoint, "/mcp", message, headers=self.headers)
+        else:
+            proc = self.endpoint
+            proc.stdin.write(json.dumps(message).encode() + b"\n")
+            proc.stdin.flush()
+            if "id" not in message:
+                return
+            if not select.select([proc.stdout], [], [], 15)[0]:
+                raise AssertionError(f"stdio timeout on {method}")
+            reply = json.loads(proc.stdout.readline())
+        if "id" in message:
+            assert reply["id"] == message["id"] and "result" in reply, (method, reply)
+            return reply["result"]
+
+    def plan(self, units, price, payments, expected):
+        result = self.rpc("tools/call", name=TOOL, arguments={
+            "units": units, "price_paise": price, "payments": payments})
+        if isinstance(expected, str):
+            assert result["isError"] is True and result["_meta"]["groot.dev/code"] == expected
+            text, = result["content"]
+            message = MESSAGES[expected]
+            if text["text"] != message:
+                assert json.loads(text["text"]) == {"code": expected, "message": message}
+            assert not result.get("structuredContent")
+            assert not any(term in json.dumps(result) for term in ("invoices_payment_plans", "groot_test", "SQLSTATE"))
+        else:
+            assert not result.get("isError"), result
+            assert result["structuredContent"] == {"total_paise": sum(expected), "instalments_paise": expected}, result
+
+
+def verify_memory(command, contracts):
+    spec = json.loads((contracts / "openapi.json").read_text())
+    tools = json.loads((contracts / "mcp.json").read_text())["tools"]
+    assert spec["info"]["title"] == "books"
+    with host(command, {}) as addr:
+        assert http(addr, "/openapi.json") == spec
+        assert http(addr, PLANS) == {"counts": [1, 3]}
+        # Include a fractional discount and the highest permitted subtotal.
+        for units, price, discount in [(1, 1, 0), (9, 10000, 0), (10, 10000, 5000),
+                                       (11, 101, 55), (12, 10000, 6000), (100000, 10**9, 5 * 10**12)]:
+            result = http(addr, PREVIEW, {"quantity": units, "unit_price_paise": price})
+            assert result == {"subtotal_paise": units * price, "discount_paise": discount,
+                              "total_paise": units * price - discount}, result
+        invalid = [{"quantity": q, "unit_price_paise": p}
+                   for q, p in [(0, 1), (1, 0), (100001, 1), (1, 10**9 + 1), (1.5, 1)]]
+        invalid.extend([{"quantity": 1}, {"quantity": 1, "unit_price_paise": 1, "unexpected": True}])
+        for body in invalid:
+            result = http(addr, PREVIEW, body, 422)
+            assert result == {"code": "groot.invalid_request", "message": "Invalid request"}, result
+        with host(command, {}, stdio=True) as proc:
+            for client in (MCP(addr), MCP(proc)):
+                assert client.rpc("tools/list")["tools"] == tools
+                client.plan(12, 10000, 3, [38000] * 3)
+                client.plan(11, 101, 1, [1056])
+                client.plan(1, 101, 3, [35, 33, 33])
+                client.plan(1, 3, 3, [1, 1, 1])
+                client.plan(1, 2, 3, UNAVAILABLE)
+                client.plan(12, 10000, 2, UNAVAILABLE)
+                client.plan(0, 10000, 3, INVALID)
+                client.plan(1, 10**9 + 1, 1, INVALID)
+    check_contracts(spec, tools)
+
+
+def verify_postgres(cli, commands, projects):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "storage"))
+    from postgres import Postgres
+
+    initdb = shutil.which("initdb", path=os.environ.get("GROOT_PG_BINDIR"))
+    if not initdb:
+        raise SystemExit("--postgres requires PostgreSQL server tools on PATH")
+    with TemporaryDirectory(prefix="grpg-", dir="/tmp") as tmp, Postgres(Path(tmp), Path(initdb).parent) as db:
+        # CLI migrations must be interchangeable across languages. Run once,
+        # verify the same ledger in each project and repeat without reseeding.
+        admin = db.env["GROOT_TEST_POSTGRES"]
+        cli_env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "PG"))}
+        cli_env.update(GOWORK="off", GROOT_MIGRATION_DSN=admin)
+
+        def migrate(project, action, *extra):
+            raw = subprocess.check_output(
+                [cli, "migrate", action, "--schema", "public", "--json", *extra],
+                cwd=project, env=cli_env, timeout=45)
+            return json.loads(raw)
+
+        plans = [migrate(project, "plan") for project in projects]
+        assert all(plan == plans[0] for plan in plans), plans
+        migration, = plans[0]["migrations"]
+        assert not migration["requiresDestructiveReview"]
+        for project in projects:
+            result = migrate(project, "apply", "--expect", plans[0]["id"])
+            applied, = result["applied"]
+            assert applied["id"] == migration["id"] and applied["sha256"] == migration["sha256"]
+            assert not migrate(project, "verify")["pending"]
+        assert db.sql("SELECT payments FROM invoices_payment_plans ORDER BY payments") == "1\n3"
+        db.sql("CREATE ROLE books_reader LOGIN; GRANT SELECT ON invoices_payment_plans TO books_reader")
+        reader = admin.replace("groot_test@", "books_reader@")
+        assert reader != admin
+        env = {"GROOT_INVOICES__CATALOG__PROVIDER": "postgres",
+               "GROOT_INVOICES__POSTGRES__DSN": reader}
+        with ExitStack() as stack:
+            hosts = [stack.enter_context(host(cmd, env)) for cmd in commands]
+            clients = {addr: MCP(addr) for addr in hosts}
+            for addr, client in clients.items():
+                assert http(addr, PLANS) == {"counts": [1, 3]}
+                client.plan(12, 10000, 3, [38000] * 3)
+            # Both live services must observe the same write, without a restart.
+            db.sql("UPDATE invoices_payment_plans SET payments = 2 WHERE payments = 3")
+            assert not migrate(projects[-1], "apply", "--expect", plans[0]["id"])["pending"]
+            for addr, client in clients.items():
+                assert http(addr, PLANS) == {"counts": [1, 2]}
+                client.plan(1, 101, 2, [51, 50])
+                client.plan(12, 10000, 3, UNAVAILABLE)
+            db.sql("DELETE FROM invoices_payment_plans")
+            for addr, client in clients.items():
+                assert http(addr, PLANS) == {"counts": []}
+                client.plan(1, 101, 1, UNAVAILABLE)
+            db.sql("ALTER TABLE invoices_payment_plans RENAME TO unavailable")
+            for addr, client in clients.items():
+                assert http(addr, PLANS, status=503) == {"code": STORE, "message": MESSAGES[STORE]}
+                client.plan(1, 101, 2, STORE)
+                client.plan(0, 101, 2, INVALID)
+                client.plan(1, 1, 2, UNAVAILABLE)
+                client.plan(1, 101, 0, UNAVAILABLE)
+                client.plan(1, 200, 121, UNAVAILABLE)
+                assert http(addr, PREVIEW, {"quantity": 1, "unit_price_paise": 101})["total_paise"] == 101
+
+
+def build(args, work, language):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "PG"))}
+    env["GOWORK"] = "off"
+    root = work / language
+    root.mkdir()
+    if args.projects:
+        # Copy the app, preserving checkout-relative runtime paths. No generated
+        # outputs, local overrides or dependency installs touch the originals.
+        source = root / "examples/books" / language
+        project = args.projects / language
+
+        def ignore(directory, names):
+            if Path(directory) == project:
+                return {"dist", "node_modules", "service", ".env", ".git"}
+            return {"local.yaml"} if Path(directory) == project / "config" else set()
+
+        shutil.copytree(project, source, ignore=ignore)
+        runtimes = args.projects.resolve().parents[1] / "runtimes"
+        if runtimes.is_dir():
+            (root / "runtimes").symlink_to(runtimes, target_is_directory=True)
+        if language == "typescript":
+            subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                           cwd=source, env=env, check=True)
+    else:
+        subprocess.run([args.cli, "new", "books", "--template", "books", "--lang", language],
+                       cwd=root, env=env, check=True)
+        source = root / "books"
+    subprocess.run([args.cli, "build"], cwd=source, env=env, check=True)
+    dist = source / "dist"
+    check_ir(json.loads((dist / "groot/ir.json").read_text()))
+    manifest = json.loads((dist / "groot/manifest.json").read_text())
+    output = work / ("detached-" + language)
+    shutil.copytree(dist / "app", output)
+    command = [output / Path(manifest["entrypoint"]).relative_to("dist/app")]
+    if language == "typescript":
+        command.insert(0, Path(shutil.which("node")).resolve())
+    verify_memory(command, dist / "contracts")
+    print(f"Books {language}: detached HTTP, MCP over HTTP and stdio, contracts and bindings passed", flush=True)
+    return command, source
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", type=Path, required=True)
+    parser.add_argument("--language", choices=["go", "typescript", "both"], default="both")
+    parser.add_argument("--projects", type=Path, help="Test copies of DIR/go and DIR/typescript instead of new templates")
+    parser.add_argument("--postgres", action="store_true", help="Also check a disposable private PostgreSQL catalog")
+    args = parser.parse_args()
+    args.cli = args.cli.resolve(strict=True)
+    languages = ["go", "typescript"] if args.language == "both" else [args.language]
+    with TemporaryDirectory(prefix="groot-books-") as work:
+        builds = [build(args, Path(work), lang) for lang in languages]
+        if args.postgres:
+            commands, projects = zip(*builds)
+            verify_postgres(args.cli, commands, projects)
+            print("Books PostgreSQL: seeded catalog, live changes and redacted failures passed")
+
+
+if __name__ == "__main__":
+    main()

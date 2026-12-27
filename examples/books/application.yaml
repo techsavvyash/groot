@@ -2,6 +2,7 @@ version: 1
 application:
   name: books
   language: go
+  template: books
 modules:
   - name: invoices
     layout: split

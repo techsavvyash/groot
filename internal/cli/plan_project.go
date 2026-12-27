@@ -18,6 +18,7 @@ import (
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/planning"
 	"github.com/techsavvyash/groot/internal/project"
+	"github.com/techsavvyash/groot/internal/toolkit"
 	"golang.org/x/mod/modfile"
 )
 
@@ -61,12 +62,22 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 		return planning.Plan{}, err
 	}
 	defer os.RemoveAll(stage)
-	newArgs := []string{"new", app.Name, "--lang", app.Language, "--pin-runtime"}
-	if app.Module != "" {
-		newArgs = append(newArgs, "--module", app.Module)
-	}
-	if err := runBootstrapCLI(executable, stage, newArgs...); err != nil {
-		return planning.Plan{}, err
+	if app.Template != "" {
+		framework, err := toolkit.Find("")
+		if err != nil {
+			return planning.Plan{}, err
+		}
+		if err := prepareTemplate(stage, framework, *app, true); err != nil {
+			return planning.Plan{}, err
+		}
+	} else {
+		newArgs := []string{"new", app.Name, "--lang", app.Language, "--pin-runtime"}
+		if app.Module != "" {
+			newArgs = append(newArgs, "--module", app.Module)
+		}
+		if err := runBootstrapCLI(executable, stage, newArgs...); err != nil {
+			return planning.Plan{}, err
+		}
 	}
 	projectDir := filepath.Join(stage, app.Name)
 	manifest, err := project.Load(projectDir)
@@ -83,6 +94,16 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 	}
 	plan, err := planning.Prepare(projectDir, manifest, spec.Steps, &runner, true, "")
 	if err != nil {
+		return planning.Plan{}, err
+	}
+	// Save what was actually reviewed, including extensions to a template.
+	// This directory is private until publication. Existing projects never
+	// have their application declaration or API snapshots replaced here.
+	intent, err := planning.WithTarget(reviewed.Data, *app)
+	if err != nil {
+		return planning.Plan{}, err
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "application.yaml"), intent, 0644); err != nil {
 		return planning.Plan{}, err
 	}
 	if err := runBootstrapCLI(executable, projectDir, "config", "sync"); err != nil {
@@ -105,6 +126,11 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 	}
 	if err := runBootstrapCLI(executable, projectDir, "check"); err != nil {
 		return planning.Plan{}, err
+	}
+	if app.Template != "" {
+		if err := runBootstrapCLI(executable, projectDir, "contracts", "export"); err != nil {
+			return planning.Plan{}, err
+		}
 	}
 	edits, err := listBootstrapFiles(projectDir)
 	if err != nil {
