@@ -4,7 +4,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
-import { contracts } from "../src/contracts-cli.ts"
+import { contracts, wiringDiagnostic } from "../src/contracts-cli.ts"
 
 const scaffold = path.resolve(import.meta.dirname, "../src/scaffold.ts")
 test("exports generated contracts without executing project code and rejects stale registration", async () => {
@@ -88,4 +88,11 @@ test("exports generated contracts without executing project code and rejects sta
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+
+test("sanitizes wire diagnostics without losing source location", () => {
+  assert.equal(wiringDiagnostic("src/modules/shop/app/quote.ts:12:4: TypeScript TS2322; private TOKEN detail"), "src/modules/shop/app/quote.ts:12:4: TypeScript TS2322")
+  assert.equal(wiringDiagnostic("stale wiring: src/bootstrap/composition.generated.ts; run groot wire"), "stale wiring: src/bootstrap/composition.generated.ts")
+  for (const input of ["private TOKEN", "../private.ts:1:2: TypeScript TS2322; private", "/private.ts:1:2: TypeScript TS2322; private", "src/quote.ts:1:2: TypeScript TS2322 private"]) assert.equal(wiringDiagnostic(input), undefined)
 })

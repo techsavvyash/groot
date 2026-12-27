@@ -86,3 +86,23 @@ export function handle(){}
   const routes=["quote","preview"].map(name=>({id:`route:shipping/${name}`,moduleId:"module:shipping",operationId:`operation:shipping/${name}`,method:"POST"}))
   assert.throws(()=>projectTransportSchemas(root,routes,[],[],[],[]),/duplicate native http/)
 }))
+
+
+test("extracts typed contract behavior metadata without executing handlers", () => fixture((root, put) => {
+  const file="src/modules/shipping/adapters/inbound/http/quote.ts"
+  put(file, `import {Schema} from "effect"; export const Input=Schema.Struct({value:Schema.Int}); export const Output=Schema.String; export const Metadata={method:"POST",path:"/quote",operationId:"quoteOperation",strictInput:true,validationStatus:422} as const; export const handle=()=>{}`)
+  const http=new StaticTransportReader(root).read("shipping","quote","http")!
+  assert.equal(http.metadata.operationId,"quoteOperation"); assert.equal(http.metadata.strictInput,true); assert.equal(http.metadata.validationStatus,422)
+  put("src/modules/shipping/adapters/inbound/mcp/quote.ts", `import {Schema} from "effect"; export const Input=Schema.Struct({value:Schema.Int}); export const Output=Schema.String; export const Metadata={toolName:"quote",readOnly:true,strictInput:true} as const; export const handle=()=>{}`)
+  const mcp=new StaticTransportReader(root).read("shipping","quote","mcp")!
+  assert.equal(mcp.metadata.readOnly,true); assert.equal(mcp.metadata.strictInput,true)
+}))
+
+
+test("projects array length constraints into wire types", () => fixture((root,put) => {
+  put("src/modules/shipping/adapters/inbound/mcp/quote.ts", `import {Schema} from "effect"; export const Input=Schema.Struct({value:Schema.String}); export const Output=Schema.Struct({items:Schema.Array(Schema.Int).check(Schema.isMinLength(1),Schema.isMaxLength(120))}); export const handle=()=>{}`)
+  const result=new StaticTransportReader(root).read("shipping","quote","mcp")!
+  assert.equal(result.output?.kind,"record")
+  if (result.output?.kind !== "record") throw new Error("expected record")
+  assert.deepEqual(result.output.fields[0]?.node.checks,{minLength:1,maxLength:120})
+}))

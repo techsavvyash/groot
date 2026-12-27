@@ -13,3 +13,12 @@ test("materializes nested typed schema constraints without executing application
   await assert.rejects(Effect.runPromise(Schema.decodeUnknownEffect(schema)({ name: "x", items: [0] })))
   assert.throws(() => materializeSchema({ kind: "ref", name: "missing" }), /unknown schema reference/)
 })
+
+test("materializes portable array length constraints", async () => {
+  const schema = materializeSchema({kind:"array",element:{kind:"integer"},checks:{minLength:1,maxLength:3}})
+  assert.deepEqual(await Effect.runPromise(Schema.decodeUnknownEffect(schema)([1,2])),[1,2])
+  await assert.rejects(Effect.runPromise(Schema.decodeUnknownEffect(schema)([])))
+  await assert.rejects(Effect.runPromise(Schema.decodeUnknownEffect(schema)([1,2,3,4])))
+  const json = Schema.toJsonSchemaDocument(schema).schema as {minItems?:number;maxItems?:number}
+  assert.equal(json.minItems,1); assert.equal(json.maxItems,3)
+})

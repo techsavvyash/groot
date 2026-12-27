@@ -4,11 +4,26 @@ import { spawnSync } from "node:child_process"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createRequire } from "node:module"
 import * as Effect from "effect/Effect"
+import { parseDocument } from "yaml"
 import { model } from "./model-cli.ts"
 import { StaticTransportReader, validTransportAddress, type SchemaNode, type StartupString } from "./transport-schema.ts"
 import { readProtectedAccess } from "./access-contract.ts"
 import { readFaultCatalog } from "./fault-catalog.ts"
 import { resolveStartupAddresses } from "./startup-address.ts"
+
+/** Retain only source locations and diagnostic codes from the wire subprocess. */
+export function wiringDiagnostic(stderr: string): string | undefined {
+  for (const raw of stderr.slice(0, 65536).split(/\r?\n/)) {
+    const line = raw.replaceAll("\\", "/")
+    const diagnostic = /^([^:]{1,512}):(\d{1,7}):(\d{1,7}): TypeScript (TS[0-9]{1,8})(?:;|$)/.exec(line)
+    const stale = /^stale wiring: ([^;]{1,512}); run groot wire$/.exec(line)
+    const candidate = diagnostic?.[1] ?? stale?.[1]
+    if (!candidate || candidate.startsWith("/") || candidate.split("/").some(part => !part || part === "." || part === ".." || !/^[A-Za-z0-9_. -]+$/.test(part))) continue
+    if (diagnostic) return `${candidate}:${diagnostic[2]}:${diagnostic[3]}: TypeScript ${diagnostic[4]}`
+    return `stale wiring: ${candidate}`
+  }
+  return undefined
+}
 
 /** Export generated native contracts without importing application modules. */
 export async function contracts(root: string, environment = "") {
@@ -21,8 +36,10 @@ export async function contracts(root: string, environment = "") {
     cwd: root,
     encoding: "utf8",
   })
-  if (checked.status !== 0)
-    throw new Error("unsupported or stale native registration; run groot wire")
+  if (checked.status !== 0) {
+    const detail = wiringDiagnostic(checked.stderr ?? "")
+    throw new Error("unsupported or stale native registration; run groot wire" + (detail ? ` (${detail})` : ""))
+  }
   const metadata = JSON.parse(
     fs.readFileSync(path.join(root, ".groot.json"), "utf8"),
   ) as { feature: string; name: string; http: boolean; mcp: boolean }[]
@@ -49,7 +66,7 @@ export async function contracts(root: string, environment = "") {
       existing.mcp ||= item.mcp
     } else registrations.set(key, { ...item })
   }
-  const normalized = [...registrations.values()]
+  const normalized = [...registrations.values()].filter(item => item.http || item.mcp)
 
   const projected = model(root)
   const operationIds = new Set(projected.operations.map((op) => op.id))
@@ -79,7 +96,7 @@ export async function contracts(root: string, environment = "") {
   const runtime = (await import(
     pathToFileURL(runtimePath).href
   )) as {
-    exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
+    exportContracts?: (operations: readonly unknown[], protectedAccess?: boolean, name?: string) => { openapi: { paths: Record<string, unknown> }; tools: { tools: { name: string; inputSchema?: unknown; outputSchema?: unknown }[] } }
     materializeSchema?: (node: SchemaNode, definitions: Record<string, SchemaNode>) => unknown
     Config?: typeof import("@groot/typescript-runtime").Config
     startupOptions?: typeof import("@groot/typescript-runtime").startupOptions
@@ -139,7 +156,15 @@ export async function contracts(root: string, environment = "") {
       ...(contract ? { contract } : {}),
     }
   })
-  return runtime.exportContracts(operations, readProtectedAccess(root))
+  const manifestPath = path.join(root, "groot.yaml")
+  let name = "Groot"
+  if (fs.existsSync(manifestPath)) {
+    const manifest = parseDocument(fs.readFileSync(manifestPath, "utf8"), { logLevel: "silent" })
+    const value = manifest.get("name")
+    if (manifest.errors.length || manifest.warnings.length || typeof value !== "string" || !/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*$/.test(value)) throw new Error("invalid project name")
+    name = value
+  }
+  return runtime.exportContracts(operations, readProtectedAccess(root), name)
 }
 if (
   process.argv[1] &&

@@ -363,6 +363,17 @@ export function model(root: string) {
             !graph.modules.some((m) => m.id === `module:${feature.text}`)
           )
             continue
+          // A private service also has a generated composition entry, but
+          // cannot be invoked through either transport. Keep its provider
+          // and port evidence without inventing a public operation for it.
+          const disabled = (field: string) => {
+            const value = property(operation, field)
+            return value?.kind === ts.SyntaxKind.FalseKeyword ||
+              (!!value && ts.isBinaryExpression(value) &&
+                value.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+                value.left.kind === ts.SyntaxKind.FalseKeyword)
+          }
+          if (disabled("http") && disabled("mcp")) continue
           const mentioned = new Set<string>()
           const scan = (part: ts.Node): void => {
             if (ts.isIdentifier(part) && imported.has(part.text))

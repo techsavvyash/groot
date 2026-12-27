@@ -17,9 +17,9 @@ export function publicErrors(definitions: readonly Fault.Definition[], declared:
 
 const accessPolicy = Object.freeze({ scheme: "bearer", authorization: "operation", discovery: "authorized" })
 
-export function toolContractMeta(errors: readonly PublicErrorContract[], protectedAccess: boolean): Record<string, unknown> | undefined {
-  if (!errors.length && !protectedAccess) return undefined
+export function toolContractMeta(errors: readonly PublicErrorContract[], protectedAccess: boolean, operationId: string): Record<string, unknown> {
   return {
+    "groot.dev/operationId": operationId,
     ...(errors.length ? { "groot.dev/errors": errors } : {}),
     ...(protectedAccess ? { "groot.dev/access": accessPolicy } : {}),
   }

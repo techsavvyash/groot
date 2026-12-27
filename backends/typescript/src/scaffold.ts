@@ -61,7 +61,24 @@ function generatedWrite(root: string, file: string, content: string) {
   generated[path.relative(root, file)] = digest(content)
 }
 function editableModule(rel: string) {
-  return /^src\/modules\/[^/]+\/(module|services)\.ts$/.test(rel)
+  return /^src\/modules\/[^/]+\/(module|services|errors)\.ts$/.test(rel)
+}
+
+// A generated Shape<typeof Port> is a true alias. An independently declared
+// interface is a distinct authorization capability even if one provider serves both.
+function isPortAlias(file: string, symbol: string, targetFile: string, targetSymbol: string): boolean {
+  if (!fs.existsSync(file)) return false
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true)
+  const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === symbol)
+  if (!declaration || !ts.isClassDeclaration(declaration)) return false
+  const expression = declaration.heritageClauses?.[0]?.types[0]?.expression
+  if (!expression || !ts.isCallExpression(expression) || !ts.isCallExpression(expression.expression)) return false
+  const shape = expression.expression.typeArguments?.[1]
+  if (!shape || !ts.isTypeReferenceNode(shape) || !shape.typeName.getText(source).endsWith(".Service.Shape") || shape.typeArguments?.length !== 1) return false
+  const query = shape.typeArguments[0]
+  if (!query || !ts.isTypeQueryNode(query) || !ts.isIdentifier(query.exprName)) return false
+  const localName = query.exprName.text
+  return source.statements.some(node => ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === `./${targetFile}.js` && !!node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings) && node.importClause.namedBindings.elements.some(item => item.name.text === localName && (item.propertyName?.text ?? item.name.text) === targetSymbol))
 }
 
 function writeModule(root: string, file: string, content: string) {
@@ -674,12 +691,13 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
     .map((x, i) => {
       const effect = x.uses
         ? `Effect.gen(function* () { ${x.uses.map((_, j) => `const service${j} = yield* Port${i}_${j};`).join(" ")} return yield* Handler${i}(${x.uses.map((_, j) => `service${j}`).join(", ")}, value) })`
-        : `Effect.flatMap(Port${i}_0, service => service.execute(value))`
+        : !x.http && !x.mcp ? `Effect.as(Port${i}_0, "")` : `Effect.flatMap(Port${i}_0, service => service.execute(value))`
       const dependencyIds = x.uses ? [...new Set(x.uses.map(symbol => {
         const direct = items.find(item => item.feature === x.feature && !item.uses && pascal(item.name) === symbol)
         const binding = portBindings.find(b => b.feature === x.feature && b.port === symbol)
         const target = direct ?? items.find(item => item.feature === x.feature && !item.uses && `${pascal(item.name)}Service` === binding?.implementation)
         if (!target) throw new Error(`cannot resolve operation dependency ${symbol}`)
+        if (binding && !direct && !isPortAlias(path.join(root, "src/modules", x.feature, "ports/inbound", `${binding.portFile}.ts`), symbol, target.name, pascal(target.name))) return `operation:${x.feature}/${binding.portFile}`
         return `operation:${x.feature}/${target.name}`
       }))] : []
       const schema = handlerSchemas[i]
@@ -691,7 +709,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
     .join(",\n")
   const compositionFile = path.join(root, nativeBootstrap ? "src/bootstrap/composition.generated.ts" : "src/index.ts")
   if (nativeBootstrap && !fs.existsSync(path.join(root, "src/index.ts")) && !checkingWire) write(path.join(root, "src/index.ts"), `if (process.env.GROOT_MCP_STDIO === "1" || /^[tT](?:rue|RUE)?$/.test(process.env.GROOT_MCP_STDIO ?? "") || (!process.env.GROOT_MCP_STDIO && process.env.GROOT_MCP_TRANSPORT === "stdio")) console.log = (...values: unknown[]) => console.error(...values)\nawait import("./bootstrap/composition.generated.js")\n`)
-  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${resolvedMetadata}\n  const transportKeys = new Set<string>()\n  const registerTransport = (transport: string, method: string, name: string) => { const key = JSON.stringify([transport, method, name]); if (transportKeys.has(key)) throw new Error("duplicate transport registration"); transportKeys.add(key) }\n${transportChecks}\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { access: Application.access, limits: Application.limits, readiness: Application.readiness, telemetry: Application.telemetry, custom: Application.transports.custom }" : ""})\n`
+  const entrySource = `import * as Effect from "effect/Effect"\nimport * as Layer from "effect/Layer"\nimport * as Context from "effect/Context"\nimport { Config, Fault, Groot, run, startupOptions } from "@groot/typescript-runtime"\nimport { Schema, Settings${scopedImports ? `, ${scopedImports}` : ""} } from "./settings.js"\n${imports}\n${handlers}\n${contractImports}\n${errorImports}\n${dependencyImports}\n${moduleImports}\nrun(Effect.gen(function* () {\n  const options = yield* Effect.sync(() => startupOptions())\n  const store = yield* Config.make(Schema, { directory: options.configDirectory, strict: true })\n  yield* Config.watch(store, 1000)\n${resolvedMetadata}\n  const transportKeys = new Set<string>()\n  const registerTransport = (transport: string, method: string, name: string) => { const key = JSON.stringify([transport, method, name]); if (transportKeys.has(key)) throw new Error("duplicate transport registration"); transportKeys.add(key) }\n${transportChecks}\n${errorChecks}\n${pruneCheck}\n  ${hasRoots ? `const graph = ${graphExpression}\n  const context = yield* Layer.build(Layer.provide(graph, Layer.mergeAll(Layer.succeed(Settings, store.service)${scopedLayers ? `, ${scopedLayers}` : ""})))\n  return { operations: [\n${entries}\n  ], http: options.http, mcp: options.mcp }` : "return { operations: [], http: options.http, mcp: options.mcp }"}\n})${nativeBootstrap ? ", { ...{ name: Application.name }, access: Application.access, limits: Application.limits, readiness: Application.readiness, telemetry: Application.telemetry, custom: Application.transports.custom }" : ""})\n`
   const adjusted = nativeBootstrap ? entrySource.replaceAll('"./modules/', '"../modules/').replaceAll('"./settings.js"', '"../settings.js"').replace('const options = yield* Effect.sync(() => startupOptions())', 'const options = yield* Effect.sync(() => startupOptions())\n  if (options.http && !Application.transports.http) throw new Error("deployment enables http but the application does not declare that host")\n  if (options.mcp && !Application.transports.mcp) throw new Error("deployment enables mcp but the application does not declare that host")') : entrySource
   generatedWrite(root, compositionFile, nativeBootstrap ? `import { Application } from "./application.js"\n${adjusted}` : adjusted)
 }
@@ -807,6 +825,36 @@ function special(): boolean {
       )
         throw new Error(`generated file modified: ${file}`)
     }
+    // Only generate an echo invocation when the native port actually has the
+    // starter string signature. Other contracts receive an editable typed stub.
+    const configFile = ts.findConfigFile(root, ts.sys.fileExists, "tsconfig.json")
+    let checker: ts.TypeChecker | undefined, program: ts.Program | undefined
+    if (configFile && fs.existsSync(path.join(root, "node_modules/effect"))) {
+      const config = ts.readConfigFile(configFile, ts.sys.readFile)
+      if (!config.error) {
+        const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(configFile))
+        program = ts.createProgram(parsed.fileNames, parsed.options)
+        checker = program.getTypeChecker()
+      }
+    }
+    const supportsEcho = requested.every((symbol, i) => {
+      const file = path.join(modules, feature, "ports/inbound", `${portNames[i]}.ts`)
+      const source = program?.getSourceFile(file)
+      const declaration = source?.statements.find(statement => ts.isClassDeclaration(statement) && statement.name?.text === symbol)
+      if (source && declaration && ts.isClassDeclaration(declaration) && declaration.name && checker) {
+        const classSymbol = checker.getSymbolAtLocation(declaration.name)
+        const classType = classSymbol && checker.getTypeOfSymbolAtLocation(classSymbol, declaration)
+        const service = classType?.getProperty("Service")
+        const shape = service && checker.getTypeOfSymbolAtLocation(service, declaration)
+        const execute = shape?.getProperty("execute")
+        const signature = execute && checker.getTypeOfSymbolAtLocation(execute, declaration).getCallSignatures()[0]
+        if (!signature || signature.parameters.length !== 1) return false
+        const argument = checker.getTypeOfSymbolAtLocation(signature.parameters[0]!, declaration)
+        return !!(argument.flags & ts.TypeFlags.String) && /^Effect<string(?:,|>)/.test(checker.typeToString(signature.getReturnType()))
+      }
+      // Fresh scaffolded projects may not have dependencies installed yet.
+      return /execute\s*\(\s*\w+\s*:\s*string\s*\)\s*:\s*Effect\.Effect<string\b/.test(fs.readFileSync(file, "utf8"))
+    })
     const imports = requested
       .map(
         (symbol, i) =>
@@ -822,7 +870,7 @@ function special(): boolean {
     const metadata = kind === "http" ? { ...(method ? { method } : {}), ...(routePath ? { path: routePath } : {}) } : { ...(toolName ? { toolName } : {}) }
     const metadataSource = Object.keys(metadata).length ? `export const Metadata = ${JSON.stringify(metadata)} as const\n` : ""
     const outputSchema = single ? "{ result: Schema.String }" : "{ results: Schema.Array(Schema.String) }"
-    const handlerBody = single ? "  return { result: yield* service0.execute(input.value) }" : `  const results: string[] = []\n${steps}\n  return { results }`
+    const handlerBody = !supportsEcho ? '  return yield* Effect.fail(new Error("Implement this handler"))' : single ? "  return { result: yield* service0.execute(input.value) }" : `  const results: string[] = []\n${steps}\n  return { results }`
     const expected = single ? `{ result: "example" }` : `{ results: [${requested.map(() => '"example"').join(", ")}] }`
     write(
       target,
@@ -833,7 +881,7 @@ function special(): boolean {
       .join(", ")
     write(
       testFile,
-      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n assert.deepEqual(await Effect.runPromise(handle(${fakeServices}, { value: "example" })), ${expected})\n})\n`,
+      `import { test } from "node:test"\nimport assert from "node:assert/strict"\nimport * as Effect from "effect/Effect"\nimport { handle } from "../dist/modules/${feature}/adapters/inbound/${kind}/${name}.js"\ntest("${feature}/${name} ${kind} handler", async () => {\n ${supportsEcho ? `assert.deepEqual(await Effect.runPromise(handle(${fakeServices}, { value: "example" })), ${expected})` : `await assert.rejects(Effect.runPromise(handle(${requested.map(() => "{}").join(", ")}, { value: "example" })), /Implement this handler/)`}\n})\n`,
     )
     items.push({
       feature,

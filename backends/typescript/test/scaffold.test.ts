@@ -833,3 +833,19 @@ test(
     }
   },
 )
+
+test("custom typed ports receive safe editable transport stubs", { timeout: 120000 }, () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"groot-typed-port-"))
+  const run=(cwd:string,...args:string[])=>spawnSync(process.execPath,[scaffold,...args],{cwd,encoding:"utf8"})
+  try {
+    assert.equal(run(dir,"new","demo").status,0); const root=path.join(dir,"demo")
+    assert.equal(run(root,"generate","service","shipping/quote").status,0)
+    fs.writeFileSync(path.join(root,"src/modules/shipping/ports/inbound/quote.ts"),`import * as Context from "effect/Context"; import type * as Effect from "effect/Effect"; export class Quote extends Context.Service<Quote, { calculate(value:number): Effect.Effect<number> }>()("shipping/Quote") {}`)
+    fs.writeFileSync(path.join(root,"src/modules/shipping/app/quote.ts"),`import * as Effect from "effect/Effect"; export const QuoteService=Effect.succeed({calculate:(value:number)=>Effect.succeed(value)})`)
+    let result=spawnSync("npm",["install","--ignore-scripts"],{cwd:root,encoding:"utf8"}); assert.equal(result.status,0,result.stderr)
+    for (const transport of ["http","mcp"]) { result=run(root,"generate",transport,"shipping/estimate","--uses","Quote"); assert.equal(result.status,0,result.stderr) }
+    result=run(root,"wire"); if(result.status!==0){ const check=spawnSync("npm",["run","typecheck"],{cwd:root,encoding:"utf8"}); assert.fail(result.stderr+check.stdout+check.stderr) }
+    result=spawnSync("npm",["run","typecheck"],{cwd:root,encoding:"utf8"}); assert.equal(result.status,0,result.stdout+result.stderr)
+    for (const transport of ["http","mcp"]) assert.match(fs.readFileSync(path.join(root,`src/modules/shipping/adapters/inbound/${transport}/estimate.ts`),"utf8"),/Implement this handler/)
+  } finally {fs.rmSync(dir,{recursive:true,force:true})}
+})

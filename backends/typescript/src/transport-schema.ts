@@ -20,6 +20,10 @@ export type StartupString = string | { config: string } | { concat: StartupStrin
 
 export type Metadata = {
   method?: string
+  operationId?: string
+  readOnly?: boolean
+  strictInput?: boolean
+  validationStatus?: 422
   path?: StartupString
   toolName?: StartupString
   summary?: string
@@ -187,9 +191,13 @@ function parseMetadata(raw: ts.Expression, transport: string, source: ts.SourceF
       result[key] = expression
       continue
     }
+    if (key === "readOnly" && transport === "mcp" && (value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword)) { result.readOnly = value.kind === ts.SyntaxKind.TrueKeyword; continue }
+    if (key === "strictInput" && (value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword)) { result.strictInput = value.kind === ts.SyntaxKind.TrueKeyword; continue }
+    if (key === "validationStatus" && transport === "http" && ts.isNumericLiteral(value) && value.text === "422") { result.validationStatus = 422; continue }
     if (!ts.isStringLiteral(value)) return fail()
     const text = value.text
-    if (key === "method" && transport === "http" && methods.has(text)) result.method = text
+    if (key === "operationId" && transport === "http" && /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(text)) result.operationId = text
+    else if (key === "method" && transport === "http" && methods.has(text)) result.method = text
     else if (key === "summary" && text.length > 0 && text.length <= 512 && !/[\x00-\x1f\x7f]/.test(text)) result.summary = text
     else return fail()
   }
@@ -363,8 +371,8 @@ class Parser {
     const value = this.literal(argument)
     if (typeof value !== "number") return this.fail(argument, "native numeric schema check requires a number")
     if (key === "minLength" || key === "maxLength") {
-      if (!Number.isSafeInteger(value) || value < 0 || kind !== "string")
-        return this.fail(argument, "length checks require a string schema and a nonnegative integer")
+      if (!Number.isSafeInteger(value) || value < 0 || (kind !== "string" && kind !== "array"))
+        return this.fail(argument, "length checks require a string or array schema and a nonnegative integer")
     } else if (kind !== "number" && kind !== "integer") return this.fail(argument, "numeric bounds require a number or integer schema")
     checks[key] = value
     if ((checks.min ?? -Infinity) > (checks.max ?? Infinity) || (checks.minLength ?? 0) > (checks.maxLength ?? Infinity))

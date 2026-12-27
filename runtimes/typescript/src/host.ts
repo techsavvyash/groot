@@ -1,6 +1,6 @@
 import { createServer } from "node:http"
 import { NodeHttpServer, NodeRuntime, NodeStdio } from "@effect/platform-node"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Logger, Option, Runtime, Schema, SchemaGetter } from "effect"
 import * as Fault from "./fault.ts"
 import { documentAccess, operationAccess, publicErrors, toolContractMeta } from "./contract-public.ts"
 import * as Access from "./access.ts"
@@ -14,7 +14,7 @@ import { HttpIncomingMessage, HttpRouter, HttpServerRequest, HttpServerResponse 
 import * as ByteSize from "effect/ByteSize"
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 
-export interface Contract { readonly input: Schema.Top & Schema.Codec<unknown, unknown, never, never>; readonly output: Schema.Top & Schema.Codec<unknown, unknown, never, never>; readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; readonly path?: `/${string}`; readonly toolName?: string; readonly summary?: string }
+export interface Contract { readonly input: Schema.Top & Schema.Codec<unknown, unknown, never, never>; readonly output: Schema.Top & Schema.Codec<unknown, unknown, never, never>; readonly operationId?: string; readonly readOnly?: boolean; readonly strictInput?: boolean; readonly validationStatus?: 422; readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; readonly path?: `/${string}`; readonly toolName?: string; readonly summary?: string }
 export interface Operation<I = unknown, O = unknown> {
   readonly feature: string
   readonly name: string
@@ -31,6 +31,11 @@ const Input = Schema.Struct({ value: Schema.String })
 const Output = Schema.Struct({ result: Schema.String })
 class PublicInvalid extends Schema.TaggedError<PublicInvalid>()("PublicInvalid", { code: Schema.String, message: Schema.String }, { httpApiStatus: 400 }) {}
 class PublicUnavailable extends Schema.TaggedError<PublicUnavailable>()("PublicUnavailable", { code: Schema.String, message: Schema.String }, { httpApiStatus: 503 }) {}
+class PublicInternal extends Schema.TaggedError<PublicInternal>()("PublicInternal", { code: Schema.String, message: Schema.String }, { httpApiStatus: 500 }) {}
+const PublicBody = Schema.Struct({ code: Schema.String, message: Schema.String })
+const InvalidResponse = PublicBody.pipe(Schema.decodeTo(PublicInvalid, { decode: SchemaGetter.transform(value => ({ ...value, _tag: "PublicInvalid" as const })), encode: SchemaGetter.transform(({ code, message }) => ({ code, message })) }), HttpApiSchema.status(400))
+const UnavailableResponse = PublicBody.pipe(Schema.decodeTo(PublicUnavailable, { decode: SchemaGetter.transform(value => ({ ...value, _tag: "PublicUnavailable" as const })), encode: SchemaGetter.transform(({ code, message }) => ({ code, message })) }), HttpApiSchema.status(503))
+const InternalResponse = PublicBody.pipe(Schema.decodeTo(PublicInternal, { decode: SchemaGetter.transform(value => ({ ...value, _tag: "PublicInternal" as const })), encode: SchemaGetter.transform(({ code, message }) => ({ code, message })) }), HttpApiSchema.status(500))
 const PublicFailure = Schema.Union([Schema.Literal("Internal error"), Schema.Struct({ code: Schema.String, message: Schema.String })])
 class McpDecision extends Context.Service<McpDecision, Access.Decision>()("groot/McpDecision") {}
 class RequestMarker extends Context.Service<RequestMarker, { ran: boolean }>()("groot/RequestMarker") {}
@@ -63,34 +68,39 @@ function httpGroup(operation: Operation, protectedAccess: boolean) {
   const method = operation.contract?.method ?? "POST"
   const path = operation.contract?.path ?? `/v1/${operation.feature}/${operation.name}`
   const declared = publicErrors(operation.faults ?? [], operation.declaredErrors ?? [])
-  const invalid = PublicInvalid.pipe(HttpApiSchema.status(400))
-  const unavailable = PublicUnavailable.pipe(HttpApiSchema.status(503))
+  const invalid = InvalidResponse
+  const unavailable = UnavailableResponse
   const error = [
     ...(declared.some(entry => entry.status === 400) ? [invalid] : []),
     ...(declared.some(entry => entry.status === 503) ? [unavailable] : []),
-    HttpApiError.InternalServerErrorNoContent,
+    InternalResponse,
   ]
   let endpoint = HttpApiEndpoint.make(method)("execute", path, {
     ...(["GET", "DELETE"].includes(method) ? { query: operation.contract?.input ?? Input } : { payload: operation.contract?.input ?? Input }),
     success: operation.contract?.output ?? Output,
     error,
-  }).annotate(OpenApi.Identifier, id).middleware(RequestObservation)
+  }).annotate(OpenApi.Identifier, operation.contract?.operationId ?? id).middleware(RequestObservation)
+  if (operation.contract?.strictInput) endpoint = endpoint.annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" }).annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" })
   if (operation.contract?.summary) endpoint = endpoint.annotate(OpenApi.Summary, operation.contract.summary)
-  if (protectedAccess || declared.length) endpoint = endpoint.annotate(OpenApi.Transform, spec => ({
-    ...(protectedAccess ? operationAccess(spec) : spec),
-    ...(declared.length ? { "x-groot-errors": declared } : {}),
-  }))
+  if (protectedAccess || declared.length || operation.contract?.validationStatus === 422) endpoint = endpoint.annotate(OpenApi.Transform, spec => {
+    const visible = protectedAccess ? operationAccess(spec) : spec
+    return {
+      ...visible,
+      ...(declared.length ? { "x-groot-errors": declared } : {}),
+      ...(operation.contract?.validationStatus === 422 ? { responses: { ...(visible.responses as Record<string, unknown>), "422": { description: "Invalid request", content: { "application/json": { schema: { type: "object", required: ["code", "message"], properties: { code: { type: "string" }, message: { type: "string" } } } } } } } } : {}),
+    }
+  })
   return HttpApiGroup.make(id).add(endpoint)
 }
 
-function businessAPI(protectedAccess: boolean) {
-  const api = HttpApi.make("Groot").annotate(OpenApi.Title, "Groot").annotate(OpenApi.Version, "1.0.0")
+function businessAPI(protectedAccess: boolean, name = "Groot") {
+  const api = HttpApi.make("Groot").annotate(OpenApi.Title, name).annotate(OpenApi.Version, "1.0.0")
   return protectedAccess ? api.annotate(OpenApi.Transform, documentAccess) : api
 }
 
-function httpRoutes(operations: readonly Operation[], policy?: Access.Policy) {
+function httpRoutes(operations: readonly Operation[], policy?: Access.Policy, name?: string) {
   const exposed = operations.filter((operation) => operation.http)
-  const api = businessAPI(Boolean(policy))
+  const api = businessAPI(Boolean(policy), name)
   const options = process.env.GROOT_ENV === "production" ? {} : { openapiPath: "/openapi.json" as const }
   const [first, ...rest] = exposed
   if (!first) return HttpApiBuilder.layer(api, options)
@@ -114,7 +124,13 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy) {
         }
         return yield* effect
       })
-      return Effect.onExit(Effect.provideService(guarded, RequestMarker, marker), result => {
+      const validated = operation?.contract?.validationStatus === 422 ? Effect.catch(guarded, error => {
+        if (!HttpApiError.HttpApiSchemaError.is(error)) return Effect.fail(error)
+        marker.ran = true
+        const fault = { code: "groot.invalid_request", message: "Invalid request", status: 422, outcome: "rejected" as const }
+        return Effect.as(Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "http", Effect.fail(fault.code), () => fault)), HttpServerResponse.jsonUnsafe({ code: fault.code, message: fault.message }, { status: 422 }))
+      }) : guarded
+      return Effect.onExit(Effect.provideService(validated, RequestMarker, marker), result => {
       if (!operation || marker.ran || Exit.isSuccess(result)) return Effect.void
       const fault = { code: "groot.invalid_request", message: "Invalid request", status: 400, outcome: "rejected" as const }
       return Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "http", Effect.fail("groot.invalid_request"), () => fault))
@@ -126,7 +142,7 @@ function httpRoutes(operations: readonly Operation[], policy?: Access.Policy) {
       handlers.handle("execute", (request) => {
         const decoded = request as { readonly query?: unknown; readonly payload?: unknown }
         const input = decoded.query ?? decoded.payload
-        return execute(operation, operation.contract ? input : (input as { value: string }).value, "http", fault => fault.status === 400 ? new PublicInvalid({ code: fault.code, message: fault.message }) : fault.status === 503 ? new PublicUnavailable({ code: fault.code, message: fault.message }) : new HttpApiError.InternalServerError({})) }))
+        return execute(operation, operation.contract ? input : (input as { value: string }).value, "http", fault => fault.status === 400 ? new PublicInvalid({ code: fault.code, message: fault.message }) : fault.status === 503 ? new PublicUnavailable({ code: fault.code, message: fault.message }) : new PublicInternal({ code: fault.code, message: fault.message })) }))
   return HttpApiBuilder.layer(exposedApi, options).pipe(
     Layer.provide([handle(first).pipe(Layer.provide(observation)), ...rest.map(entry => handle(entry).pipe(Layer.provide(observation)))])
   )
@@ -140,8 +156,10 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
     success: operation.contract?.output ?? Output,
     failure: PublicFailure
   })
-  const meta = toolContractMeta(publicErrors(operation.faults ?? [], operation.declaredErrors ?? []), Boolean(policy))
-  const toolkit = Toolkit.make(meta ? tool.annotate(Tool.Meta, meta) : tool)
+  const meta = toolContractMeta(publicErrors(operation.faults ?? [], operation.declaredErrors ?? []), Boolean(policy), `operation:${operation.feature}/${operation.name}`)
+  const readable = operation.contract?.readOnly === undefined ? tool : tool.annotate(Tool.Readonly, operation.contract.readOnly)
+  const annotated = operation.contract?.strictInput ? readable.annotate(Tool.Strict, true) : readable
+  const toolkit = Toolkit.make(meta ? annotated.annotate(Tool.Meta, meta) : annotated)
   const required = [`operation:${operation.feature}/${operation.name}`, ...(operation.dependencies ?? [])]
   const decide = (headers: Readonly<Record<string, string | undefined>>) => {
     if (!policy) return Effect.succeed({ allowed: true, principal: { subject: "local", workspace: "" } } as Access.Decision)
@@ -149,7 +167,20 @@ function mcpTool(operation: Operation, policy?: Access.Policy, transport: "mcp" 
   }
   const observation = McpServer.middleware<{ provides: RequestMarker | McpDecision }>()((effect, { method, headers }) => Effect.suspend(() => {
     const marker = { ran: false }
-    return Effect.flatMap(decide(headers), decision => Effect.onExit(Effect.provideService(Effect.provideService(effect, RequestMarker, marker), McpDecision, decision), result => {
+    const annotated = Effect.map(effect, result => {
+      if (method !== "tools/call" || !result || typeof result !== "object" || !("isError" in result) || result.isError !== true || !("content" in result) || !Array.isArray(result.content)) return result
+      const text = result.content.find((entry: unknown) => !!entry && typeof entry === "object" && "type" in entry && entry.type === "text" && "text" in entry)
+      if (!text || typeof text.text !== "string") return result
+      try {
+        const value: unknown = JSON.parse(text.text)
+        const code = value === "Internal error" ? "groot.tool_failed" : value && typeof value === "object" && "code" in value && typeof value.code === "string" ? value.code : undefined
+        const allowed = new Set(["groot.tool_failed", "groot.unauthenticated", "groot.forbidden", "groot.access_unavailable", ...(operation.declaredErrors ?? [])])
+        if (!code || !allowed.has(code)) return result
+        const previous = "_meta" in result && result._meta && typeof result._meta === "object" ? result._meta : {}
+        return { ...result, _meta: { ...previous, "groot.dev/code": code } } as typeof result
+      } catch { return result }
+    })
+    return Effect.flatMap(decide(headers), decision => Effect.onExit(Effect.provideService(Effect.provideService(annotated, RequestMarker, marker), McpDecision, decision), result => {
       if (method !== "tools/call" || marker.ran || Exit.isSuccess(result)) return Effect.void
       const fault = { code: "groot.invalid_request", message: "Invalid request", status: 400, outcome: "rejected" as const }
       return Effect.ignore(observe(`operation:${operation.feature}/${operation.name}`, "mcp", Effect.fail("groot.invalid_request"), () => fault))
@@ -235,7 +266,7 @@ function listenAddress(raw: string): { host?: string; port: number } {
 
 /** Launch a single HTTP listener with native Effect HTTP API and MCP hosts. */
 export interface Startup { readonly operations: readonly Operation[]; readonly http: boolean; readonly mcp: boolean }
-export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly telemetry?: Layer.Layer<any, never, never>; readonly access?: Access.Policy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
+export function run(operations: readonly Operation[] | Effect.Effect<readonly Operation[] | Startup, unknown, Scope.Scope>, options: { readonly name?: string; readonly telemetry?: Layer.Layer<any, never, never>; readonly access?: Access.Policy | undefined; readonly limits?: Access.Limits | undefined; readonly readiness?: readonly Access.ReadyCheck[] | undefined; readonly custom?: readonly CustomTransport[] | undefined } = {}): void {
   const program = Effect.scoped(Effect.gen(function* () {
     const stdio = stdioEnabled()
     const address = listenAddress(stdio ? "127.0.0.1:0" : process.env.GROOT_ADDR || "127.0.0.1:8080")
@@ -303,7 +334,7 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
     process.once("SIGINT", beginDrain)
     yield* Effect.addFinalizer(() => Effect.sync(() => { process.off("SIGTERM", beginDrain); process.off("SIGINT", beginDrain); if (drainTimer) clearTimeout(drainTimer) }))
     const server = HttpRouter.serve(
-      Layer.mergeAll(health, ready, admission(options.access, state), profile.http ? httpRoutes(entries, options.access) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
+      Layer.mergeAll(health, ready, admission(options.access, state), profile.http ? httpRoutes(entries, options.access, options.name) : Layer.empty, profile.mcp ? mcp : Layer.empty, ...customLayers),
       { disableLogger: true }
     ).pipe(Layer.provide(NodeHttpServer.layer(() => nativeServer, { ...address, disablePreemptiveShutdown: true })))
     yield* Layer.build(server)
@@ -328,24 +359,24 @@ export function run(operations: readonly Operation[] | Effect.Effect<readonly Op
 }
 
 /** Export contracts from the same native Effect schemas used by the live host. */
-export function exportContracts(operations: readonly Operation[], protectedAccess = false) {
-  const schema = (value: Schema.Constraint) => {
-    const document = Schema.toJsonSchemaDocument(value, { onExcessProperty: "ignore" })
+export function exportContracts(operations: readonly Operation[], protectedAccess = false, name = "Groot") {
+  const schema = (value: Schema.Constraint, strict = false) => {
+    const document = Schema.toJsonSchemaDocument(value, { onExcessProperty: strict ? "error" : "ignore" })
     return Object.keys(document.definitions).length ? { ...document.schema, $defs: document.definitions } : document.schema
   }
   return {
     openapi: (() => {
-      const api = businessAPI(protectedAccess)
+      const api = businessAPI(protectedAccess, name)
       const [first, ...rest] = operations.filter(operation => operation.http)
       return first ? OpenApi.fromApi(api.add(httpGroup(first, protectedAccess), ...rest.map(operation => httpGroup(operation, protectedAccess)))) : OpenApi.fromApi(api)
     })(),
     tools: { tools: operations.filter(operation => operation.mcp).map(operation => {
-      const meta = toolContractMeta(publicErrors(operation.faults ?? [], operation.declaredErrors ?? []), protectedAccess)
+      const meta = toolContractMeta(publicErrors(operation.faults ?? [], operation.declaredErrors ?? []), protectedAccess, `operation:${operation.feature}/${operation.name}`)
       return {
       ...(meta ? { _meta: meta } : {}),
       name: operation.contract?.toolName ?? operationName(operation), description: operation.contract?.summary ?? `Run ${operation.feature} ${operation.name}`,
-      inputSchema: schema(operation.contract?.input ?? Input), outputSchema: schema(operation.contract?.output ?? Output),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+      inputSchema: schema(operation.contract?.input ?? Input, operation.contract?.strictInput), outputSchema: schema(operation.contract?.output ?? Output),
+      annotations: { readOnlyHint: operation.contract?.readOnly ?? false, destructiveHint: !(operation.contract?.readOnly ?? false), idempotentHint: false, openWorldHint: true }
     }}) }
   }
 }

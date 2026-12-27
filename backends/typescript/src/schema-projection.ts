@@ -28,6 +28,7 @@ export function projectTransportSchemas(
       row.outputTypeId = projection.emit(native.output, "output")
       const metadata = native.metadata
       if (metadata.method) row.method = metadata.method
+      if (metadata.readOnly !== undefined) row.readOnly = metadata.readOnly
       if (metadata.path !== undefined) {
         row.path = addressExpression(metadata.path)
         citedAddresses.push(metadata.path)

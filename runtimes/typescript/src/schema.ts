@@ -54,12 +54,19 @@ export function materializeSchema(node: SchemaNode, definitions: Readonly<Record
         result = numeric
       }
       if (checks.minLength !== undefined || checks.maxLength !== undefined || checks.pattern !== undefined) {
-        if (value.kind !== "string" || checks.minLength !== undefined && (!Number.isSafeInteger(checks.minLength) || checks.minLength < 0) || checks.maxLength !== undefined && (!Number.isSafeInteger(checks.maxLength) || checks.maxLength < 0) || checks.minLength !== undefined && checks.maxLength !== undefined && checks.minLength > checks.maxLength || checks.pattern !== undefined && (typeof checks.pattern !== "string" || checks.pattern.length > 512)) throw new Error("invalid string checks")
-        let text = result as typeof Schema.String
-        if (checks.minLength !== undefined) text = text.check(Schema.isMinLength(checks.minLength))
-        if (checks.maxLength !== undefined) text = text.check(Schema.isMaxLength(checks.maxLength))
-        if (checks.pattern !== undefined) { let regex: RegExp; try { regex = new RegExp(checks.pattern) } catch { throw new Error("invalid schema pattern") }; text = text.check(Schema.isPattern(regex)) }
-        result = text
+        if (!["string", "array"].includes(value.kind) || checks.minLength !== undefined && (!Number.isSafeInteger(checks.minLength) || checks.minLength < 0) || checks.maxLength !== undefined && (!Number.isSafeInteger(checks.maxLength) || checks.maxLength < 0) || checks.minLength !== undefined && checks.maxLength !== undefined && checks.minLength > checks.maxLength || checks.pattern !== undefined && (value.kind !== "string" || typeof checks.pattern !== "string" || checks.pattern.length > 512)) throw new Error("invalid length checks")
+        if (value.kind === "array") {
+          let array = result as Schema.$Array<SafeSchema>
+          if (checks.minLength !== undefined) array = array.check(Schema.isMinLength(checks.minLength))
+          if (checks.maxLength !== undefined) array = array.check(Schema.isMaxLength(checks.maxLength))
+          result = array
+        } else {
+          let text = result as typeof Schema.String
+          if (checks.minLength !== undefined) text = text.check(Schema.isMinLength(checks.minLength))
+          if (checks.maxLength !== undefined) text = text.check(Schema.isMaxLength(checks.maxLength))
+          if (checks.pattern !== undefined) { let regex: RegExp; try { regex = new RegExp(checks.pattern) } catch { throw new Error("invalid schema pattern") }; text = text.check(Schema.isPattern(regex)) }
+          result = text
+        }
       }
     }
     return result as SafeSchema
