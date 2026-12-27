@@ -51,7 +51,7 @@ def verify_host(command, tools, language):
     with host(command, {}) as addr:
         assert request(addr, PLANS, 401)["code"] == "groot.unauthenticated"
         assert request(addr, PLANS, 401, "private-value")["code"] == "groot.unauthenticated"
-        assert request(addr, PLANS, 403, "wrong-client")["code"] == "groot.forbidden"
+        assert request(addr, PLANS, 403, "mcp-owner")["code"] == "groot.forbidden"
         request(addr, PLANS, 401, "owner", headers=[("Authorization", "Bearer owner")])
         for values in [["south"], [""], ["north", "north"], ["north,south"]]:
             request(addr, PLANS, 403, "owner", headers=[("X-Groot-Workspace", value) for value in values])
@@ -59,15 +59,17 @@ def verify_host(command, tools, language):
         assert request(addr, PLANS, 403, "reader")["code"] == "groot.forbidden"
         assert request(addr, PLANS, 200, "reviewer", headers=[("X-Groot-Workspace", "north")]) == {"counts": [1, 3]}
         request(addr, "/mcp", 401, body={"jsonrpc": "2.0", "method": "tools/list", "id": 1})
-        reviewer = MCP(addr, {"Authorization": "Bearer reviewer"})
+        request(addr, "/mcp", 403, "owner", {"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+                [("X-Groot-Client", "web")])
+        reviewer = MCP(addr, {"Authorization": "Bearer mcp-reviewer"})
         # The reviewer can preview invoices and plans, but cannot split a plan.
         assert reviewer.rpc("tools/list")["tools"] == []
         denied = reviewer.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
         assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.forbidden", denied
-        owner = MCP(addr, {"Authorization": "Bearer owner"})
+        owner = MCP(addr, {"Authorization": "Bearer mcp-owner"})
         if language == "typescript":
             assert "Mcp-Session-Id" in owner.headers, "expected stateful Effect session"
-            for other in ["reviewer", "other-session"]:
+            for other in ["mcp-reviewer", "other-session"]:
                 # Same user, different verified session must also re-initialize.
                 request(addr, "/mcp", 404, other, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                         [(key, value) for key, value in owner.headers.items() if key != "Authorization"])
@@ -77,7 +79,7 @@ def verify_host(command, tools, language):
         assert request(addr, PLANS, 503, "owner")["code"] == "groot.access_unavailable"
     with host(command, {"BOOKS_TEST_FAILURE": "authorization"}) as addr:
         assert request(addr, PLANS, 503, "owner")["code"] == "groot.access_unavailable"
-        client = MCP(addr, {"Authorization": "Bearer owner"})
+        client = MCP(addr, {"Authorization": "Bearer mcp-owner"})
         assert client.exchange("tools/list")["error"]["code"] == -32603
         failed = client.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
         assert failed["isError"] and failed["_meta"]["groot.dev/code"] == "groot.access_unavailable", failed
@@ -87,6 +89,11 @@ def verify_host(command, tools, language):
         denied = client.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
         assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.unauthenticated", denied
     with host(command, {"BOOKS_TEST_STDIO": "owner"}, stdio=True) as proc:
+        client = MCP(proc)
+        assert client.rpc("tools/list")["tools"] == []
+        denied = client.rpc("tools/call", name=TOOL, arguments=ARGUMENTS)
+        assert denied["isError"] and denied["_meta"]["groot.dev/code"] == "groot.forbidden", denied
+    with host(command, {"BOOKS_TEST_STDIO": "mcp-owner"}, stdio=True) as proc:
         client = MCP(proc)
         assert client.rpc("tools/list")["tools"] == tools
         client.plan(12, 10000, 3, [38000] * 3)

@@ -57,7 +57,7 @@ export type ReadyCheck = Effect.Effect<void, unknown>
 
 /** The Promise boundary is compatible with Heimdall without importing its Effect runtime. */
 export interface HeimdallBackend<Actor extends { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }> {
-  authenticate(handle: string, options: { readonly signal: AbortSignal }): Promise<Actor>
+  authenticate(handle: string, options: { readonly signal: AbortSignal; readonly clientId: string }): Promise<Actor>
   tenant(workspace: string): { require(actor: Actor, permission: string, options: { readonly signal: AbortSignal }): Promise<void> }
 }
 export interface HeimdallClient<Actor extends { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }> {
@@ -66,6 +66,7 @@ export interface HeimdallClient<Actor extends { readonly subject: string; readon
 }
 export interface HeimdallOptions {
   readonly clientId: string
+  readonly mcpClientId?: string
   readonly workspace: string
   readonly permissions: Readonly<Record<string, string>>
   readonly stdioSession?: Effect.Effect<string, unknown>
@@ -83,9 +84,8 @@ function heimdallFailure(error: unknown): Error {
 export function heimdall<Actor extends { readonly subject: string; readonly clientId?: string | undefined; readonly issuer?: string | undefined }>(client: HeimdallClient<Actor>, options: HeimdallOptions): Policy {
   if (!client || typeof client.authenticate !== "function" || typeof client.tenant !== "function") throw new Error("Heimdall access requires a bound SDK client")
   const authenticate = client.authenticate.bind(client)
-  const clientId = options?.clientId
   return heimdallWithBackend({
-    authenticate: (handle, call) => authenticate({ clientId, handle }, { signal: call.signal, activity: false }),
+    authenticate: (handle, call) => authenticate({ clientId: call.clientId, handle }, { signal: call.signal, activity: false }),
     tenant: workspace => client.tenant(workspace),
   }, options)
 }
@@ -99,10 +99,12 @@ export function heimdallWithBackend<Actor extends { readonly subject: string; re
   const permissionId = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/
   if (!backend || typeof backend.authenticate !== "function" || typeof backend.tenant !== "function") throw new Error("Heimdall access requires authentication and workspace authorization")
   if (!options || typeof options.clientId !== "string" || options.clientId.length > 128 || !clientIdPattern.test(options.clientId) ||
+      options.mcpClientId !== undefined && (typeof options.mcpClientId !== "string" || options.mcpClientId.length > 128 || !clientIdPattern.test(options.mcpClientId)) ||
       typeof options.workspace !== "string" || !workspacePattern.test(options.workspace) ||
       !options.permissions || typeof options.permissions !== "object" || Array.isArray(options.permissions) ||
       options.stdioSession !== undefined && !Effect.isEffect(options.stdioSession)) throw new Error("invalid Heimdall access options")
   const { clientId, workspace, stdioSession } = options
+  const mcpClientId = options.mcpClientId ?? clientId
   const permissions: Record<string, string> = Object.create(null)
   for (const [operation, permission] of Object.entries(options.permissions)) {
     if (operation.length > 160 || !operationId.test(operation) || typeof permission !== "string" || permission.length > 128 || !permissionId.test(permission)) throw new Error("invalid Heimdall access options")
@@ -119,12 +121,13 @@ export function heimdallWithBackend<Actor extends { readonly subject: string; re
       }
       if (typeof handle !== "string" || !handlePattern.test(handle)) return yield* Effect.fail(new Unauthenticated())
       if (credentials.requestedWorkspace && credentials.requestedWorkspace !== workspace) return yield* Effect.fail(new Forbidden())
-      const actor = yield* Effect.tryPromise({ try: signal => backend.authenticate(handle, { signal }), catch: heimdallFailure })
+      const selectedClientId = credentials.transport === "mcp" || credentials.transport === "mcp-stdio" ? mcpClientId : clientId
+      const actor = yield* Effect.tryPromise({ try: signal => backend.authenticate(handle, { signal, clientId: selectedClientId }), catch: heimdallFailure })
       if (!actor || typeof actor !== "object") return yield* Effect.fail(new Unauthenticated())
       const issuer = actor.issuer, subject = actor.subject, actorClientId = actor.clientId
       if (typeof issuer !== "string" || !issuer || issuer.length > 2048 || issuer.trim() !== issuer || /[\u0000-\u001f\u007f]/.test(issuer) ||
           typeof subject !== "string" || !subject || subject.length > 1024 || subject.trim() !== subject || /[\u0000-\u001f\u007f]/.test(subject)) return yield* Effect.fail(new Unauthenticated())
-      if (actorClientId !== clientId) return yield* Effect.fail(new Forbidden())
+      if (actorClientId !== selectedClientId) return yield* Effect.fail(new Forbidden())
       const principal = Object.freeze({ subject, workspace })
       actors.set(principal, actor)
       return principal

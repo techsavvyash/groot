@@ -28,12 +28,13 @@ function fixture() {
     issuer: "https://identity.example.test", environment: "test", policyVersion: "v1", clock: () => clock,
     clientPolicies: [
       {clientId:"web", principals:["human"], modes:["independent"], permissions:[{permission:"document.read",requiredScope:"app:read"}]},
-      {clientId:"other", principals:["human"], modes:["independent"], allGranted:true},
+      {clientId:"other", principals:["human"], modes:["independent"], permissions:[{permission:"document.read",requiredScope:"app:read"}]},
     ],
     identities: [
       {label:"good",subject:"same-user",clientId:"web",grantedScopes:["app:read"],expiresAt:now+10_000},
       {label:"restricted",subject:"same-user",clientId:"web",expiresAt:now+10_000},
-      {label:"other-client",subject:"same-user",clientId:"other",expiresAt:now+10_000},
+      {label:"other-client",subject:"same-user",clientId:"other",grantedScopes:["app:read"],expiresAt:now+10_000},
+      {label:"other-denied",subject:"same-user",clientId:"other",expiresAt:now+10_000},
     ],
     members: [{workspaceId:"north",subject:"same-user",roles:["reader"]}],
   })
@@ -154,4 +155,45 @@ test("authorization SDK failures and malformed actors fail closed", async () => 
     const policy=Access.heimdallWithBackend(backend,{clientId:"web",workspace:"north",permissions:{[operation]:"document.read"}})
     assert.equal((await run(Access.check(policy,credentials("good"),[])) as {status?:number}).status,401)
   }
+})
+
+test("trusted MCP client override binds each transport without changing actor identity", async () => {
+  const {backend}=fixture()
+  const options={clientId:"web",mcpClientId:"other",workspace:"north",permissions:{[operation]:"document.read"},stdioSession:Effect.succeed("other-client")}
+  const policy=Access.heimdallWithBackend(backend,options)
+  options.clientId="changed"; options.mcpClientId="changed"
+  const [http,mcp,stdio] = await Promise.all([
+    run(Access.check(policy,credentials("good","","http"),[operation])),
+    run(Access.check(policy,credentials("other-client","","mcp"),[operation])),
+    run(Access.check(policy,credentials("","","mcp-stdio"),[operation])),
+  ])
+  for(const result of [http,mcp,stdio]) { assert.ok(result.allowed); assert.deepEqual(result.principal,{subject:"same-user",workspace:"north"}) }
+  assert.equal((await run(Access.check(policy,credentials("other-client","","http"),[operation])) as {status?:number}).status,403)
+  assert.equal((await run(Access.check(policy,credentials("good","","mcp"),[operation])) as {status?:number}).status,403)
+  assert.equal((await run(Access.check(policy,credentials("other-denied","","mcp"),[operation])) as {status?:number}).status,403)
+  assert.equal((await run(Access.check(policy,credentials("restricted","","http"),[operation])) as {status?:number}).status,403)
+})
+
+test("production client receives the selected trusted client and rejects mismatched actors", async () => {
+  const calls: {clientId:string;handle:string}[]=[]
+  const client: Access.HeimdallClient<{subject:string;issuer:string;clientId:string}> = {
+    authenticate: async (credential, options) => {
+      assert.equal(options.activity,false); calls.push(credential)
+      return {subject:"same-user",issuer:"https://identity.example.test",clientId:credential.handle === "wrong" ? "web" : credential.clientId}
+    },
+    tenant: () => ({require: async () => {}}),
+  }
+  const options={clientId:"web",mcpClientId:"agent@device",workspace:"north",permissions:{[operation]:"document.read"},stdioSession:Effect.succeed("stdio")}
+  const policy=Access.heimdall(client,options)
+  options.clientId="modified"; options.mcpClientId="modified"
+  assert.equal((await run(Access.check(policy,credentials("http","","http"),[operation]))).allowed,true)
+  assert.equal((await run(Access.check(policy,credentials("mcp","","mcp"),[operation]))).allowed,true)
+  assert.equal((await run(Access.check(policy,credentials("","","mcp-stdio"),[operation]))).allowed,true)
+  assert.equal((await run(Access.check(policy,credentials("wrong","","mcp"),[operation])) as {status?:number}).status,403)
+  assert.deepEqual(calls,[
+    {clientId:"web",handle:"http"}, {clientId:"agent@device",handle:"mcp"},
+    {clientId:"agent@device",handle:"stdio"}, {clientId:"agent@device",handle:"wrong"},
+  ])
+  for (const mcpClientId of ["", "bad/name", "bad@@client", "x".repeat(129)])
+    assert.throws(()=>Access.heimdall(client,{...options,mcpClientId}),/invalid Heimdall access options/)
 })

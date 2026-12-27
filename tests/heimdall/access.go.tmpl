@@ -20,7 +20,7 @@ var permissionsJSON []byte
 var policy = heimdallaccess.Must(heimdallaccess.NewWithBackend(booksFixture(), booksOptions()))
 
 func booksOptions() heimdallaccess.Options {
-	options := heimdallaccess.Options{ClientID: "web", Workspace: "north"}
+	options := heimdallaccess.Options{ClientID: "web", MCPClientID: "tools", Workspace: "north"}
 	if err := json.Unmarshal(permissionsJSON, &options.Permissions); err != nil {
 		panic(err)
 	}
@@ -40,14 +40,15 @@ func booksFixture() heimdallaccess.Backend {
 		Clock: func() time.Time { return time.UnixMilli(now) },
 		ClientPolicies: []heimdall.ClientPolicy{
 			{ClientID: "web", Principals: []string{"human"}, Modes: []string{"independent"}, AllGranted: true},
-			{ClientID: "other", Principals: []string{"human"}, Modes: []string{"independent"}, AllGranted: true},
+			{ClientID: "tools", Principals: []string{"human"}, Modes: []string{"independent"}, AllGranted: true},
 		},
 		Identities: []heimdalltest.IdentityFixture{
 			{Label: "reader", Subject: "person-1", ClientID: "web", ExpiresAt: now + 60000},
 			{Label: "reviewer", Subject: "person-2", ClientID: "web", ExpiresAt: now + 60000},
 			{Label: "owner", Subject: "person-3", ClientID: "web", ExpiresAt: now + 60000},
-			{Label: "other-session", Subject: "person-3", ClientID: "web", ExpiresAt: now + 60000},
-			{Label: "wrong-client", Subject: "person-3", ClientID: "other", ExpiresAt: now + 60000},
+			{Label: "other-session", Subject: "person-3", ClientID: "tools", ExpiresAt: now + 60000},
+			{Label: "mcp-reviewer", Subject: "person-2", ClientID: "tools", ExpiresAt: now + 60000},
+			{Label: "mcp-owner", Subject: "person-3", ClientID: "tools", ExpiresAt: now + 60000},
 		},
 		Members: []heimdalltest.Membership{
 			{WorkspaceID: "north", Subject: "person-1", Roles: []string{"reader"}},

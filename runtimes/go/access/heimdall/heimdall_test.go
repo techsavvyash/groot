@@ -280,6 +280,8 @@ func TestHeimdallAccessOptionsFailClosed(t *testing.T) {
 	for _, change := range []func(*heimdallaccess.Options){
 		func(o *heimdallaccess.Options) { o.Workspace = "north/south" },
 		func(o *heimdallaccess.Options) { o.ClientID = "invalid client" },
+		func(o *heimdallaccess.Options) { o.MCPClientID = "invalid client" },
+		func(o *heimdallaccess.Options) { o.MCPClientID = strings.Repeat("x", 129) },
 		func(o *heimdallaccess.Options) { o.Permissions = map[string]string{readOp: "private secret mapping"} },
 		func(o *heimdallaccess.Options) { o.Permissions = map[string]string{"read": "document.read"} },
 	} {
@@ -377,5 +379,53 @@ func TestHeimdallMustRejectsInvalidPolicyWithoutLeakingCause(t *testing.T) {
 			}()
 			heimdallaccess.Must(tc.policy, tc.err)
 		}()
+	}
+}
+
+func TestHeimdallAccessBindsMCPClientFromServerOptions(t *testing.T) {
+	sdk, backend, opts := fixture(t)
+	for _, tc := range []struct {
+		name, transport, override, handle, client string
+		decision                                  access.Decision
+	}{
+		{"HTTP uses default", "http", "other", "reader", "web", access.Allow},
+		{"HTTP denies MCP actor", "http", "other", "wrong-client", "web", access.Forbidden},
+		{"MCP falls back", "mcp", "", "reader", "web", access.Allow},
+		{"MCP uses override", "mcp", "other", "wrong-client", "other", access.Allow},
+		{"MCP denies HTTP actor with same subject", "mcp", "other", "reader", "other", access.Forbidden},
+		{"stdio falls back", "mcp-stdio", "", "reader", "web", access.Allow},
+		{"stdio uses override", "mcp-stdio", "other", "wrong-client", "other", access.Allow},
+		{"stdio denies HTTP actor with same subject", "mcp-stdio", "other", "reader", "other", access.Forbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var used heimdall.SessionCredential
+			backend.Authenticate = func(ctx context.Context, credential heimdall.SessionCredential) (*heimdall.Principal, error) {
+				used = credential
+				return sdk.Authenticate(ctx, credential.Handle)
+			}
+			options := opts
+			options.MCPClientID = tc.override
+			request := access.Credentials{Transport: tc.transport, Bearer: tc.handle, RequestedWorkspace: "north"}
+			if tc.transport == "mcp-stdio" {
+				request.Bearer = ""
+				options.StdioSession = func(context.Context) (string, error) { return tc.handle, nil }
+			}
+			ctx, got := newPolicy(t, backend, options).Verify(t.Context(), request)
+			if got != tc.decision {
+				t.Fatalf("authentication decision = %v, want %v", got, tc.decision)
+			}
+			if want := (heimdall.SessionCredential{ClientID: tc.client, Handle: tc.handle}); used != want {
+				t.Fatalf("session credential = %+v, want %+v", used, want)
+			}
+			if got == access.Allow {
+				actor, ok := access.PrincipalFrom(ctx)
+				if !ok || actor != (access.Principal{Subject: "person-1", Workspace: "north"}) ||
+					access.Check(ctx, readOp) != access.Allow {
+					t.Fatalf("unexpected workspace permission or identity: %+v", actor)
+				}
+			} else if _, verified := access.PrincipalFrom(ctx); verified {
+				t.Fatal("mismatched client established a request identity")
+			}
+		})
 	}
 }

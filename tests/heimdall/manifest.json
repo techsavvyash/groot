@@ -2,7 +2,10 @@
   "schemaVersion": 1,
   "productId": "books",
   "version": 1,
-  "clients": {"web": {"redirectUris": ["https://books.example.test/callback"]}},
+  "clients": {
+    "web": {"redirectUris": ["https://books.example.test/callback"]},
+    "tools": {"redirectUris": ["https://books.example.test/tools/callback"]}
+  },
   "permissions": ["invoice.preview", "plan.list", "plan.preview", "plan.split"],
   "roles": {
     "reader": ["invoice.preview"],

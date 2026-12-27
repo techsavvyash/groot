@@ -60,11 +60,13 @@ groot access heimdall --check "$MAP" --manifest path/to/product.json --json
 
 The first command checks the inventory, including duplicates, stale entries and invalid permission names. The second also checks membership in the `permissions` array of a Heimdall schema-version-1 product manifest. The SDK validates the rest of the product configuration and deployment binding. A valid mapping confers no grants on its own.
 
-The conventional bootstrap file opts the project into **GRT307**. Groot checks for a recognized Heimdall policy and a complete map before `check`, `test`, `run`, `build` and promotion of a development revision. Use `groot explain GRT307` for the recovery steps. If the graph changed, run `groot wire`, review the inventory, then edit the file. The compiler checks the declaration and the inventory statically. The bootstrap code below passes that same file to the runtime.
+The conventional bootstrap file opts the project into **GRT307**. Groot checks for a recognized Heimdall policy and a complete map before `check`, `test`, `run`, `build` and promotion of a development revision. Use `groot explain GRT307` for the recovery steps. If the graph changed, run `groot wire`, review the inventory, then edit the file. The compiler checks the declaration and the inventory statically. It cannot prove that custom bootstrap code passes the file through unchanged. The examples below use the reviewed file directly.
 
 ## Supply the client
 
 Use the [paired Heimdall SDK release](https://github.com/techsavvyash/heimdall/releases/tag/sdk%2Fgo%2Fv0.6.0) and its [bound identity setup](https://github.com/techsavvyash/heimdall/blob/4221f8aa502ac80dd53bfaaf80d75afdd6d2888a/docs/content/guides/v06-identity.md). The product backend creates one client with the deployment configuration, product manifest, session store and identity settings. It owns the client's lifetime and database pool. Keep provider secrets, session encryption keys and handles outside source control. Configure a trusted client ID and workspace for this policy. Replace `web` and `north` below with the values for your deployment.
+
+For separate MCP credentials, add `MCPClientID: "tools"` in Go or `mcpClientId: "tools"` in TypeScript. This selects a second registered client for MCP over HTTP and stdio. HTTP keeps using `web`. Without the override, both transports use the default client. Groot chooses the client from its transport configuration. A caller cannot switch clients by supplying a header.
 
 ### Go
 
@@ -154,6 +156,6 @@ MCP calls repeat authorization even when the caller knows the tool name. A rejec
 
 **Stdio requires an explicit trusted credential source.** Supply `Options.StdioSession` in Go or `stdioSession` as an Effect in TypeScript. It resolves a handle per request. Without it, protected tool discovery and calls fail. Never derive that handle from tool arguments.
 
-**Scope.** One policy binds one server-selected workspace and client. The automatic inventory covers native HTTP and MCP registrations. For a custom transport, supply its operation mappings explicitly through the [access policy](hosting.md) and test its registration separately. The CLI declines to certify an incomplete custom-transport inventory. The adapter verifies existing human sessions. It does not host an OAuth authorization server or provision an identity deployment.
+**Scope.** One policy binds one server-selected workspace and a trusted client per transport. The automatic inventory covers native HTTP and MCP registrations. For a custom transport, supply its operation mappings explicitly through the [access policy](hosting.md) and test its registration separately. The CLI declines to certify an incomplete custom-transport inventory. The adapter verifies existing human sessions. It does not host an OAuth authorization server or provision an identity deployment.
 
 [Host lifecycle](hosting.md) · [Books Preview](books-preview.md) · [Verification](implementation.md)

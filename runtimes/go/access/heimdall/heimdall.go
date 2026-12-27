@@ -15,7 +15,9 @@ import (
 // Options binds the policy to a trusted client and workspace. Permissions maps
 // canonical Groot operation IDs to Heimdall workspace permissions.
 type Options struct {
-	ClientID    string
+	ClientID string
+	// MCPClientID overrides ClientID for MCP over HTTP and stdio.
+	MCPClientID string
 	Workspace   string
 	Permissions map[string]string
 
@@ -70,8 +72,10 @@ func NewWithBackend(backend Backend, options Options) (*access.Policy, error) {
 	switch {
 	case backend.Authenticate == nil || backend.Require == nil:
 		return nil, errors.New("Heimdall access requires authentication and workspace authorization")
-	case len(options.ClientID) > 128 || !clientPattern.MatchString(options.ClientID):
+	case !validClientID(options.ClientID):
 		return nil, errors.New("invalid Heimdall access client ID")
+	case options.MCPClientID != "" && !validClientID(options.MCPClientID):
+		return nil, errors.New("invalid Heimdall access MCP client ID")
 	case !workspacePattern.MatchString(options.Workspace):
 		return nil, errors.New("invalid Heimdall access workspace")
 	}
@@ -83,6 +87,10 @@ func NewWithBackend(backend Backend, options Options) (*access.Policy, error) {
 	}
 
 	return access.NewRequestPolicy(func(ctx context.Context, credentials access.Credentials) (access.Principal, access.RequestCheck, error) {
+		clientID := options.ClientID
+		if options.MCPClientID != "" && (credentials.Transport == "mcp" || credentials.Transport == "mcp-stdio") {
+			clientID = options.MCPClientID
+		}
 		handle := credentials.Bearer
 		if credentials.Transport == "mcp-stdio" {
 			if options.StdioSession == nil || handle != "" {
@@ -105,7 +113,7 @@ func NewWithBackend(backend Backend, options Options) (*access.Policy, error) {
 		if ctx.Err() != nil {
 			return access.Principal{}, nil, errUnavailable
 		}
-		principal, err := backend.Authenticate(ctx, heimdall.SessionCredential{ClientID: options.ClientID, Handle: handle})
+		principal, err := backend.Authenticate(ctx, heimdall.SessionCredential{ClientID: clientID, Handle: handle})
 		if err != nil {
 			return access.Principal{}, nil, accessError(err)
 		}
@@ -119,7 +127,7 @@ func NewWithBackend(backend Backend, options Options) (*access.Policy, error) {
 		if identity.Issuer == "" || identity.Subject == "" {
 			return access.Principal{}, nil, access.ErrUnauthenticated
 		}
-		if principal.ClientID() != options.ClientID {
+		if principal.ClientID() != clientID {
 			return access.Principal{}, nil, access.ErrForbidden
 		}
 		check := func(ctx context.Context, operation string) error {
@@ -140,6 +148,10 @@ func NewWithBackend(backend Backend, options Options) (*access.Policy, error) {
 		}
 		return access.Principal{Subject: identity.Subject, Workspace: options.Workspace}, check, nil
 	})
+}
+
+func validClientID(id string) bool {
+	return len(id) <= 128 && clientPattern.MatchString(id)
 }
 
 func accessError(err error) error {
