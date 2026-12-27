@@ -102,8 +102,18 @@ test(
     }
     const read = Effect.flatMap(HttpServerRequest.HttpServerRequest, request =>
       Effect.map(Stream.mkUint8Array(request.stream), bytes => HttpServerResponse.text(String(bytes.length))))
-    const multipart = Effect.flatMap(HttpServerRequest.HttpServerRequest, request =>
-      Effect.map(Stream.runCollect(request.multipartStream), parts => HttpServerResponse.text(parts.map(part => part._tag).join(","))))
+    const multipart = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const parts = []
+      yield* Stream.runForEach(request.multipartStream, part => Effect.gen(function* () {
+        if (part._tag === "Field") parts.push(part.value)
+        if (part._tag === "File") {
+          const bytes = yield* Stream.mkUint8Array(part.content)
+          parts.push(part.name, Buffer.from(bytes).toString("hex"))
+        }
+      }))
+      return HttpServerResponse.jsonUnsafe(parts)
+    })
     const slow = Effect.as(Effect.sleep(120), HttpServerResponse.text("done"))
     const busy = Effect.gen(function* () {
       console.log("busy-started")
@@ -241,13 +251,23 @@ test(
     assert.equal(await modifiedResponse.text(), "abc")
     const form = new FormData()
     form.set("title", "hello")
+    form.set("attachment", new Blob([Uint8Array.of(0, 13, 10, 128, 255)]), "bill.bin")
     const multipartResponse = await fetch(address + "/multipart", {
       method: "POST",
       headers: { origin, authorization: "Bearer good" },
       body: form,
     })
     assert.equal(multipartResponse.status, 200)
-    assert.equal(await multipartResponse.text(), "Field")
+    assert.deepEqual(await multipartResponse.json(), ["hello", "bill.bin", "000d0a80ff"])
+    // The file alone fits, but the multipart envelope also counts.
+    form.set("attachment", new Blob([new Uint8Array(2048)]), "bill.bin")
+    const over = await fetch(address + "/multipart", {
+      method: "POST",
+      headers: { origin, authorization: "Bearer good" },
+      body: form,
+    })
+    assert.equal(over.status, 413)
+    assert.equal(over.headers.get("access-control-allow-origin"), origin)
     const forbidden = await call("/deny", "x")
     assert.equal(forbidden.status, 403)
     assert.equal(forbidden.headers.get("access-control-allow-origin"), origin)

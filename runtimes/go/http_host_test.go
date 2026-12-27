@@ -2,10 +2,12 @@ package groot
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -290,6 +292,61 @@ func TestCORSRespectsLoopbackAndSessionGuards(t *testing.T) {
 }
 
 type opaqueHostWriter struct{ http.ResponseWriter }
+
+func TestHTTPRouteLimitIncludesMultipartEnvelope(t *testing.T) {
+	content := bytes.Repeat([]byte{0, 13, 10, 128, 255}, 256<<10)
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("attachment", "bill.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err = form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := New(Config{Limits: Limits{HTTPRoutes: map[string]RequestLimits{
+		"POST /bills/{id}/attachments": {BodyBytes: int64(body.Len())},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type attachment struct {
+		File huma.FormFile `form:"attachment" contentType:"application/octet-stream" required:"true"`
+	}
+	type input struct {
+		ID      string `path:"id"`
+		RawBody huma.MultipartFormFiles[attachment]
+	}
+	calls := 0
+	huma.Post(rt.HTTP, "/bills/{id}/attachments", func(ctx context.Context, in *input) (*struct{}, error) {
+		calls++
+		file := in.RawBody.Data().File
+		got, err := io.ReadAll(file)
+		if err != nil || in.ID != "42" || file.Filename != "bill.bin" || !bytes.Equal(got, content) {
+			t.Fatalf("multipart attachment changed during admission: %d bytes, %v", len(got), err)
+		}
+		return nil, nil
+	})
+	for _, tc := range []struct {
+		extra string
+		want  int
+	}{{"", 204}, {"x", 413}} {
+		// An unknown length forces admission to check the whole envelope.
+		req := webRequest("POST", "/bills/42/attachments", io.MultiReader(bytes.NewReader(body.Bytes()), strings.NewReader(tc.extra)))
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("multipart response = %d, want %d: %s", w.Code, tc.want, w.Body)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("handler ran %d times, want 1", calls)
+	}
+}
 
 func TestHTTPRouteOverridesUseNativePatternsAndDeadlines(t *testing.T) {
 	const large = 1200 << 10
