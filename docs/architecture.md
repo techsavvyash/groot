@@ -264,4 +264,4 @@ Version public Go packages separately from service contracts. Start with an expe
 
 ---
 
-[Design overview](index.md) · [Previous chapter](framework.md) · [Next chapter](books-preview.md)
+[Design overview](documentation.md) · [Previous chapter](framework.md) · [Next chapter](books-preview.md)

@@ -19,9 +19,15 @@ fi
 sed -i.bak 's|"https://cdnjs.cloudflare.com/ajax/libs/mermaid/11.4.0/mermaid.esm.min.mjs"|new URL("/static/mermaid.esm.min.mjs", location.origin).href|' quartz/components/scripts/mermaid.inline.ts
 cp ../site/quartz.*.ts .
 cp ../site/custom.scss quartz/styles/
+cp ../site/homepage/art/icon.png quartz/static/icon.png
+cp ../site/og-image.png quartz/static/og-image.png
 node quartz/bootstrap-cli.mjs build -d ../docs -o public
 cp -R quartz/static/. public/static/
 cp LICENSE.txt public/static/quartz-license.txt
+# Quartz indexes docs/index.md for search. The same URL serves the interactive homepage.
+cp ../site/homepage/index.html public/
+mkdir -p public/home
+cp -R ../site/homepage/{art,vendor,home.css,home.js} public/home/
 for schema in ../spec/*/v*/*.schema.json; do
   out="public/${schema#../}"
   mkdir -p "$(dirname "$out")"
@@ -29,6 +35,7 @@ for schema in ../spec/*/v*/*.schema.json; do
 done
 cp ../tests/conformance/{go,typescript}.json public/spec/ir/v1/
 cp ../tests/model/{go,typescript}.json public/spec/ir/v2/
+node ../site/check.mjs
 if [[ "${1:-}" == "--serve" ]]; then
   node -e '
     const serve = require("serve-handler")

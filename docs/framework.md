@@ -166,4 +166,4 @@ A typed config can be an injector input. The runtime reads values and passes the
 
 ---
 
-[Design overview](index.md) · [Next chapter](architecture.md)
+[Design overview](documentation.md) · [Next chapter](architecture.md)

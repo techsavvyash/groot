@@ -107,4 +107,4 @@ The CLI must reject duplicate names before executing registrations. Inspecting t
 
 ---
 
-[Design overview](index.md) · [Previous chapter](huma-experience.md) · [Next chapter](developer-api.md)
+[Design overview](documentation.md) · [Previous chapter](huma-experience.md) · [Next chapter](developer-api.md)

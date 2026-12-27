@@ -4,6 +4,8 @@ title: "01 · Quickstart"
 
 # Scaffold a microservice
 
+## Install Groot
+
 Install the CLI and both language tools together on Unix. Have Git, Go 1.25 or newer, Node.js 22.19 or newer, npm and tar available. Run the installer from a [Groot checkout](https://github.com/techsavvyash/groot). It builds the specified committed revision. You can replace `HEAD` with a reviewed commit ID.
 
 ```sh

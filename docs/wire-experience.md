@@ -144,4 +144,4 @@ A separate v1.4.0 check used the updated Books listings. Wire constructed app.Pl
 
 ---
 
-[Design overview](index.md) · [Previous chapter](contracts.md) · [Next chapter](huma-experience.md)
+[Design overview](documentation.md) · [Previous chapter](contracts.md) · [Next chapter](huma-experience.md)

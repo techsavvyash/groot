@@ -1,8 +1,8 @@
 # Groot
 
-Build Go and Effect TypeScript microservices with one CLI. Generate a service, expose it over HTTP and MCP, and inspect the provider graph in a shared format.
+Build microservices in Go and Effect TypeScript with hexagonal architecture. Define your domain and ports. Groot wires the adapters and checks that transport and storage dependencies stay out of your business logic.
 
-**[Quickstart](docs/quickstart.md)** · [Live documentation](https://groot-docs.vercel.app/quickstart) · [Generate and ship](docs/generation.md) · [Public IR 2.0](docs/ir-v2.md)
+**[Homepage](https://groot-docs.vercel.app/)** · [Quickstart](docs/quickstart.md) · [Live documentation](https://groot-docs.vercel.app/documentation) · [Generate and ship](docs/generation.md) · [Public IR 2.0](docs/ir-v2.md)
 
 ## Install Groot
 
@@ -152,7 +152,7 @@ For Go, run `groot check` and `go test ./...` in CI. Direct Go build and run com
 
 ## Read and publish the design
 
-Open the [live site](https://groot-docs.vercel.app) or [local design overview](docs/index.md). To preview Quartz with Node.js 22+, npm 10.9.2+, Bash, curl and tar, run the following from the repository root.
+Open the [live site](https://groot-docs.vercel.app) or [local design overview](docs/documentation.md). To preview the homepage and Quartz with Node.js 22+, npm 10.9.2+, Bash, curl and tar, run the following from the repository root.
 
 ```sh
 ./site/build.sh --serve
@@ -165,7 +165,7 @@ Visit [the local site](http://127.0.0.1:4317). Set `PORT=4318` to use another po
 ./site/deploy.sh techsavvyashs-projects
 ```
 
-Quartz builds the guide from `docs/` and publishes the versioned schemas and public fixtures from `spec/`. The deploy script stages the rendered files in `.quartz/public` separately. The local transcript in `reference/` stays out of Git and the site.
+The build serves `site/homepage/` at `/`, the Quartz guide at `/documentation` and versioned schemas and fixtures at `/spec/`. The deploy script stages only the rendered files from `.quartz/public`. The local transcript in `reference/` stays out of Git and the site.
 
 ## Architecture references
 

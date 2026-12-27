@@ -116,4 +116,4 @@ Before freezing the public contract, test several modules with same-named DTOs, 
 
 ---
 
-[Design overview](index.md) · [Previous chapter](wire-experience.md) · [Next chapter](mcp-experience.md)
+[Design overview](documentation.md) · [Previous chapter](wire-experience.md) · [Next chapter](mcp-experience.md)

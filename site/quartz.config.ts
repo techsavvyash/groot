@@ -9,6 +9,7 @@ import * as Plugin from "./quartz/plugins"
 const config: QuartzConfig = {
   configuration: {
     pageTitle: "Groot",
+    baseUrl: "groot-docs.vercel.app",
     pageTitleSuffix: " · Groot design",
     enableSPA: true,
     enablePopovers: true,

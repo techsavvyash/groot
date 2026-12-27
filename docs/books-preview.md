@@ -230,4 +230,4 @@ Move `dist/app` out of the checkout. Run `./service` for Go or `node index.js` f
 
 The [original design sketch](https://github.com/techsavvyash/groot/blob/4bbb1bb/docs/books-preview.md) records the earlier proposal. The current developer path is exercised by the [Books acceptance suite](https://github.com/techsavvyash/groot/tree/main/tests/books).
 
-[Design overview](index.md) · [Architecture](architecture.md) · [Generation and delivery](generation.md)
+[Design overview](documentation.md) · [Architecture](architecture.md) · [Generation and delivery](generation.md)

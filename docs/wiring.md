@@ -210,4 +210,4 @@ Commit generated Go so a clean checkout supports ordinary Go builds. A direct go
 
 ---
 
-[Design overview](index.md) · [Previous chapter](books-preview.md) · [Next chapter](contracts.md)
+[Design overview](documentation.md) · [Previous chapter](books-preview.md) · [Next chapter](contracts.md)

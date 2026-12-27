@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#001f1b">
+    <title>Groot · Hexagonal architecture for Go and Effect TypeScript</title>
+    <meta name="description" content="Build microservices around your domain. Groot wires ports and adapters and checks that APIs and databases stay out of your business logic.">
+    <link rel="canonical" href="https://groot-docs.vercel.app/">
+    <meta property="og:title" content="Groot · Hexagonal architecture for Go and Effect TypeScript">
+    <meta property="og:description" content="Build microservices around your domain. Groot wires the adapters and checks for forbidden imports.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://groot-docs.vercel.app/">
+    <meta property="og:image" content="https://groot-docs.vercel.app/static/og-image.png">
+    <meta property="og:image:alt" content="Groot · Hexagonal architecture for Go and Effect TypeScript">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="/static/icon.png">
+    <link rel="preload" href="/home/vendor/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/home/home.css">
+    <script defer src="/home/home.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#start">Skip to example</a>
+    <header>
+      <nav class="wrap" aria-label="Main">
+        <a class="brand" href="/" aria-label="Groot home">
+          <img src="/static/icon.png" alt="" width="44" height="44">Groot
+        </a>
+        <a class="features-link" href="#features">Features</a>
+        <a href="/documentation">Docs</a>
+        <a class="github" href="https://github.com/techsavvyash/groot">
+          <i class="icon octocat" aria-hidden="true"></i>GitHub<i class="icon external" aria-hidden="true"></i>
+        </a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="title">
+        <div class="scene" aria-hidden="true">
+          <img class="guardian" fetchpriority="high" src="/home/art/guardian.webp" width="728" height="798" alt="">
+        </div>
+        <div class="wrap">
+          <h1 id="title">
+            <img class="wordmark" src="/home/art/groot.webp" width="920" height="329" alt="Groot">
+            Hexagonal architecture<br>for <strong>Go</strong> and <strong>Effect TypeScript.</strong>
+          </h1>
+          <p class="intro popover-hint">Build microservices around your domain.<br> Groot wires the adapters and checks for forbidden imports.</p>
+          <div class="actions">
+            <a class="primary" href="/quickstart">Get started<i class="icon arrow" aria-hidden="true"></i></a>
+            <a class="secondary" href="/documentation"><i class="icon book" aria-hidden="true"></i>Read docs</a>
+          </div>
+          <section class="example" id="start" aria-label="Create and run the Books microservice" tabindex="-1">
+            <div class="toolbar">
+              <fieldset>
+                <legend class="sr">Books example language</legend>
+                <input class="sr" id="go" type="radio" name="language" value="go" checked>
+                <label for="go">Go</label>
+                <input class="sr" id="ts" type="radio" name="language" value="typescript">
+                <label for="ts">Effect TypeScript</label>
+              </fieldset>
+              <a href="/quickstart#install-groot">Install CLI<i class="icon external" aria-hidden="true"></i></a>
+            </div>
+            <div class="terminal">
+              <code id="go-commands"><span>groot new books --template books --lang go</span>
+<span>cd books &amp;&amp; groot dev</span></code>
+              <code id="typescript-commands"><span>groot new books --template books --lang typescript</span>
+<span>cd books &amp;&amp; groot dev</span></code>
+              <button type="button" aria-label="Copy commands" title="Copy commands" hidden>
+                <i class="icon copy" aria-hidden="true"></i>
+              </button>
+              <span class="status" role="status"></span>
+            </div>
+          </section>
+        </div>
+      </section>
+      <section class="wrap features" id="features" aria-label="Hexagonal architecture" tabindex="-1">
+        <a href="/architecture">
+          <img src="/home/art/sprout.webp" width="144" height="136" alt="">
+          <h2>Domain</h2>
+          <p>Test business rules without a server or database.</p>
+        </a>
+        <a href="/providers">
+          <img src="/home/art/branch.webp" width="165" height="138" alt="">
+          <h2>Ports</h2>
+          <p>Define what your application offers and needs.</p>
+        </a>
+        <a href="/migrations#start-with-a-swappable-store">
+          <img src="/home/art/chest.webp" width="150" height="113" alt="">
+          <h2>Adapters</h2>
+          <p>Connect HTTP, MCP and PostgreSQL to your ports.</p>
+        </a>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,6 +1,7 @@
 /.quartz/
 /public/
 /reference/
+/design-qa.md
 .DS_Store
 
 node_modules/

@@ -256,4 +256,4 @@ The first decision to settle is the controller authoring style. The same service
 
 ---
 
-[Design overview](index.md) · [Previous chapter](mcp-experience.md)
+[Design overview](documentation.md) · [Previous chapter](mcp-experience.md)

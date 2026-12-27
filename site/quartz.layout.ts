@@ -1,9 +1,21 @@
 import { PageLayout, SharedLayout } from "./quartz/cfg"
 import * as Component from "./quartz/components"
 
+// Keep in-guide navigation fast, but let the browser load the standalone
+// homepage. Search results can add new home links after the initial render.
+const head = Component.Head()
+head.afterDOMLoaded = `
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest?.("a[href]")
+    if (link?.origin === location.origin && ["/", "/index", "/index.html"].includes(link.pathname)) {
+      link.dataset.routerIgnore = ""
+    }
+  }, true)
+`
+
 // components shared across all pages
 export const sharedPageComponents: SharedLayout = {
-  head: Component.Head(),
+  head,
   header: [],
   afterBody: [],
   footer: Component.Footer(),
