@@ -1,5 +1,5 @@
 ---
-title: "03 · Books walkthrough"
+title: "D · Books design example"
 ---
 
 # Books Preview from end to end

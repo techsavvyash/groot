@@ -1,8 +1,10 @@
 ---
-title: "06 · Wire study"
+title: "A · Wire study"
 ---
 
 # Wire and the developer experience
+
+> This appendix records the original library experiment. For commands that work with the installed CLI, see the [quickstart](quickstart.md) and [feature generation](generation.md).
 
 > For current decisions on declarations and shared instances, see [Modules and providers](providers.md). This chapter preserves the earlier design and examples.
 

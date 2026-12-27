@@ -1,5 +1,5 @@
 ---
-title: "17 · Generate a feature and ship it"
+title: "02 · Generate a feature"
 ---
 
 # From a private service to two public contracts
@@ -62,10 +62,11 @@ In an Effect project, `src/index.ts` loads `src/bootstrap/composition.generated.
 ```sh
 groot generate port inbound shipping/preview
 groot generate port outbound shipping/rates
-groot generate adapter outbound shipping/memory --implements Rates
+groot generate adapter outbound shipping/memory --implements Rates --bind
+groot generate service shipping/lookup --requires Rates
 groot generate http shipping/quote
-groot generate http shipping/estimate --uses Quote,Tax --controller Estimates
-groot generate mcp shipping/compare --uses Quote --uses Tax --controller Estimates
+groot generate http shipping/estimate --uses Quote,Tax --controller Estimates --method PUT --path /v2/shipping/estimate
+groot generate mcp shipping/compare --uses Quote --uses Tax --controller Estimates --name compare_shipping
 groot wire
 groot config sync
 groot config validate --env test
@@ -73,11 +74,13 @@ groot check --json
 groot inspect --full --json
 ```
 
-An inbound port expresses what callers may request from a service. The new Preview interface is available for a future binding. The outbound Rates interface expresses what the application needs from storage. Generating a memory adapter creates editable source. Decide which service needs Rates, declare it as a dependency and bind the implementation when ready. [Provider selection](providers.md) describes how to choose among implementations.
+An inbound port expresses what callers may request from a service. Bind a standalone inbound port to an existing implementation with `groot generate port inbound shipping/preview-quote --implementation Quote` when starting with a fresh port name. The outbound Rates interface expresses what the application needs from storage. The memory adapter binds Rates. The lookup service declares that dependency with `--requires Rates`. Supply multiple outbound ports in a comma-separated list. [Provider selection](providers.md) describes how to choose among implementations.
 
-The standalone quote handler takes one service. The Estimates controller has two. The HTTP adapter publishes `POST /v1/shipping/estimate` and the MCP adapter publishes `shipping_compare`. Neither publishes Tax by itself. Put cross-transport business decisions in the service. Keep parsing, output formatting and transport-specific orchestration in `adapters/inbound`.
+The standalone quote handler takes one service. The Estimates controller has two. The HTTP adapter publishes `PUT /v2/shipping/estimate` and the MCP adapter publishes `compare_shipping`. The native operation IDs remain `operation:shipping/estimate` and `operation:shipping/compare`. Neither publishes Tax by itself. Put cross-transport business decisions in the service. Keep parsing, output formatting and transport-specific orchestration in `adapters/inbound`.
 
-The starter handlers demonstrate calls using strings. Replace them with domain-specific input and output types and update the tests with the business rule. Review [a plan](planning.md) before changing a populated project. Generators reject conflicting destinations and protect existing generated files.
+The HTTP generator supports GET, POST, PUT, PATCH and DELETE with literal paths. The Go skeleton uses a required `value` query parameter for GET and DELETE and a JSON body for POST, PUT and PATCH. For richer contracts, edit the native Huma DTOs and registration. In Effect, generate an explicit handler with `--uses` and export Effect Schema `Input` and `Output` values alongside `handle`. Export optional `Metadata` for the public method, path or tool name, summary and declared errors. Grouped handlers can share a controller while retaining separate contracts. See [typed contracts](contracts.md) and [startup address configuration](configuration.md).
+
+For a service already bound to one inbound port, add another with `--implementation` on the inbound-port generator. Consumers of either port share the provider. Review [a plan](planning.md) before changing a populated project. Generators reject conflicting destinations and protect existing generated files.
 
 ## Build and move the service
 

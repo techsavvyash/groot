@@ -1,12 +1,12 @@
 ---
-title: "Appendix · Shipping"
+title: "G · Shipping alternative"
 ---
 
 # Earlier design alternative — Shipping
 
 Earlier alternative · Design exercise only
 
-This shipping sketch preserves the independent-handler comparison. For current provider declarations and registration, see [Books Preview](books-preview.md) and the [Wire study](wire-experience.md).
+This shipping sketch preserves the independent-handler comparison. For current provider declarations and registration, see [Modules and providers](providers.md) and [Generate a feature](generation.md).
 
 **The test for this design is a change request.** An HTTP client can request a shipping quote. A second team wants an MCP tool comparing delivery prices and arrival times. Can we add the tool without touching the HTTP endpoint, the pricing logic or the application entry point?
 

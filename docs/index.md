@@ -8,19 +8,22 @@ title: "00 · Design overview"
 
 > **[Scaffold a Go or TypeScript service →](quickstart.md)** · [Generate a feature and ship it](generation.md) · [Host a service](hosting.md) · [Operate PostgreSQL](migrations.md)
 
-The Go CLI generates services with HTTP, OpenAPI and MCP over HTTP in both languages. Go uses Wire and supports MCP stdio. TypeScript uses Effect Layers. Both backends emit [IR 1.0](ir-v1.md). See the [2.0 model](ir-v2.md) for the extended application schema, [generation plans](planning.md) for previewing changes and [architecture queries](queries.md) for reviewing compatibility.
+You can [create an entire project from a reviewed YAML file](planning.md) or generate individual features. Both languages support HTTP with OpenAPI and MCP over HTTP or stdio. The Go backend uses Wire. The TypeScript backend generates native Effect Layers.
 
-[Implementation checklist and verification](implementation.md) tracks which parts of this design have passed acceptance tests.
+## Find a design decision
 
-## Current design
+- [Modules and providers](providers.md) explains how one instance can supply multiple ports and how a startup setting selects its implementation.
+- [Typed configuration](configuration.md) covers immutable snapshots, secrets and deployment overrides.
+- [The compiler](compiler.md) emits [IR 1.0](ir-v1.md) for provider exports and [IR 2.0](ir-v2.md) for the full application. Use [architecture queries](queries.md) for impact and compatibility.
+- [Verification and acceptance](implementation.md) links the implementation to reproducible integration tests.
 
-Read the [public IR 1.0 specification](ir-v1.md) for the shared Go and TypeScript contract. Start with [the compiler and public IR](compiler.md), [explicit modules and provider identity](providers.md) and [typed configuration](configuration.md). These chapters supersede earlier wiring sketches. Earlier chapters record the design process and native library experiments. Proposed commands may differ from the working CLI.
+The quickstart and the guides above describe the current CLI. Earlier design sketches and library experiments remain available for context.
 
 ## The problem
 
 Every service starts with the same decisions about package layout, dependency injection, routes, configuration, validation, and tests. Repeating those decisions costs time and context for developers and coding agents. A predictable structure lets either add a tool or change a rule in a few known files. A failed architecture check should point directly to the offending dependency.
 
-The first milestone is a service that starts locally without infrastructure. Adding a second client should leave the business rules and startup code untouched.
+A generated service starts locally without infrastructure. Adding a second client should leave the business rules and startup code untouched.
 
 ## One request through the system
 
@@ -45,28 +48,25 @@ flowchart TD
 | Hexagonal architecture and DDD | Agreed. The application owns inbound and outbound ports. Adapters isolate protocols and persistence. |
 | Compile-time injection | Agreed. Reviewable Go calls and dependency checks are required. The Go backend uses [GoForj Wire](wire-experience.md). |
 | Typed configuration | Agreed. Validate on startup and inject only the relevant settings. |
-| HTTP and OpenAPI | Implemented in Go. [Huma on ServeMux](huma-experience.md) produced typed validation and documentation. Chi and Fiber also passed the tested scenarios. |
-| MCP | Implemented in Go. The [official Go SDK](mcp-experience.md) handled tool discovery, JSON Schema and three transport modes. |
-| Data ownership | Each service defines required consistency. The preview reads a memory store. Durable writes and external effects require additional tests. |
+| HTTP and OpenAPI | [Huma on ServeMux](huma-experience.md) and the Effect HTTP API use native input and output types. Each projects a separate OpenAPI contract. |
+| MCP | The [official Go SDK](mcp-experience.md) and the Effect host support typed tool discovery, access checks and structured results. |
+| Data ownership | Application-owned transactions and outbox delivery have [memory and PostgreSQL tests](migrations.md). Each service defines its own consistency boundary. |
 | Dependencies | Prefer native APIs. Evaluate maintenance and licensing before taking on a fork. |
 
 ## Reading order
 
-1. [Developer workflow](framework.md) defines the project conventions and CLI.
-2. [Architecture and reliability](architecture.md) sets the boundaries and describes transactional writes, outbox delivery and recovery.
-3. [Books walkthrough](books-preview.md) applies those rules to one feature.
-4. [Dependency injection](wiring.md) explains how modules become an application.
-5. [Contracts and checks](contracts.md) specifies errors, telemetry, documentation and deterministic enforcement.
+1. [Scaffold a service](quickstart.md), [add a feature](generation.md) or [review a YAML generation plan](planning.md).
+2. Follow the [architecture](architecture.md) into [modules and providers](providers.md) and [typed settings](configuration.md).
+3. Review [contracts and telemetry](contracts.md), configure [host access](hosting.md) and [plan database migrations](migrations.md).
+4. Read the [compiler design](compiler.md) and the public formats for [provider exports](ir-v1.md) and [application structure](ir-v2.md).
+5. Use [impact and compatibility checks](queries.md) before a change. The [verification guide](implementation.md) lists the corresponding tests.
 
-The evidence chapters cover [Wire](wire-experience.md), [Huma](huma-experience.md) and [MCP with three HTTP routers](mcp-experience.md). The [Shipping appendix](developer-api.md) preserves an earlier API alternative.
+Appendices A–C record the [Wire](wire-experience.md), [Huma](huma-experience.md) and [MCP](mcp-experience.md) investigations. Appendices D–G preserve the original [Books example](books-preview.md), [workflow proposal](framework.md), [wiring proposal](wiring.md) and [Shipping alternative](developer-api.md).
 
-## Evidence and open decisions
+## What has been exercised
 
-The combined stack returned the same invoice total through HTTP and MCP. The captured [OpenAPI document](books.huma.openapi.json), [MCP tool listing](books.mcp.tools.json) and [tool response](books.mcp.result.json) provide examples for contract tests. Compare the [original OpenAPI target](books.openapi.json) to see why error-code enrichment remains open.
+The original walkthrough captured a [Go OpenAPI document](books.huma.openapi.json), [tool listing](books.mcp.tools.json) and [tool result](books.mcp.result.json). They record the early Books experiment. For current contracts, generate a service and use `groot contracts export`.
 
-- **Go baseline.** Go 1.25 worked with Huma v2.39.0, Wire v1.4.0 and MCP SDK v1.9.1. The broader router tests used Go 1.26.10 and Huma v2.41.0. The checkout uses Go 1.25.0 as its baseline.
-- **Public contracts.** Agree on error-code enums, field-level redaction, MCP schema constraints and compatibility checks.
-- **Operations.** Verify authentication, access-aware discovery, telemetry export, long-lived connections and graceful shutdown under load.
-- **Storage.** Prove equivalent semantics with a durable adapter. Test concurrency, retries, migrations and crash recovery before relying on transactional guarantees.
+Both backends have acceptance tests for the same business rule reached over two transports, launch profiles, typed contracts, telemetry, staged generation and stand-alone packaging. The [database guide](migrations.md) covers provider selection, a rollback window and recovery. The [verification guide](implementation.md) explains how to reproduce these checks.
 
-[Start with the developer workflow →](framework.md)
+[Scaffold your first service →](quickstart.md)

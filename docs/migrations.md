@@ -1,5 +1,5 @@
 ---
-title: "19 · PostgreSQL and recovery"
+title: "09 · PostgreSQL and recovery"
 ---
 
 # Give a service durable storage
@@ -92,6 +92,8 @@ Review the SQL itself. The CLI flags changes outside its supported additive form
 
 ## Keep a rollback window
 
+The [generated-service drill](https://github.com/techsavvyash/groot/blob/main/tests/storage/generated.py) uses a private database for each language. It exercises the earlier artifact against an expanded schema, starts the replacement and checks restored data. The [cross-language drill](https://github.com/techsavvyash/groot/blob/main/tests/storage/cross.py) checks receipts and local effects after restore. Run both before relying on a particular schema transition.
+
 1. Take a backup and restore it to an isolated database. Verify row contents, indexes, constraints and sequence positions. Record the restored database time and the elapsed recovery time.
 2. Add compatible tables or columns first. Start the old binary against the expanded schema. Confirm it still reads and writes correctly.
 3. Deploy the new binary. Backfill and verify data before switching readers. Keep the old representation valid for the agreed rollback period.
@@ -103,6 +105,8 @@ Review the SQL itself. The CLI flags changes outside its supported additive form
 The [inventory fixture](https://github.com/techsavvyash/groot/tree/main/tests/storage) keeps application code independent of its transaction adapter. In Go, `storage.NewSQL` binds narrow ports to one SQL transaction. `storage.NewMemory` and `storage.BindMemory` provide a draft copy and matching ports in tests. In Effect, `transaction(client, bind)` acquires a native SQL transaction and supplies a guard for each port effect. The guard rejects use outside that transaction. The application authorizes, checks a version and commits the updated aggregate, retry receipt, audit entry and outbox event together. A duplicate key with a different intent fails.
 
 Use the [shared DDL](https://github.com/techsavvyash/groot/blob/main/runtimes/go/storage/postgres.sql) as a reviewed migration for the delivery helpers in either language. It is also available from `storage.PostgresSchema()` in Go. An application supplies the publisher, its retry policy and a worker to call `Relay.RunOnce` or `relayOnce`. Publish outside the claim transaction and acknowledge only after durable confirmation. Expiring leases can cause redelivery. Preserve the event ID. A consumer can use `storage.Consume` or `consume` to commit its inbox record and local change together.
+
+The relay reserves the final quarter of a lease, up to one second, to persist a fenced acknowledgement or failure. A publisher deadline leaves the outcome uncertain. If the database remains available and the lease is still valid, the relay writes `delivery.uncertain` before waiting for publisher cleanup. Worker loss or loss of the database before this transition can still lead to redelivery. Use a stable downstream idempotency key.
 
 | Operator evidence | Action |
 | --- | --- |

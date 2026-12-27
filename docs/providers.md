@@ -1,5 +1,5 @@
 ---
-title: "10 · Modules and providers"
+title: "05 · Modules and providers"
 ---
 
 # One provider, multiple ports
@@ -133,18 +133,25 @@ groot generate port inbound payments/preview --implementation Quote
 groot generate port outbound payments/payment-store
 groot generate port outbound payments/refund-store
 groot generate adapter outbound payments/memory --family repository --implements PaymentStore,RefundStore --default
-groot generate adapter outbound payments/postgres --family repository
+groot generate adapter outbound payments/postgres --family repository --driver postgres
+groot generate service payments/store-payment --requires PaymentStore,RefundStore
 groot generate http payments/compare --uses Quote,Preview
 groot generate mcp payments/quote
+groot generate http payments/store-payment --method POST --path /v1/payments
 groot wire
 groot config sync
 groot check
-GROOT_PAYMENTS__REPOSITORY__PROVIDER=postgres groot inspect providers --env test --json
+groot inspect providers --env test --json
 groot test --provider payments/repository=memory
+# Supply the active candidate credentials and prepare its schema before the full matrix
 groot test --all-providers
 ```
 
-`Quote` and `Preview` refer to one service provider. Both store ports belong to one family. Its first candidate establishes the set of ports, and subsequent candidates inherit it. The HTTP comparison uses both inbound ports. The MCP tool uses just Quote. Bind the storage dependencies to the service that needs them. A candidate named `postgres` creates an adapter skeleton. Supply the database implementation before relying on it for persistence.
+`Quote` and `Preview` refer to one service provider. Both store ports belong to one family. Its first candidate establishes the set of ports, and subsequent candidates inherit it. The HTTP comparison uses both inbound ports. The MCP tool uses just Quote. The store-payment service declares both outbound dependencies and makes the selected repository reachable through its HTTP handler. Its generated business method starts as an echo. Implement and test the storage calls before using it for payments.
+
+The candidate name selects an implementation. Pass `--driver postgres` to generate the native database-backed adapter for compatible generated storage ports. Supply the startup credential `GROOT_PAYMENTS__POSTGRES__DSN` when selecting the Postgres candidate. Use a separate `GROOT_MIGRATION_DSN` for the [migration workflow](migrations.md). Apply and verify the generated schema before exercising the Postgres branch. A candidate named Postgres without the driver flag still needs a persistence implementation.
+
+Use `groot graph --env test` or `groot inspect providers --env test` to review the selected graph. The static IR retains all candidates. The matrix runs native tests with each selector override. Include tests that exercise a reachable adapter to verify its behavior.
 
 The [generation test](https://github.com/techsavvyash/groot/blob/main/tests/generation/families.py) checks the static graph, both deployment selections, invalid overrides and the test matrix in a fresh project for each target. It also verifies that a deployment override leaves the static IR unchanged.
 

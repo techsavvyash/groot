@@ -1,5 +1,5 @@
 ---
-title: "16 · Inspect and review changes"
+title: "13 · Impact and compatibility"
 ---
 
 # Inspect a service before editing it
@@ -20,7 +20,7 @@ groot context operation:shipping/quote --json
 groot impact port:shipping/inbound/Quote --json
 ```
 
-Use `context` for the declarations and edges around one ID. Use `impact` to follow reverse dependencies. A change in the Quote port can affect the provider, the HTTP route and the MCP tool. The graph uses `config:` followed by the fully qualified key for a configuration node.
+Use `context` for the declarations and edges around one ID. Use `impact` to follow reverse dependencies. A change in the Quote port can affect the provider, the HTTP route and the MCP tool. To review the predicates on a declared workflow, use [typed workflow guards](ir-v2.md). The graph uses `config:` followed by the fully qualified key for a configuration node.
 
 If a section appears under `incomplete`, read its diagnostics and native source before concluding that a caller or operation does not exist. [IR 2.0](ir-v2.md) explains the evidence model. The [CLI boundary test](https://github.com/techsavvyash/groot/blob/main/tests/architecture/check.py) exercises startup refusal and machine-readable diagnostics across both languages.
 
@@ -34,11 +34,22 @@ groot inspect service shipping/quote --live --json
 
 Go and Effect development hosts report completions to the CLI through a private pipe on Unix. The CLI groups HTTP calls and MCP tool calls by their operation ID. The report covers 60 seconds and includes successful, rejected and failed calls, error counts, success rate, requests per minute and approximate p50, p95 and p99 durations in seconds. Bounded histograms support these estimates. A full pipe can drop samples, so use this as a local debugging aid.
 
-The CLI accepts IDs from the active model and filters error codes. It writes a private [versioned summary](https://groot-docs.vercel.app/spec/observations/v1/live.schema.json) in `.groot/live.json`. A missing, stale or malformed summary fails the query. Request values, exception text and runtime counts stay out of static IR and compatibility comparisons.
+The CLI accepts IDs from the active model and filters error codes. It writes a private [versioned summary](https://groot-docs.vercel.app/spec/observations/v1/live.schema.json) in `.groot/live.json`. The `irVersion` and `irSha256` fields tie the measurements to the full application model using the same JSON representation as `dist/groot/ir.json`. A reload keeps the window when the model matches and starts a new one when it changes. Events from the previous process no longer count after handoff. If the model does not match, the summary is stale or the fingerprint is missing, retry after the new revision becomes ready. Request values, exception text and runtime counts stay out of static IR and compatibility comparisons.
 
 ## Review compatibility
 
-Capture the baseline before editing. Run the first command only after a successful inspection. Once a snapshot is committed you can compare with the corresponding Git object directly.
+From a Git checkout, compare the service in your working tree with the same directory on a local branch. A breaking change makes the second command exit unsuccessfully.
+
+```sh
+groot diff --base main --json
+groot diff --base main --fail-on breaking
+```
+
+Groot looks for `groot.ir.json`, `.groot/ir.json` and `dist/groot/ir.json`, in that order, at the selected commit. When no snapshot exists, it inspects isolated copies of the committed and current sources offline. There is no checkout, dependency installation or execution of application constructors. The comparison includes local edits to the service.
+
+Source comparison requires a committed `groot.yaml` and pinned runtime. Go requires a local toolchain and cached modules. Effect requires a standalone JSON `tsconfig.json`, matching dependency manifests and a local installation from the lockfile. Use a saved IR for dependency upgrades, external module replacements, cgo, linked source trees, submodules or projects larger than 128 MiB. Each file is limited to 32 MiB in source comparison.
+
+To save a baseline, run the first command below on the version you intend to compare against. Verify that it succeeds before editing the service. Use the final command after committing the snapshot.
 
 ```sh
 groot inspect --full --json > groot.ir.json
@@ -46,10 +57,13 @@ groot diff --base groot.ir.json --json
 groot diff --base HEAD:groot.ir.json --fail-on breaking
 ```
 
-A Git reference reads a committed snapshot. The default candidates are `groot.ir.json`, `.groot/ir.json` and `dist/groot/ir.json`. Use `REF:path/to/snapshot.json` for another file in the repository. The comparison leaves the checkout untouched. Keep deployment reports out of baseline files.
+A local file takes precedence over a Git reference with the same name. `REF:path/to/snapshot.json` selects one explicit file relative to the repository root. A missing or invalid explicit snapshot fails the comparison. Keep deployment reports out of baseline files. [Source comparisons](https://github.com/techsavvyash/groot/blob/main/tests/model/git_baseline.py) and [snapshot comparisons](https://github.com/techsavvyash/groot/blob/main/tests/model/query_regressions.py) have separate tests.
 
 | Change | What to review |
 | --- | --- |
+| An exported port is removed or its signature changes | Source consumers can fail to build. Internal provider or binding changes are reported for review. |
+| A workflow step or an edge changes | Check the new ordering, compensation and transaction boundaries. |
+| A public address depends on a changed default | A different or withdrawn default can move the HTTP path or MCP tool even though its expression stayed the same. |
 | An input field becomes mandatory | Older callers may omit it. |
 | A response field disappears | Clients may require it, even if the request is unchanged. |
 | A new response enum value appears | A linked consumer that declares a closed accepted set must include the new value. |
@@ -57,7 +71,9 @@ A Git reference reads a committed snapshot. The default candidates are `groot.ir
 | An event channel or version changes, or an enabled host is withdrawn | Review published links and consumer rollout before deployment. |
 | A required key loses its default | Recheck deployments that rely on the old default. |
 | A deadline becomes shorter | Review retry budgets and downstream latency separately from wire changes. |
-| An index or migration changes | Review data preservation, rollout and rollback separately from the service API. |
+| A tool loses its read-only guarantee or an operation loses idempotence | Callers may have relied on safe repetition or absence of writes. |
+| A column narrows or a migration loses reversibility | Groot follows nested record types even if the type IDs stay the same. Review preservation of existing data and the rollback window. |
+| A span or a health check changes | Check dashboards and probes. This appears under operational changes. |
 
 Use `groot storage check` to validate the logical record, port, scope, key fields, physical representation, indexes and migration references when declared. This is a structural check. A real storage adapter still needs contract tests, concurrent writes and recovery exercises.
 
@@ -90,9 +106,13 @@ links:
 groot workspace inspect --json
 groot workspace graph --mermaid
 groot workspace check
+groot workspace impact rates --json
+groot workspace impact rates/operation:rates/lookup --json
 ```
 
-Save the workspace snapshot to compare services and their incoming links against a baseline.
+The first impact command lists dependent applications. The second follows the exact operation through the validated graph and includes the calling link and operation in Shipping. Use the same `SERVICE/ID` form for types and events. A change to a payload reaches its event and declared consumers, including consumers connected through queue links.
+
+Save the workspace snapshot to compare services and their incoming links against a baseline. A Git workspace comparison requires a committed snapshot.
 
 ```sh
 groot workspace inspect --json > groot.workspace.json

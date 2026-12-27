@@ -1,5 +1,5 @@
 ---
-title: "09 · Compiler and public IR"
+title: "10 · Compiler design"
 ---
 
 # What the compiler knows
@@ -17,7 +17,7 @@ title: "09 · Compiler and public IR"
 | `runtimes/typescript` | Effect-native application dependencies |
 | `spec/ir` | Public schema and conformance examples |
 
-TypeScript is a separate npm workspace. Effect is the application programming model, including typed failures, context services, layers and scoped cleanup. Pure calculations can stay synchronous. The backend should reject unmanaged execution inside services. A deployed TypeScript service needs no Go installation. The Go CLI calls the TypeScript backend for Effect services. See the [quickstart](quickstart.md).
+TypeScript is a separate npm workspace. Effect is the application programming model, including typed failures, context services, layers and scoped cleanup. Pure calculations can stay synchronous. The backend checks for unmanaged execution inside services. A deployed TypeScript service needs no Go installation. The Go CLI calls the TypeScript backend for Effect services. See the [quickstart](quickstart.md).
 
 ## Compilation
 
@@ -31,9 +31,9 @@ flowchart LR
   T --> B["Native build"]
 ```
 
-The CLI orchestrates `groot build`. Go uses Wire and the native compiler. TypeScript uses generated Layer composition and strict type checking. A backend may run as a separate process using versioned JSON over standard streams. This protocol remains a design target. Diagnostics belong on stderr when stdout is reserved for machine output.
+The CLI orchestrates `groot build`. Go uses Wire and the native compiler. TypeScript uses generated Layer composition and strict type checking. The Go CLI communicates with the TypeScript analysis backend using [versioned JSON over standard streams](https://github.com/techsavvyash/groot/tree/main/internal/backendprotocol). It checks the backend, protocol and runtime interface before using its results. Diagnostics belong on stderr when stdout is reserved for machine output.
 
-The current Go build checks existing wiring and writes `./service`. The target distribution groups executables under `dist/app`, OpenAPI and MCP manifests under `dist/contracts` and sanitized architecture, error and build metadata under `dist/groot`. Do not package deployment secrets.
+The build checks native wiring before packaging. The [portable distribution](quickstart.md) groups executables under `dist/app`, OpenAPI and MCP manifests under `dist/contracts` and sanitized architecture, error and build metadata under `dist/groot`. Do not package deployment secrets.
 
 ## What belongs in the IR
 
@@ -58,7 +58,7 @@ The [IR 1.0 schema](ir-v1.md) covers the provider graph. The [2.0 application sc
 
 A Go `int64` amount and an Effect `bigint` can represent the same logical signed integer. Their HTTP contract might use a decimal string to preserve precision in JavaScript. Their Postgres column may be `BIGINT`. Compare the logical, wire and storage representations separately when reviewing a change.
 
-A refund operation might authorize a reversal, persist the outcome and publish an event. Its workflow can reference the store contract and outgoing event. The compiler can then flag an event published before commit if the ordering is known. It cannot prove those semantics from a method name. A provider claiming atomic uniqueness still needs a concurrent contract test.
+A refund operation might authorize a reversal, persist the outcome and publish an event. Its workflow can reference the store contract and outgoing event. The compiler can flag an event published before commit when the ordering is known. [Workflow guards](ir-v2.md) let a reviewer follow conditions back to typed inputs and configuration keys. It cannot prove those semantics from a method name. A provider claiming atomic uniqueness still needs a concurrent contract test.
 
 ## Compatibility and uncertainty
 
@@ -68,6 +68,6 @@ Compare two IR snapshots by ID and direction of data flow. A required request fi
 
 ## Part 2 · Generation plans
 
-Use [generation plans](planning.md) to preview, validate and apply changes to a live project. An optional `application.yaml` describes the desired services and transports. `groot generate ... --dry-run --json` gives a machine-readable plan for a single change. Groot stages the edit and checks the graph again before publishing it.
+Use [generation plans](planning.md) to create a new service or apply changes to an existing project. The [application intent schema](https://groot-docs.vercel.app/spec/application/v1/application.schema.json) describes projects, modules, ports, services, adapters, families and transport registrations. `groot generate ... --dry-run --json` gives a machine-readable plan for a single change. Groot stages the edit and checks the graph again before publishing it.
 
-[Continue to explicit providers →](providers.md)
+[Continue to the provider IR →](ir-v1.md)

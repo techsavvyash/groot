@@ -1,16 +1,16 @@
 ---
-title: "02 · Architecture"
+title: "04 · Architecture"
 ---
 
 # Architecture and reliability
 
-Draft for review · No API or implementation is committed
+For the tested framework boundaries and operational evidence, see [implementation and acceptance](implementation.md).
 
 Groot should let a team write a business operation once, invoke it from different clients, and test it without starting infrastructure. A second service should be able to adopt Groot without importing the first service's models, schema, or policies.
 
-The JBG Books design supplies a demanding example. It does not define the framework's domain or require a particular identity provider, broker, or database. The tested full stack requires at least Go 1.25. This proposal introduces a memory adapter first, with durable adapters in a later phase.
+The JBG Books design supplies a demanding example. It does not define the framework's domain or require a particular identity provider, broker, or database. The [storage guide](migrations.md) covers the memory and PostgreSQL adapters for Go and Effect TypeScript.
 
-Start with the [framework workflow](framework.md). Sections 1–3 describe the boundaries. Sections 4–10 include optional capabilities for services with durable writes, messaging and production infrastructure. A new stateless service needs only the applicable contracts.
+Start with [feature generation](generation.md). Sections 1–3 describe the boundaries. Sections 4–10 include optional capabilities for services with durable writes, messaging and production infrastructure. A new stateless service needs only the applicable contracts.
 
 ## 1. Decide the consistency boundary first
 
@@ -248,16 +248,17 @@ Do not translate an identity outage into a permission grant or a bad-password re
 | Reliability | Simulate a lost response, concurrent key reuse, relay crash, broker outage, duplicate delivery, expired leases and uncertain provider results. |
 | Deployment | Verify readiness, drain during a write, upgrade from previous schema, restore and replay without duplicate local effects. |
 
-## 11. Delivery sequence after design approval
+## 11. Map these guarantees to an application
 
-| Stage | Deliverable | Exit criterion |
+A service owns its commands, policies and schema. The [inventory fixture](https://github.com/techsavvyash/groot/tree/main/tests/storage) demonstrates the framework primitives independently of Books. It has a Go writer, an Effect writer and independent SQL assertions. Both runtimes can read the same committed state.
+
+| Operation in Books | Boundary to implement | Evidence available in Groot |
 | --- | --- | --- |
-| 1. Developer experience | CLI, module conventions, dependency injection, runtime, HTTP and MCP controllers, focused tests and project guide | Complete the [acceptance walkthrough](framework.md#8-acceptance-walkthrough) without external infrastructure and verify the [Books contracts](contracts.md) for storage, startup checks, errors and OpenAPI. |
-| 2. Reuse | A second unrelated service and an additional transport extension | Add capabilities without editing bootstrap code or Groot internals. |
-| 3. Storage | Service-owned ports and adapter conformance suites | Demonstrate equivalent behavior through two implementations with unchanged application logic. |
-| 4. Reliability | Optional transaction support, receipts, audit, outbox, relay and deduplication | Crash and concurrency tests demonstrate each advertised guarantee. |
-| 5. Production operations | Operational telemetry, migrations and recovery guide | Verify upgrades, restore and replay alongside existing lifecycle checks. |
-| 6. Books validation | Map issuance and a read-only view to approved contracts | Identify gaps before implementing product services. |
+| Issue a sales document | Verify the actor and workspace, validate the draft and version, then allocate a number, post entries and record stock movements in one database transaction. Persist the retry receipt, audit entry and event in that transaction. | [Concurrent and duplicate writes](https://github.com/techsavvyash/groot/blob/main/tests/storage/cross.py) verify one committed result, reject changed intent, roll back injected failures and reauthorize receipt replay. |
+| Render the document | Publish the committed event after the transaction. Make consumers deduplicate by event ID. Reconcile a renderer that may have acted before a timeout. | [Delivery tests](https://github.com/techsavvyash/groot/blob/main/tests/storage/go/inventory/delivery_test.go) cover lease fencing, quarantine, reconciliation and local inbox transactions. |
+| Show an invoice list | Authorize the requested view before reading. Bind the cursor and cache key to visibility scope and projection version. Return a page of permitted facts, then format that page separately for data, screen and tool clients. | [Go readers](https://github.com/techsavvyash/groot/tree/main/tests/storage/go/inventory) and [Effect readers](https://github.com/techsavvyash/groot/tree/main/tests/storage/typescript) agree on scope, freshness, ordering and presentations. |
+
+The Books mapping describes application work. The inventory suite proves the shared transaction and delivery behavior. It cannot certify accounting rules, numbering policy or legal requirements for another service.
 
 Version public Go packages separately from service contracts. Start with an experimental API and publish a compatibility policy before a stable release. Generators own wiring and insert initial module declarations. The service team owns its business logic and transport contracts.
 

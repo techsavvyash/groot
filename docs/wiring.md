@@ -1,5 +1,5 @@
 ---
-title: "04 · Dependency injection"
+title: "F · Early wiring proposal"
 ---
 
 # How Groot wires a Go application

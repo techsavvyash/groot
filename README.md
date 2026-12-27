@@ -6,7 +6,7 @@ Build Go and Effect TypeScript microservices with one CLI. Generate a service, e
 
 ## Install Groot
 
-With Git, Go 1.25+, Node.js 22.19+ and npm on Unix, run the installer from a clone. Choose a Git revision you trust.
+With Git, Go 1.25+, Node.js 22.19+, npm and tar on Linux or macOS, run the installer from a clone. Choose a Git revision you trust.
 
 ```sh
 git clone https://github.com/techsavvyash/groot.git
@@ -16,6 +16,27 @@ groot version --json
 ```
 
 The installed CLI and language tools move together under the prefix. The source checkout can be removed after installation.
+
+## Scaffold a service
+
+From a directory outside the checkout, run the steps below. For an Effect project, use `groot new shipping --lang typescript` in the first step.
+
+```sh
+groot new shipping --lang go
+cd shipping
+groot generate service shipping/quote
+groot generate http shipping/quote
+groot generate mcp shipping/quote
+groot wire
+groot check
+groot dev
+```
+
+POST `{"value":"example"}` to `http://127.0.0.1:8080/v1/shipping/quote` with `Content-Type: application/json`. Both handlers call the same editable starter service. Change the rule in `internal/shipping/app/quote.go` or `src/modules/shipping/app/quote.ts`. Run `groot openapi` and `groot mcp tools` to inspect each public contract.
+
+Already know the architecture? Save [the payments example](tests/planning/payments.yaml) as `application.yaml` in a new directory. Choose a language, run `groot plan`, review the files, then run `groot apply --expect PLAN_ID` with the displayed identifier. A [larger declaration](tests/planning/repository.yaml) includes shared instances, alternate storage providers and independent transport handlers. See the [planning guide](docs/planning.md).
+
+The new `README.md` and `AGENTS.md` include project-specific guidance for developers and coding agents. Commit the generated `.groot/runtime` directory and dependency locks. On a fresh TypeScript checkout, run `npm ci`. For framework development you can opt in to using a local checkout with `--framework /path/to/groot` or `GROOT_FRAMEWORK`.
 
 ## Repository layout
 
@@ -30,7 +51,7 @@ The installed CLI and language tools move together under the prefix. The source 
 
 Both languages can generate a [memory and PostgreSQL provider family](docs/migrations.md). A single startup setting selects one instance for every port in the family. Review schema changes separately with `groot migrate plan`.
 
-Both backends use [Groot IR 1.0](docs/ir-v1.md) for explicit provider exports. [IR 2.0](docs/ir-v2.md) describes the application graph, contracts, configuration and authored evidence. See the [JSON Schema](spec/ir/v1/application.schema.json) and [conformance suite](tests/conformance/README.md).
+Both backends use [Groot IR 1.0](docs/ir-v1.md) for explicit provider exports. [IR 2.0](docs/ir-v2.md) describes the application graph, contracts, configuration and authored evidence. See the [1.0 schema](spec/ir/v1/application.schema.json), [2.0 schema](spec/ir/v2/application.schema.json) and [conformance suite](tests/conformance/README.md).
 
 ## Develop Groot
 
@@ -52,43 +73,27 @@ npm test
 npm run build
 ```
 
-With Python 3.9+ and `jsonschema>=4.18,<5`, verify both backends and run the live transport tests on Unix.
+To verify both backends and run the live transport tests on Unix, use Python 3.9+ and install the [test dependencies](tests/requirements.txt) in a virtual environment.
 
 ```sh
 python3 tests/conformance/check.py
 python3 tests/config/check.py
-GROOT_ACCEPTANCE=1 go test -count=1 -timeout 25m ./tests/acceptance
+GROOT_ACCEPTANCE=1 go test -count=1 -timeout 40m ./tests/acceptance
 ```
 
 Run `./scripts/verify.sh --clean` for the full checkout test on Unix. Use `./scripts/verify.sh --published` to repeat it against the same revision cloned from GitHub in a temporary directory. For database tests, put PostgreSQL server tools on PATH or set `GROOT_PG_BINDIR`. Set `GROOT_VERIFY_POSTGRES=1` to require those tools. The [storage tests](tests/storage/README.md) start disposable, private clusters.
 
-## Create a service
-
-Follow the [quickstart](docs/quickstart.md) for prerequisites and a complete HTTP and MCP example. Run outside the Groot workspace. Substitute `--lang go` for a Go application.
-
-```sh
-groot new shipping --lang typescript
-cd shipping
-groot generate service shipping/quote
-groot generate http shipping/quote
-groot generate mcp shipping/quote
-groot inspect --json
-groot dev
-```
-
-Commit the generated `.groot/runtime` directory and dependency locks. On a fresh TypeScript checkout, run `npm ci`. For framework development you can opt in to using a local checkout with `--framework /path/to/groot` or `GROOT_FRAMEWORK`.
-
 ## Commands and checks
 
-Run commands from the service directory containing `go.mod` or the generated `package.json`.
+Run commands from the service directory containing `go.mod` or the generated `package.json`. You can also run `plan` and `apply` from the parent directory of a new service.
 
 | Command | Behavior |
 | --- | --- |
 | `groot generate module shipping --layout compact` | Create a module. Use `groot refactor module shipping --layout split` as it grows. |
 | `groot generate port outbound shipping/rates` | Create a service-owned storage port. |
 | `groot generate adapter outbound shipping/memory --implements Rates` | Add an adapter for that port. |
-| `groot generate service feature/name` | Create an inbound port, service and provider declaration. |
-| `groot generate http feature/name` or `groot generate mcp feature/name` | Add a transport for a previously generated service. |
+| `groot generate service feature/name` | Create an inbound port, service and provider declaration. Add `--requires RateStore` for an outbound dependency. |
+| `groot generate http feature/name` or `groot generate mcp feature/name` | Expose a service. Use `--uses Quote` for a separate handler, `--method` and `--path` for HTTP, or `--name` for MCP. |
 | `groot inspect [--json]` | Read explicit providers and ports from source without invoking constructors. |
 | `groot inspect --full --json` | [IR 2.0](docs/ir-v2.md) adds bindings, typed configuration, endpoints and authored semantic facts. |
 | `groot inspect service shipping/quote --live --json` | Inspect the latest minute of operation counts and latency from a reporting development host. |
@@ -97,21 +102,24 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot test` | Run the native test suite. Add `--all-providers` to repeat it with each provider combination. |
 | `groot routes`, `groot openapi`, `groot mcp tools` | Review routes and native protocol contracts. |
 | `groot contracts export`, `groot contracts check` | Save and verify `api/openapi.json` and `api/mcp.json`. |
+| `groot run --transport mcp --mcp-mode stdio` | Start a local MCP process with no HTTP listener. |
+| `groot migrate plan` | Review a [PostgreSQL migration](docs/migrations.md) before applying it. |
 | `groot graph`, `groot impact ID`, `groot context ID` | [Inspect dependencies](docs/queries.md), follow reverse references, and select nearby facts. |
-| `groot diff --base FILE --fail-on breaking` | Compare the current service with a full snapshot or committed Git snapshot. |
+| `groot diff --base FILE --fail-on breaking` | Compare the service with an IR snapshot. Use [`--base main`](docs/queries.md) to compare with the committed service. |
 | `groot workspace check`, `groot storage check` | Validate workspace links and declared storage contracts. |
+| `groot workspace impact SERVICE/ID` | Follow a change to a type, event or operation across service boundaries. |
 | `groot wire` | Refresh Go Wire or generated TypeScript composition and settings. |
 | `groot explain GRT101` | Show the meaning and remediation for an architecture diagnostic. |
 | `groot check --json` | Check architecture, declarations, wiring and native types. A clean result prints `[]`. Omit the flag for text diagnostics. |
-| `groot dev` | Watch source, verify a candidate and switch only after it passes a health check. The development proxy is loopback only. |
+| `groot dev` | Watch source, verify a candidate and switch only after it passes the dependency readiness check. The development proxy is loopback only. |
 | `groot run` | Build and serve only when existing wiring passes checks. |
 | `groot build` | Create `dist/app`, `dist/contracts` and `dist/groot`. Run from `dist/app` with `./service` or `node index.js`. |
 | `groot version`, `groot doctor` | Review backend versions, verify compatibility and detect stale or edited artifacts. |
 | `groot runtime update --dry-run --json` | Preview changes to a pinned runtime. Apply the reviewed plan with `groot runtime update --expect ID`. |
 
-Use `GROOT_ADDR` to change the default listener at `127.0.0.1:8080`. For Go, set `GROOT_NAME` for the service title. Set `GROOT_ENV=production` to disable `/docs` and `/openapi.json`. The runtime also serves `/healthz`. Set `GROOT_MCP_STDIO=true` to use MCP over standard input and output without an HTTP listener. Send logs to stderr.
+Use `GROOT_ADDR` to change the default listener at `127.0.0.1:8080`. For Go, set `GROOT_NAME` for the service title. Set `GROOT_ENV=production` to disable `/docs` and `/openapi.json`. Check `/healthz` for liveness and `/readyz` for dependency readiness. Set `GROOT_MCP_STDIO=true` to use MCP over standard input and output without an HTTP listener. Send logs to stderr.
 
-For Go, run `groot check` and `go test ./...` in CI. Direct Go build and run commands bypass the CLI checks. The checker evaluates active production imports. Run checks separately for other build configurations. See the [acceptance checklist](docs/implementation.md) for tested guarantees and outstanding work.
+For Go, run `groot check` and `go test ./...` in CI. Direct Go build and run commands bypass the CLI checks. The checker evaluates active production imports. Run checks separately for other build configurations. See the [acceptance checklist](docs/implementation.md) for the reproducible tests and their limits.
 
 ## Read and publish the design
 
@@ -128,7 +136,7 @@ Visit [the local site](http://127.0.0.1:4317). Set `PORT=4318` to use another po
 ./site/deploy.sh techsavvyashs-projects
 ```
 
-Quartz reads only `docs/`. The deploy script stages the rendered files in `.quartz/public` separately. The local transcript in `reference/` stays out of Git and the site.
+Quartz builds the guide from `docs/` and publishes the versioned schemas and public fixtures from `spec/`. The deploy script stages the rendered files in `.quartz/public` separately. The local transcript in `reference/` stays out of Git and the site.
 
 ## Architecture references
 
@@ -137,4 +145,4 @@ Quartz reads only `docs/`. The deploy script stages the rendered files in `.quar
 - [Developer experience](docs/framework.md) covers conventions and proposed extensions.
 - [Wire investigation](docs/wire-experience.md) and [dependency wiring](docs/wiring.md) explain constructor sharing and build-time checks.
 - [Huma investigation](docs/huma-experience.md) and [MCP investigation](docs/mcp-experience.md) compare transports and show the generated contracts.
-- [Framework contracts](docs/contracts.md) describes the proposed checks, observability and storage roadmap.
+- [Contracts and errors](docs/contracts.md) covers exported schemas, safe errors, operation spans and metrics.

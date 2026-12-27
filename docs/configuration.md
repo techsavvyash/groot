@@ -1,5 +1,5 @@
 ---
-title: "11 · Typed configuration"
+title: "06 · Typed configuration"
 ---
 
 # Configuration without mutable globals
@@ -82,7 +82,19 @@ const amount = snapshot.maxAmount
 const origin = yield* requestSettings.explain("payments.max_amount")
 ```
 
-In Go, use `store.Pin(ctx)` and `config.FromContext(ctx)` with the returned context. The snapshot's `Explain` method includes the winning source. Sensitive entries expose a redacted marker. Changes to startup-only fields require a restart. When an update is invalid, readers keep the entire prior version.
+In Go, the runtime attaches a pinned snapshot to each admitted request. Registration callbacks can receive a startup snapshot for graph-shaping settings. For manually composed request boundaries, pin the context before calling the handler and read both the value and its source from the resulting snapshot.
+
+```go
+ctx = store.Pin(ctx)
+if snapshot, ok := c.FromContext(ctx); ok {
+    amount := maxAmount.Get(snapshot)
+    origin, present := snapshot.Explain("payments.max_amount")
+    // Use amount, origin, and present within this operation.
+    _, _, _ = amount, origin, present
+}
+```
+
+The snapshot's `Explain` method includes the winning source. Sensitive entries expose a redacted marker. Changes to startup-only fields require a restart. When an update is invalid, readers keep the entire prior version.
 
 The [shared native tests](https://github.com/techsavvyash/groot/blob/main/tests/config/native.py) exercise precedence, aliases, exact integers, conditional credentials, YAML shape and redacted explanations. An empty `GROOT_ENV` selects development. The names `local` and `default` are reserved for overlay files. An explicitly quoted integer is a string in YAML. A higher-priority source can replace it before the winning value is validated.
 
@@ -118,11 +130,38 @@ Switching deployment configuration changes which provider the binary constructs.
 
 ## Read and update business policy
 
-For `payments.max_amount` declare a positive integer with a default and a reload policy. Inject a policy port into the Go service or a typed Context service into the Effect application. Do not expose a setter. Go package variables are assignable, so a generated accessor with private state is preferable to exporting the current value.
+For `payments.max_amount` declare a positive integer with a default and a reload policy. Inject a policy port into the Go service or a typed Context service into the Effect application. Do not expose a setter. Go package variables are assignable. Keep key declarations separate from the pinned snapshot and read policy through an injected dependency.
 
 Validate an entire replacement snapshot before atomic publication. Each operation reads a consistent snapshot. Retain the previous snapshot if validation fails. Sensitivity is independent of reload policy. Routes, selected repositories and other graph-shaping settings stay fixed for the process lifetime.
 
-A route built from a configured prefix and `/payments` should retain a symbolic concatenation in the IR. This allows inspection without credentials. Resolve the effective deployment route before checking for runtime collisions.
+## Startup route paths and tool names
+
+Use public startup string keys for addresses that vary by deployment. In Go, declare an adapter-owned key such as `var Prefix = config.String("route_prefix", config.Default("/v1"))`. Include `httpapi.Prefix` in the feature's `config.Group("payments", ...)`. Add a `config.Snapshot` parameter to the registered callback and set the Huma operation's `Path` to `Prefix.Get(settings) + "/payments"`. An MCP registration can similarly use `ToolName.Get(settings)` as the native tool name.
+
+An Effect handler can reference a key in its exported metadata. Declare both keys through the module's `Settings` group with public string defaults.
+
+```typescript
+// HTTP handler
+export const Metadata = {
+  path: { concat: [{ config: "payments.route_prefix" }, "/payments"] }
+} as const
+
+// MCP handler in a separate file
+export const Metadata = {
+  toolName: { config: "payments.tool_name" }
+} as const
+```
+
+Run `groot wire` after changing declarations. HTTP header bindings belong to the native request schema, such as a Huma input field tagged `header:"X-Request-ID"`. They describe incoming request data. Startup address expressions govern HTTP paths and MCP names.
+
+```sh
+groot routes --json
+groot routes --env production --json
+groot openapi --env production --json
+groot mcp export --env production
+```
+
+Static IR preserves symbolic references. Contract export without an environment uses declaration defaults, which keeps tracked contracts and builds reproducible. An explicit environment resolves referenced public startup keys through configuration precedence. Sensitive and reloadable keys cannot appear in an address. The startup and deployment checks reject invalid addresses and collisions after resolution.
 
 ## Verify the contract
 

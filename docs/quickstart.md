@@ -1,5 +1,5 @@
 ---
-title: "00 · Quickstart"
+title: "01 · Quickstart"
 ---
 
 # Scaffold a microservice
@@ -15,6 +15,8 @@ groot version --json
 
 Keep `bin/groot` and `lib/groot` together under the prefix. After installation the source checkout is optional. To change the installed revision, rerun the installer with a different `--revision`. Verify the selected toolkit with `groot version --json`.
 
+If you already know the required ports, adapters, HTTP routes and MCP tools, [create the service from one reviewed application.yaml](planning.md). The walkthrough below shows how to add them individually.
+
 ## Choose a language
 
 Run **one** of these commands from outside the Groot workspace. The default is Go.
@@ -24,6 +26,10 @@ groot new shipping --lang go
 # or
 groot new shipping --lang typescript
 ```
+
+On Linux and macOS, a normal pinned install prepares the service in a private directory. It runs native setup, verifies the runtime and publishes the completed directory only if the name is still available. A failed Go or npm setup leaves the name available for a retry. A project using an unpinned local framework is created directly.
+
+The new `README.md` and `AGENTS.md` describe the module layout, generator previews, wiring and native checks for your chosen language. Commit both with the project.
 
 ## Add the first capability
 
@@ -36,7 +42,7 @@ groot inspect --json
 groot dev
 ```
 
-Inspection reads the module's declarations and prints [IR 1.0](ir-v1.md). Use `groot inspect --full --json` for [IR 2.0](ir-v2.md). To preview the same feature before writing files, use [generation plans](planning.md). The development command starts the application on `127.0.0.1:8080`. Set `GROOT_ADDR` to choose another loopback address. Leave `groot dev` running while editing the service. It switches to the new revision after a successful build and health check.
+Inspection reads the module's declarations and prints [IR 1.0](ir-v1.md). Use `groot inspect --full --json` for [IR 2.0](ir-v2.md). To preview the same feature before writing files, use [generation plans](planning.md). The development command starts the application on `127.0.0.1:8080`. Set `GROOT_ADDR` to choose another loopback address. Leave `groot dev` running while editing the service. It keeps the previous revision active until the new build responds successfully on `/readyz`, including checks for declared dependencies.
 
 In a second terminal, check health, the contract and a request.
 
@@ -81,7 +87,7 @@ groot test
 
 Commit `.groot/runtime/`, including its manifest, and your language lockfiles. The Go starter points its module replacement at the project-local Go runtime. The TypeScript starter points its `file:` dependency at the compiled runtime in the same project. On a fresh checkout use `npm ci` for TypeScript, then `groot wire`, `groot check`, `groot test`, `groot build` and `groot doctor` in either language. Do not commit `.groot/live.json`, credentials or `config/local.yaml`.
 
-The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/install.py) moves the installed toolkit, makes the original checkout unavailable, and rebuilds both applications from their Git-tracked files. To work on the framework itself, pass `--framework /absolute/path/to/groot` to `groot new` or set `GROOT_FRAMEWORK` to keep a dependency on that checkout. Unset the variable to return to the default pinned runtime.
+The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/install.py) moves the installed toolkit, makes the original checkout unavailable, and rebuilds both applications from their Git-tracked files. To work on the framework itself, pass `--framework /absolute/path/to/groot` to `groot new` or set `GROOT_FRAMEWORK` to keep a dependency on that checkout. Use `--pin-runtime` with a local framework to vendor its current runtime. Unset the variable to use the installed toolkit by default.
 
 ## Upgrade a pinned runtime
 

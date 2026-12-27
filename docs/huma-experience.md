@@ -1,8 +1,10 @@
 ---
-title: "07 · HTTP and OpenAPI"
+title: "B · Huma and OpenAPI study"
 ---
 
 # HTTP and OpenAPI with Huma
+
+> This appendix records the original library experiment. For commands that work with the installed CLI, see the [quickstart](quickstart.md) and [feature generation](generation.md).
 
 **Recommendation** — use native [Huma operations](https://huma.rocks/features/operations/) on Go's http.ServeMux through humago. Wire constructs typed handlers. Huma registers them, validates requests and derives the HTTP contract. Groot supplies project conventions, catalog mapping, application lifecycle and CLI checks. The experiment required no fork.
 

@@ -1,8 +1,10 @@
 ---
-title: "08 · MCP and routing"
+title: "C · MCP and routing study"
 ---
 
 # Books with the official Go MCP SDK
+
+> This appendix records the original library experiment. For commands that work with the installed CLI, see the [quickstart](quickstart.md) and [feature generation](generation.md).
 
 **Recommendation** — use [the official SDK](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk/mcp@v1.9.1) directly for tools and transports. Keep Huma on Go's http.ServeMux for the HTTP API. Mount the SDK at /mcp alongside it. Wire constructs one application graph. No library fork was needed.
 

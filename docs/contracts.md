@@ -1,17 +1,18 @@
 ---
-title: "05 · Contracts and checks"
+title: "07 · Contracts and telemetry"
 ---
 
-# Contracts and startup checks
+# Contracts, errors and telemetry
 
-## Export and check the public API
-
-From the service created in the [quickstart](quickstart.md), refresh the wiring and inspect what clients can discover.
+A feature owns its inbound operations and their wire contracts. Generate a service and separate HTTP and MCP registrations, then inspect what each host exposes.
 
 ```sh
+groot generate service shipping/quote
+groot generate http shipping/estimate --uses Quote
+groot generate mcp shipping/estimate --uses Quote
 groot wire
+groot check
 groot routes --json
-groot routes --env test --json
 groot openapi --json
 groot mcp tools --json
 groot contracts export
@@ -19,114 +20,153 @@ groot contracts check
 groot build
 ```
 
-The first `routes` command preserves symbolic paths. The second resolves them against the selected environment. OpenAPI and MCP discovery are separate documents. Export writes `api/openapi.json` and `api/mcp.json`. Review and commit both if you want contract changes to appear in code review. Tracking either file enables the drift gate on both. A missing or stale export fails `groot check --json` with `GRT401`. Review the underlying declaration and run `groot contracts export` again to accept an intentional change. The build includes current copies under `dist/contracts`.
+`groot routes` retains symbolic addresses. `groot routes --env test --json`, `groot openapi --env test --json` and `groot mcp tools --env test --json` resolve supported startup configuration for the selected environment. Contract export writes `api/openapi.json` and `api/mcp.json`. Tracking either file enables drift checking for both files. Review and commit the pair when contract changes are intentional. Current exports are also included in `dist/contracts` during a build.
 
-Go compiles a temporary registration program with inert dependencies. It constructs the Huma API and lists MCP tools through the official SDK. It runs registration code, so use a trusted project. Effect loads the installed runtime and reconstructs the supported operations from static declarations. Neither path needs a listening service or a working database. Keep registration unconditional and free of side effects.
+Go contract export compiles and runs registration code with inert dependencies. Treat the project and its registration code as trusted and keep registration free of side effects. TypeScript export reads supported native declarations with the TypeScript compiler and uses the installed runtime to build the contract. Neither path starts a listener or requires a working database. Unsupported dynamic declarations fail the check. The [contract acceptance test](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/contracts_test.go) compares exports with live discovery and checks drift.
 
-The [live acceptance test](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/contracts_test.go) updates the business rule in a generated application. A public HTTP quote and a separate comparison tool both reflect that change. The test compares the exported and packaged documents with live discovery, verifies a private operation stays inaccessible and exercises the drift gate.
+## Typed HTTP and MCP operations
 
-## Target conventions
+Go registrations use the typed Huma and MCP SDK adapters. Their DTOs and declared errors belong to the inbound adapter. See the [Go HTTP fixture](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/testdata/typed/http.go) and [MCP fixture](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/testdata/typed/mcp.go).
 
-The following design uses [Books Preview](books-preview.md) to illustrate richer contracts. Consult the [implementation checklist](implementation.md) for the evidence behind each guarantee.
+TypeScript handlers export native Effect schemas and a handler. `Input`, `Output` and `Metadata` are separate for each transport. This example follows the [tested HTTP fixture](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/testdata/typed/http.ts).
 
-## One route declaration, two outputs
+```ts
+import { Effect, Schema as S } from "effect"
+import type * as Context from "effect/Context"
+import type { Quote } from "../../../ports/inbound/quote.js"
 
-Each feature owns `adapters/inbound/httpapi/routes.go`. Put method, path, operation ID, summary, handler, declared failures and any security requirements there. Both grouped methods and standalone callbacks register here. Keep DTOs and execution in operation files. Keep MCP names, descriptions and callbacks in `adapters/inbound/mcp/tools.go`. The module lists handler constructors, registration functions and its catalog. Native Wire sets live in providers.go.
+const Code = S.String.check(S.isMinLength(3))
+const Line = S.Struct({ sku: Code, zone: S.Literals(["city", "remote"]) })
+export const Input = S.Struct({ items: S.Array(Line) })
+export const Output = S.Struct({ receipt: S.Struct({ sku: S.String, count: S.Number }) })
+export const Metadata = { method: "POST", path: "/v2/rates", summary: "Price a shipment" } as const
+export const declaredErrors: readonly string[] = []
 
-Use [Huma registration](huma-experience.md) as the HTTP schema source. The CLI checks source boundaries and produces a small export command. The command registers the same typed operations against an isolated API with inert dependencies, without opening listeners or connecting to stores. This executes Go registration code. Require unconditional, side-effect-free registration. Fail on ambiguous schemas, registration panics and duplicate IDs. Verify the exported business paths against the enabled HTTP profile.
-
-| Input | OpenAPI 3.1.1 output |
-| --- | --- |
-| Method, path, operation ID and summary | Path item and operation |
-| Typed input | JSON body by default for POST. Explicit path, query and header bindings become parameters. Every path placeholder requires a matching required field. |
-| Typed result | Success schema, default 200 JSON. Declare other statuses and content types explicitly. |
-| Struct tags and validation rules | JSON names, required fields, formats, ranges and examples. Distinguish omission from nullable values. Never infer business rules by reading a method body. |
-| Declared failures and middleware | Explicit status declarations plus Huma validation and internal failures. Security requirements must be documented explicitly. Catalog code enums require additional enrichment. |
-| MCP tools | Use the [official SDK](mcp-experience.md) to export tools/list separately. Reject duplicate names before registration. Exclude MCP and management routes from OpenAPI. |
-
-In Books, non-optional input fields are required. The decoder rejects unknown keys. Constraints enforced only inside Price are business errors. To advertise bounds in the schema, expose shared constants through explicit validation metadata.
-
-- `groot openapi` writes deterministic JSON to `api/openapi.json`. Sort keys and omit timestamps. Compare [tested Huma output](books.huma.openapi.json) with the [original design fixture](books.openapi.json).
-- `groot dev` refreshes wiring and OpenAPI automatically, then serves /openapi.json and interactive /docs locally. Public documentation is opt-in in production.
-- `groot check` regenerates in memory, validates schema references and route uniqueness, compares committed output and fails on drift. CI can compare with a released spec separately for breaking changes.
-- `groot routes` prints method, path, operation ID and source location across modules. No central handwritten route list.
-
-Reference: [OpenAPI 3.1.1 specification](https://spec.openapis.org/oas/v3.1.1.html).
-
-## Enforcing dependency boundaries
-
-Use the [Go package graph](https://pkg.go.dev/cmd/go#hdr-List_packages_or_modules) plus typed syntax analysis. Check project imports by resolved path, including aliases, blank imports, generated files and indirect project dependencies. Stop at approved standard library packages so an internal implementation detail of the Go runtime cannot trigger a violation.
-
-| Layer | Default permitted dependencies |
-| --- | --- |
-| domain | Same feature's domain and approved pure libraries. Start with a short standard library list such as errors, math, strings and slices. |
-| ports/inbound and ports/outbound | Domain, context and approved value types. Neither direction imports the other. |
-| app | Domain, outbound ports, approved application libraries and declared exports from other features |
-| adapters/inbound | Inbound ports, domain values, protocol packages and approved presentation helpers. No concrete services or outbound ports. |
-| adapters/outbound | Outbound ports, domain types, provider drivers and client libraries |
-| module and entry point | Composition dependencies, catalog, framework and provider bindings |
-
-Books declares public use-case failures in ports/inbound alongside the input contracts. The app can import that package for those sentinels. Module-level composition may reference both sides.
-
-Reject domain imports of Groot, net/http, MCP, database/sql, database drivers, OTel and DI containers. Reject a helper that reintroduces these packages. Approved nonstandard dependencies need review of their dependency graph. Allow ordinary constructors and explicit parameters. A static check can establish import direction and identify known calls. It cannot prove the absence of every side effect or business rule in arbitrary Go.
-
-```text
-GRT101 internal/invoices/domain/price.go:6:2
-domain → internal/shared/client → net/http
-Move HTTP access to an adapter. Pass the price into the domain.
-```
-
-Diagnostics include rule, file, position, dependency chain and remediation. Provide stable sorted JSON with `groot check --json` for agent repair loops. Fail closed on an incomplete graph. Check production files under the actual build tags, GOOS and GOARCH. CI repeats supported configurations. Test-only imports are evaluated separately so external tests may use fakes without relaxing production boundaries.
-
-The Go checker identifies clock reads and direct console I/O in domain packages by the object they refer to. An alias for `time.Now` or `fmt.Println` still triggers a diagnostic. A local method called `Now` and pure formatting with `fmt.Sprintf` pass. Supply the current time to the rule as data.
-
-The TypeScript checker follows aliases, destructuring and re-exports of Effect execution functions. It also detects unmanaged promises and selected ambient calls such as `Date.now()` and `process.getBuiltinModule(...)` inside the core. Return the Effect to the host. Keep the runner at the entry point. Use `groot explain GRT103` to review the rule after a failure.
-
-**Startup contract.** Run the same checks before `groot dev`, `groot run` and `groot build` start a service or release a binary. Exit nonzero on failure. A failed hot reload cannot activate the invalid revision. Require the check in CI and deploy artifacts built by that pipeline. Direct go run or go build bypasses the CLI. A previously built binary cannot inspect edits to its sources. Runtime manifest checks cover registration mismatches only.
-
-## First-class errors and telemetry
-
-Each module owns an errors.go catalog. Keep ordinary Go errors close to their rules and bind them once to a stable, unique code, category and safe public message. A generator can scaffold a sentinel, its catalog entry and a test with `groot generate error invoices/plan_unavailable --kind invalid`. Changing wording must preserve the code. Removing a published code requires a compatibility review.
-
-| Code | HTTP when exposed | MCP | Result |
-| --- | --- | --- | --- |
-| groot.invalid_request | 400, 413, 415 or 422 | Transport-specific validation failure | rejected |
-| invoices.invalid_line | 400 | Invalid input tool result | rejected |
-| invoices.plan_unavailable | 400 | Unsupported plan tool result | rejected |
-| invoices.plan_store_unavailable | 503 | Temporary failure tool result | failed |
-| groot.internal | 500 | Generic tool failure | failed |
-
-Check duplicate codes, duplicate sentinel bindings, missing catalog entries for exported app/domain sentinels and unknown route declarations at build time. Keep wrapped causes with %w. The boundary uses errors.Is and errors.As, resolving the outermost classified cause first. Unexpected errors receive a safe fallback. A known error omitted from an operation's declared public failures also gets the fallback and a contract diagnostic. Require the MCP tool to declare its allowed failures too. Never serialize raw driver messages.
-
-**Example public body** — `{"code":"invoices.invalid_line","message":"Invalid quantity or unit price"}`.
-
-Emit one custom `groot.operation.duration` histogram observation in seconds at completion of each inbound operation. Use its count for operation rates. Attributes are transport, stable operation ID, outcome and, for unsuccessful operations, a bounded catalog code. Track rejected inputs separately from infrastructure failures. Add error.type for actual failures to the metric and corresponding operation span, set failure status and record an exception at most once when appropriate. Preserve standard protocol instrumentation semantics separately. A recovered retry leaves the final operation successful. Never label metrics with raw paths, messages, customer IDs or trace IDs. Correlate restricted logs via trace ID. OTel exporters remain optional.
-
-### Connect the Go runtime
-
-Set `groot.Config.Telemetry` before calling `groot.New`. Import `telemetry` from `github.com/techsavvyash/groot/runtimes/go/telemetry`. Supply native OpenTelemetry providers configured by the host. Leaving either out uses the corresponding process default.
-
-```go
-cfg.Telemetry = telemetry.Options{
-    MeterProvider:  meters,
-    TracerProvider: traces,
+export function handle(quote: Context.Service.Shape<typeof Quote>, input: typeof Input.Type) {
+  return Effect.map(quote.execute(input.items[0]?.sku ?? "empty"), sku => ({
+    receipt: { sku, count: input.items.length },
+  }))
 }
 ```
 
-A handler returns `httpx.Public(ctx, err, inbound.ErrInvalidLine)` or the corresponding `mcpx.Public` result to declare a public failure. Give the module catalog to the runtime so it can resolve that sentinel. Check `x-groot-errors` in OpenAPI and `groot.dev/errors` in MCP metadata. Wrapping a cause for internal debugging does not make its text public.
+The companion MCP handler can choose its own schemas and `toolName`. The [typed acceptance test](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/typed_test.go) runs both transports and compares the live contracts with the exported documents. Generated GET and DELETE handlers use query input. POST, PUT and PATCH use a request body.
 
-Use `transport`, `operation.id` and `outcome` to group the duration histogram. A non-successful completion can carry `error.code`. Only failures get `error.type` and error span status. A custom `Sink` receives the same completion and must return promptly. The host flushes providers with a `ForceFlush` hook at shutdown. Keep ownership of provider shutdown in the code that initialized the providers.
+A TypeScript metadata path or tool name can be a literal, a public startup string key, or a concatenation. This metadata uses a `shipping.prefix` setting declared as a non-sensitive startup string.
 
-[TestOperationTelemetry](https://github.com/techsavvyash/groot/blob/main/runtimes/go/observe_test.go) sends ten HTTP and MCP calls through a real host and inspects in-memory spans and histogram counts. See the [OpenTelemetry guidance on recording errors](https://opentelemetry.io/docs/specs/semconv/general/recording-errors/) for related conventions.
+```ts
+export const Metadata = {
+  method: "POST",
+  path: { concat: [{ config: "shipping.prefix" }, "/quote"] },
+} as const
+```
 
-## Storage providers
+The runtime resolves addresses before provider acquisition and checks their syntax and uniqueness. Use [configuration](configuration.md) to declare the setting and supply environment-specific values. Keep secrets and reloadable settings out of public addresses.
 
-Books reads allowed payment counts through outbound.PlanStore. Both HTTP and MCP use the same bound provider. The memory adapter returns a copy. A PostgreSQL adapter could select enabled counts in order. A document or key-value adapter could read a versioned settings record. Each implementation maps storage data into the same sorted, unique, positive list.
+## Public failures
 
-Select exactly one binding per interface in the composition root. For example, replace `memory.NewPlans` and its binding with `postgres.NewPlans` and `wire.Bind(new(outbound.PlanStore), new(*postgres.Plans))` and supply the connection pool provider. Validate configuration, initialize only selected clients and close them on shutdown. A failed read must never silently restore default plans.
+Generate a module catalog and explicit error definitions when an operation needs public failures.
 
-Before replacing a provider, run the same conformance suite for ordering, no duplicates, isolated snapshots, empty configuration, cancellation and provider outages. Test real persistence separately. Add a write port only when an operation needs it. Invoice issuance would also require a transaction and outbox design. This preview needs neither.
+```sh
+groot generate errors shipping
+groot generate error shipping/invalid-order --kind invalid
+groot generate error shipping/store-unavailable --kind unavailable
+groot inspect errors --json
+```
 
----
+The Go catalog binds sentinels to codes and safe messages. A handler explicitly exposes a failure with `httpx.Public` or `mcpx.Public`. The TypeScript generator creates tagged errors and a module `Fault.catalog`. A handler lists its permitted codes in `declaredErrors` or in `Metadata.declaredErrors`. Catalog entries alone do not publish a failure for every operation. Unknown and undeclared failures use a generic fallback.
 
-[Design overview](index.md) · [Previous chapter](wiring.md) · [Next chapter](wire-experience.md)
+| Condition | HTTP | MCP outcome |
+| --- | --- | --- |
+| Invalid input | Validation response | Rejected request or tool result |
+| Declared invalid fault | 400 with declared safe code and message | Rejected tool result |
+| Declared unavailable fault | 503 with declared safe code and message | Failed tool result |
+| Unexpected or undeclared fault | 500 with a generic message | Generic tool failure |
+| Access denied | 403 with `groot.forbidden` | Hidden from discovery and denied on direct call |
+
+Catalog metadata appears in OpenAPI as `x-groot-errors` and in MCP tool metadata as `groot.dev/errors`. Keep public messages safe and avoid returning driver errors or credentials. The [Go fault registry tests](https://github.com/techsavvyash/groot/blob/main/runtimes/go/fault/fault_test.go) and [TypeScript host tests](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/host.test.ts) cover classification and redaction.
+
+## Operation telemetry
+
+The hosts finish a `groot.operation` span and record one `groot.operation.duration` histogram observation in seconds when an operation completes. You can inspect both definitions with `groot inspect --full --json` under `telemetry`. Attributes include `transport`, `operation.id` and `outcome`. Unsuccessful operations can add a bounded `error.code`. Failures also use `error.type` and an error span status. A retry inside the operation contributes to its final result. Request bodies, credentials and raw error messages do not belong in metric labels or public span attributes.
+
+Go applications can provide OpenTelemetry providers on their native `groot.Application`. The application creates and owns the providers.
+
+```go
+var Application = groot.Application{
+    Name: "shipping",
+    Modules: groot.Modules(shipping.Module),
+    Transports: Transports,
+    Telemetry: telemetry.Options{
+        MeterProvider: meters,
+        TracerProvider: traces,
+    },
+}
+```
+
+Import `telemetry` from `github.com/techsavvyash/groot/runtimes/go/telemetry` and supply `meters` and `traces` from the application's OpenTelemetry setup. The runtime uses the providers' flush hooks during shutdown. The [Go telemetry acceptance fixture](https://github.com/techsavvyash/groot/blob/main/tests/acceptance/testdata/go_telemetry.txt) shows a test exporter.
+
+TypeScript applications can install an optional Effect OpenTelemetry layer and pass it through their editable application declaration. The application supplies its processors and readers.
+
+```ts
+import * as NodeSdk from "@effect/opentelemetry/NodeSdk"
+import { Groot } from "@groot/typescript-runtime"
+import { spanProcessor, metricReader } from "./telemetry-exporters.js"
+import { Transports } from "./transports.js"
+import { Module as ShippingModule } from "../modules/shipping/module.js"
+
+const telemetry = NodeSdk.layer(() => ({
+  resource: { serviceName: "shipping" },
+  spanProcessor,
+  metricReader,
+}))
+
+export const Application = Groot.application({
+  name: "shipping",
+  modules: [ShippingModule],
+  transports: Transports,
+  telemetry,
+})
+```
+
+Install the OpenTelemetry packages required by the chosen exporters in the application. The default generated application does not need an exporter. The [TypeScript telemetry tests](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/telemetry.test.ts) use in-memory exporters and cover retries and interruption. The [generated application test](https://github.com/techsavvyash/groot/blob/main/backends/typescript/test/scaffold.test.ts) exercises HTTP, MCP, invalid input and shutdown flush.
+
+## Follow a workflow into storage
+
+Wrap an adapter or a decorator at the composition boundary when a workflow step needs its own span. Keep these calls out of the domain and application service. Supply stable declaration IDs from the [application model](ir-v2.md). A declaration alone never starts a span.
+
+For Go, pass the returned context to the next operation. The named return lets each completion callback observe the returned error.
+
+```go
+func saveReceipt(ctx context.Context, save func(context.Context) error) (err error) {
+    ctx, finishStep := telemetry.StartStep(ctx, "workflow:orders/place", "step:place/save")
+    defer func() { finishStep(err) }()
+
+    ctx, finishWrite := telemetry.StartStorage(ctx, "storage:orders/receipts", "write")
+    defer func() { finishWrite(err) }()
+    return save(ctx)
+}
+```
+
+For Effect, wrap the existing SQL or memory adapter Effect. Its success, error and required service types carry through.
+
+```ts
+import { Telemetry } from "@groot/typescript-runtime"
+import type { Effect } from "effect"
+
+export const saveReceipt = <A, E, R>(save: Effect.Effect<A, E, R>) =>
+  Telemetry.withStep(
+    "workflow:orders/place",
+    "step:place/save",
+    Telemetry.withStorage("storage:orders/receipts", "write", save)
+  )
+```
+
+The trace contains `groot.operation` → `groot.workflow.step` → `groot.storage`. Only the operation records a duration histogram observation. The step adds `workflow.id` and `step.id`. The store adds `storage.id` and `storage.action`, either `read` or `write`. Both include the outcome. With no active parent or a malformed identifier, the business call still runs without a child span.
+
+Keep these identifiers constant. Never interpolate request IDs or customer data. The helpers check ID syntax and a 160-character limit. Groot leaves SQL and failure text off its child spans. Review any separate driver or database instrumentation before exporting it. See the [Go](https://github.com/techsavvyash/groot/blob/main/runtimes/go/telemetry/boundaries_test.go) and [Effect](https://github.com/techsavvyash/groot/blob/main/runtimes/typescript/test/telemetry.test.ts) exporter tests.
+
+## Checks and evidence
+
+`groot check --json` reports source and contract diagnostics for automation. `groot check`, `groot build`, `groot run` and `groot dev` apply the relevant checks before starting or packaging a service. Direct language toolchain commands bypass CLI checks. Review [architecture rules](architecture.md), [generation](generation.md) and the [implementation checklist](implementation.md) for the supported boundaries and remaining limitations.
+
+[Hosting](hosting.md) · [Configuration](configuration.md) · [Implementation evidence](implementation.md)

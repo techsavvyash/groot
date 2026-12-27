@@ -1,5 +1,5 @@
 ---
-title: "14 · Application IR 2.0"
+title: "12 · Application IR 2.0"
 ---
 
 # Application IR 2.0
@@ -53,6 +53,40 @@ workflows:
 ```
 
 An operation can gain missing information. Conflicts with native facts, foreign ownership, fabricated source positions and unknown targets fail inspection. The compiler records the source location itself.
+
+### Check a condition against real fields and settings
+
+A workflow can declare a typed `guard` on an edge. In the [Shipping example](https://github.com/techsavvyash/groot/blob/main/tests/model/shipping.guard.yaml), the dispatch operation has a parcel input whose weight is a signed integer. Declare a public reloadable `shipping.weight_limit` integer in [module configuration](configuration.md), then save the linked example as the module's `groot.model.yaml`. If you already have a model, merge the declarations by ID.
+
+```yaml
+edges:
+  - from: step:dispatch/check
+    to: step:dispatch/accept
+    on: condition
+    guard:
+      kind: op
+      op: lte
+      args:
+        - {kind: field, path: weight}
+        - {kind: config, key: shipping.weight_limit}
+```
+
+```sh
+groot inspect workflow shipping/dispatch --json
+groot impact config:shipping.weight_limit --json
+```
+
+Inspection emits `(input.weight <= config("shipping.weight_limit"))` in the existing IR 2.0 `condition` string. The second command shows the dependent workflow. The check reads the setting's declaration. It does not load a deployment value, run a predicate, or remove a path from transaction checks. Implement the actual rule in the business code.
+
+| Expression | Supported declaration |
+| --- | --- |
+| Field or setting | Use a dotted input field `path` or a known nonsecret configuration `key`. A workflow can refer to reloadable settings. Public transport addresses require startup settings. |
+| Literal or list | Use `{kind: literal, value: 50}` for a string, integer or boolean. A `list` has 1–32 scalar `items` of the same type for membership tests. |
+| Comparison | `eq`, `ne`, `lt`, `lte`, `gt` and `gte` take two compatible operands. |
+| Arithmetic and text | `add`, `sub`, `mul`, `div`, `concat`, `startsWith` and `contains` take two operands. `length` takes a string. |
+| Logic | `and` and `or` take two booleans. `not` takes one. `if` takes a boolean and two alternatives of the same scalar type. |
+
+The result must be boolean. Limit a guard to 16 levels and 128 nodes. For an opaque rule keep a plain `condition` string on the edge. Supply either `guard` or `condition`. The [native inspection test](https://github.com/techsavvyash/groot/blob/main/tests/model/native.py) uses the same file in Go and Effect and rejects missing fields and secret settings.
 
 ## Interpreting a snapshot
 
@@ -115,7 +149,14 @@ Workflow steps describe transactions, writes, compensation, branches, joins and 
 
 For a complete flow, every incoming path to a tagged read, write or enqueue must have opened that transaction. The failure or timeout edge from a step carries its input state. A failed begin therefore cannot authorize a write, and a failed commit cannot authorize publication. Groot assigns the source lines for workflow steps and record fields. A migration's source names its SQL file and remains part of the declaration.
 
-For registered HTTP and MCP operations the compiler projects one `groot.operation.duration` histogram in seconds. The runtime records `transport`, `operation.id` and `outcome`. The optional `error.code` identifies a public failure or rejection, and `error.type` is present on failures. A route and a tool that share an operation contribute one semantic ID. An explicit declaration of this histogram must agree with the runtime. Other application instruments may remain unknown. The [live summary](queries.md) keeps runtime counts separate from these definitions.
+For registered HTTP and MCP operations the compiler projects two [OpenTelemetry instruments](contracts.md). Each instrument covers the same operation IDs. A route and a tool calling the same operation contribute one ID.
+
+| IR identifier | Runtime name | Meaning |
+| --- | --- | --- |
+| `telemetry:duration` | `groot.operation.duration` | A histogram of completed operation durations in seconds |
+| `telemetry:operation-span` | `groot.operation` | One span for the operation, including its internal retries |
+
+Both report `transport`, `operation.id` and `outcome`. The optional `error.code` identifies a public failure or rejection. Failures also carry `error.type`. Explicit declarations of these instruments must match the runtime. Older snapshots containing only the histogram remain valid. Other application instruments may remain unknown. The [live summary](queries.md) keeps runtime measurements separate from these definitions.
 
 Storage connects an outbound port to the logical guarantees a service requires. Its implementations describe physical tables or collections, indexes and migration history. A schema change can leave the transport compatible while making a rollback impossible. Links record downstream deadlines, retries and queue relationships. Telemetry records bounded instrument definitions. Keep payloads, credentials, runtime traces and per-user labels out of snapshots.
 

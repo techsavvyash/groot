@@ -1,5 +1,5 @@
 ---
-title: "01 · Developer workflow"
+title: "E · Early workflow proposal"
 ---
 
 # Building a service with Groot
