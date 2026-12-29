@@ -5,8 +5,6 @@ go 1.25.0
 tool github.com/goforj/wire/cmd/wire
 
 require (
-	github.com/danielgtaylor/huma/v2 v2.39.0
-	github.com/goforj/wire v1.4.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/mod v0.40.0
@@ -17,6 +15,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/goforj/wire v1.4.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect

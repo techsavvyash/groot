@@ -14,7 +14,7 @@ import {
 test("derives Books typed ports without executing source", () => {
   const root = path.resolve(
     import.meta.dirname,
-    "../../../examples/books/typescript",
+    "../../../examples/books-ts",
   )
   const config = ts.readConfigFile(
     path.join(root, "tsconfig.json"),

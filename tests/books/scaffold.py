@@ -113,7 +113,8 @@ def verify_repair(cli, root, env, language):
 def exercise(cli, parent, language, env):
     name = "custom-books-" + language
     root = parent / name
-    spec = (ROOT / "examples/books/application.yaml").read_text().rstrip()
+    # Reuse one declaration for both targets, including the Go-to-Effect override.
+    spec = (ROOT / "examples/books-go/application.yaml").read_text().rstrip()
     (parent / REVIEWED_SPEC).write_text(spec + """
   - {kind: service, target: invoices/bootstrap-status}
   - {kind: http, target: invoices/bootstrap-status}

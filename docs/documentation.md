@@ -66,7 +66,7 @@ Appendices A–C record the [Wire](wire-experience.md), [Huma](huma-experience.m
 
 ## What has been exercised
 
-The [Books release tests](https://github.com/techsavvyash/groot/tree/main/tests/books) scaffold both languages, compare live contracts, change a rule during development and exercise PostgreSQL with a read-only application role. See the exported [Go contracts](https://github.com/techsavvyash/groot/tree/main/examples/books/go/api) and [Effect contracts](https://github.com/techsavvyash/groot/tree/main/examples/books/typescript/api).
+The [Books release tests](https://github.com/techsavvyash/groot/tree/main/tests/books) scaffold both languages, compare live contracts, change a rule during development and exercise PostgreSQL with a read-only application role. See the exported [Go contracts](https://github.com/techsavvyash/groot/tree/main/examples/books-go/api) and [Effect contracts](https://github.com/techsavvyash/groot/tree/main/examples/books-ts/api).
 
 The [first Go OpenAPI document](books.huma.openapi.json), [tool listing](books.mcp.tools.json) and [tool result](books.mcp.result.json) remain available as historical references.
 

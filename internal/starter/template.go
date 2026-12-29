@@ -34,12 +34,27 @@ type manifest struct {
 var slug = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$`)
 var migration = regexp.MustCompile(`^migrations/[0-9]{3,}_[a-z0-9][a-z0-9_-]*\.sql$`)
 
+// One manifest lists the reviewed files for all languages. Each language
+// has a complete example project, including its own application.yaml.
+const manifestSuffix = ".template.json"
+
+func manifestPath(template string) string {
+	return filepath.Join("examples", template+manifestSuffix)
+}
+
+func exampleName(template, language string) string {
+	if language == "typescript" {
+		language = "ts"
+	}
+	return template + "-" + language
+}
+
 func readManifest(root *os.Root, name string) (manifest, error) {
 	var m manifest
 	if !slug.MatchString(name) || len(name) > 64 {
 		return m, errors.New("invalid template name")
 	}
-	f, err := filetree.Read(root, filepath.Join("examples", name, "template.json"))
+	f, err := filetree.Read(root, manifestPath(name))
 	if err != nil {
 		return m, err
 	}
@@ -50,8 +65,11 @@ func readManifest(root *os.Root, name string) (manifest, error) {
 		return m, fmt.Errorf("invalid template manifest for %s", name)
 	}
 	for language, files := range m.Files {
-		if (language != "go" && language != "typescript") || len(files) == 0 {
+		if language != "go" && language != "typescript" {
 			return m, fmt.Errorf("invalid language in %s template", name)
+		}
+		if !slices.Contains(files, "application.yaml") {
+			return m, fmt.Errorf("missing application.yaml in %s template for %s", name, language)
 		}
 		for _, path := range files {
 			if !validSource(language, path) {
@@ -78,19 +96,15 @@ func List(framework string) ([]Summary, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !slug.MatchString(entry.Name()) {
+		name, ok := strings.CutSuffix(entry.Name(), manifestSuffix)
+		if !ok || !slug.MatchString(name) {
 			continue
 		}
-		if _, err := root.Lstat(filepath.Join("examples", entry.Name(), "template.json")); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		m, err := readManifest(root, entry.Name())
+		m, err := readManifest(root, name)
 		if err != nil {
 			return nil, err
 		}
-		item := Summary{Name: entry.Name(), Description: m.Description}
+		item := Summary{Name: name, Description: m.Description}
 		for language := range m.Files {
 			item.Languages = append(item.Languages, language)
 		}
@@ -105,7 +119,7 @@ func validSource(language, path string) bool {
 		return false
 	}
 	switch path {
-	case "README.md", "AGENTS.md", ".gitignore", "config/default.yaml":
+	case "README.md", "AGENTS.md", ".gitignore", "application.yaml", "config/default.yaml":
 		return true
 	}
 	if migration.MatchString(path) {
@@ -151,16 +165,8 @@ func Create(framework, template, dir string, app planning.Application) error {
 	if len(meta.Files[app.Language]) == 0 {
 		return fmt.Errorf("template %s does not support %s", template, app.Language)
 	}
-	base := filepath.Join("examples", template)
-	intent, err := filetree.Read(root, filepath.Join(base, "application.yaml"))
-	if err != nil {
-		return err
-	}
-	spec, err := planning.ParseApplication(intent.Data)
-	if err != nil || spec.Application == nil || spec.Application.Name != template {
-		return fmt.Errorf("invalid source application for template %s", template)
-	}
-	source := filepath.Join(base, app.Language)
+	example := exampleName(template, app.Language)
+	source := filepath.Join("examples", example)
 	files := make(map[string][]byte)
 	for _, name := range meta.Files[app.Language] {
 		file, err := filetree.Read(root, filepath.Join(source, filepath.FromSlash(name)))
@@ -172,28 +178,33 @@ func Create(framework, template, dir string, app planning.Application) error {
 		}
 		files[name] = file.Data
 	}
+	spec, err := planning.ParseApplication(files["application.yaml"])
+	if err != nil || spec.Application == nil || spec.Application.Name != example ||
+		spec.Application.Language != app.Language || spec.Application.Template != template {
+		return fmt.Errorf("invalid source application for template %s in %s", template, source)
+	}
 	switch app.Language {
 	case "go":
 		if app.Module == "" {
 			app.Module = "example.com/" + app.Name
 		}
-		if err := renameGo(files, template, app); err != nil {
+		if err := renameGo(files, example, app); err != nil {
 			return err
 		}
 	case "typescript":
-		if err := renameTypeScript(files, template, app.Name); err != nil {
+		if err := renameTypeScript(files, example, app.Name); err != nil {
 			return err
 		}
 	}
 	for _, name := range []string{"README.md", "AGENTS.md"} {
 		if data, ok := files[name]; ok {
 			first, rest, _ := bytes.Cut(data, []byte("\n"))
-			if bytes.Equal(first, []byte("# "+template)) || bytes.Equal(first, []byte("# "+template+" agent guide")) {
-				files[name] = append(append(bytes.Replace(first, []byte("# "+template), []byte("# "+app.Name), 1), '\n'), rest...)
+			if bytes.Equal(first, []byte("# "+example)) || bytes.Equal(first, []byte("# "+example+" agent guide")) {
+				files[name] = append(append(bytes.Replace(first, []byte("# "+example), []byte("# "+app.Name), 1), '\n'), rest...)
 			}
 		}
 	}
-	files["application.yaml"], err = planning.WithTarget(intent.Data, app)
+	files["application.yaml"], err = planning.WithTarget(files["application.yaml"], app)
 	if err != nil {
 		return err
 	}

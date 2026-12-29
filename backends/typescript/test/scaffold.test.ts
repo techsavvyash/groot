@@ -936,7 +936,7 @@ test("custom typed ports receive working typed transport handlers", { timeout: 1
 
 test("wire recovers missing generated artifacts and removes obsolete typed handlers safely", () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "groot-wire-repair-"))
-  const example = path.resolve(import.meta.dirname, "../../../examples/books/typescript")
+  const example = path.resolve(import.meta.dirname, "../../../examples/books-ts")
   const make = (name: string) => {
     const root = path.join(temp, name)
     fs.cpSync(example, root, { recursive: true, filter: source => !["node_modules", "dist", ".groot"].includes(path.basename(source)) })

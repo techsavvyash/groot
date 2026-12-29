@@ -46,15 +46,13 @@ func Package(source, target string) error {
 		if err != nil {
 			return err
 		}
-		base := filepath.Join("examples", t.Name)
-		for _, path := range []string{"application.yaml", "template.json"} {
-			if err := copyFile(filepath.Join(base, path)); err != nil {
-				return err
-			}
+		if err := copyFile(manifestPath(t.Name)); err != nil {
+			return err
 		}
 		for _, lang := range t.Languages {
+			project := filepath.Join("examples", exampleName(t.Name, lang))
 			for _, path := range meta.Files[lang] {
-				if err := copyFile(filepath.Join(base, lang, filepath.FromSlash(path))); err != nil {
+				if err := copyFile(filepath.Join(project, filepath.FromSlash(path))); err != nil {
 					return err
 				}
 			}

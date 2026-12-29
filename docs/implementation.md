@@ -115,13 +115,13 @@ For example, run the following from the framework checkout after installing Groo
 
 ```sh
 snapshots=$(mktemp -d)
-for language in go typescript; do
-  (cd "examples/books/$language" && groot inspect --ir-version 1.0 --json) > "$snapshots/$language-v1.json"
-  (cd "examples/books/$language" && groot inspect --ir-version 2.0 --json) > "$snapshots/$language-v2.json"
+for project in books-go books-ts; do
+  (cd "examples/$project" && groot inspect --ir-version 1.0 --json) > "$snapshots/$project-v1.json"
+  (cd "examples/$project" && groot inspect --ir-version 2.0 --json) > "$snapshots/$project-v2.json"
 done
 python3 tests/conformance/mutations.py --seed 20261227 \
-  --snapshot "$snapshots/go-v1.json" --snapshot "$snapshots/typescript-v1.json" \
-  --snapshot "$snapshots/go-v2.json" --snapshot "$snapshots/typescript-v2.json"
+  --snapshot "$snapshots/books-go-v1.json" --snapshot "$snapshots/books-ts-v1.json" \
+  --snapshot "$snapshots/books-go-v2.json" --snapshot "$snapshots/books-ts-v2.json"
 ```
 
 The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, model, query, CLI and Go projection packages. Go spends time shrinking inputs that reach new code, even when the check passes. The runner gives each reduction two seconds so short campaigns can keep exploring. Set `GROOT_FUZZ_MINIMIZE=60s` to allow more time for shrinking.

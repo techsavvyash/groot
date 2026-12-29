@@ -10,7 +10,7 @@ test("native inventories require the active entry point, working imports and mat
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-inventory-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const workspace = path.resolve(import.meta.dirname, "../../..")
-  const books = path.join(workspace, "examples/books/typescript")
+  const books = path.join(workspace, "examples/books-ts")
   for (const item of ["src", "tsconfig.json", "package.json", "groot.yaml"]) {
     fs.cpSync(path.join(books, item), path.join(root, item), { recursive: true })
   }

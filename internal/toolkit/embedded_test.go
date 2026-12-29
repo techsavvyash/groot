@@ -45,7 +45,7 @@ func sourceTestArchive(t *testing.T) []byte {
 	return vendorTestArchive(t, "package.json", "package-lock.json", "runtimes/go/go.mod",
 		"backends/typescript/src/scaffold.ts", "backends/typescript/src/protocol-cli.ts",
 		"runtimes/typescript/package.json", "runtimes/typescript-storage/package.json",
-		"examples/books/go/go.mod")
+		"examples/books-go/go.mod")
 }
 
 func TestToolkitArchiveRejectsUnsafePaths(t *testing.T) {
@@ -112,7 +112,7 @@ func TestToolkitCacheRetryAndReuse(t *testing.T) {
 	for _, change := range []struct {
 		dir, kind, name, want string
 	}{
-		{source, "source", "examples/books/go/go.mod", "modified toolkit file"},
+		{source, "source", "examples/books-go/go.mod", "modified toolkit file"},
 		{source, "source", "runtimes/go/injected.go", "unexpected toolkit path"},
 		{prepared, "typescript", "backends/typescript/src/scaffold.ts", "modified toolkit file"},
 		{prepared, "typescript", "runtimes/typescript/dist/index.js", "output differs"},
@@ -217,8 +217,10 @@ func TestToolkitEmbeddedSourcePinsGoWithoutNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(source, "examples", "books", "go", "go.mod")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"books.template.json", "books-go/go.mod", "books-ts/package.json", "books-go/application.yaml", "books-ts/application.yaml"} {
+		if _, err := os.Stat(filepath.Join(source, "examples", name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(source, "node_modules")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected dependencies in the source toolkit: %v", err)

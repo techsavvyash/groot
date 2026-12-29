@@ -122,7 +122,7 @@ telemetry: []
 
 Each claimed section needs its own array. Every discovered module must participate before Groot can clear that section. The two additional names are `workflows` and `storage`. Workflow coverage requires every exposed operation to have a workflow. Storage coverage checks outbound ports, implementation bindings and providers. Unknown operations, unresolved references or an incomplete module inventory keep the affected sections incomplete. Adding a route does not inherit an old workflow claim.
 
-The [Go declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/go/internal/invoices/groot.model.yaml) and [Effect declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/src/modules/invoices/groot.model.yaml) cover all five. In Effect, the compiler checks that the active entry point loads the composition, the typed module imports resolve and the registered dependencies match the actual handlers. A private provider without a transport contributes no public operation.
+The [Go declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-go/internal/invoices/groot.model.yaml) and [Effect declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/src/modules/invoices/groot.model.yaml) cover all five. In Effect, the compiler checks that the active entry point loads the composition, the typed module imports resolve and the registered dependencies match the actual handlers. A private provider without a transport contributes no public operation.
 
 ### Identity and evidence
 

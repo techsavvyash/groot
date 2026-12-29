@@ -19,7 +19,7 @@ import (
 
 // Only rename imports owned by this module and the application identity.
 // Ordinary domain strings, external packages, comments and wire names stay intact.
-func renameGo(files map[string][]byte, template string, app planning.Application) error {
+func renameGo(files map[string][]byte, sourceName string, app planning.Application) error {
 	if app.Module == "github.com/techsavvyash/groot" || app.Module == "github.com/techsavvyash/groot/runtimes/go" {
 		return errors.New("service module path must differ from the Groot module path")
 	}
@@ -73,7 +73,7 @@ func renameGo(files map[string][]byte, template string, app planning.Application
 					}
 					key, _ := pair.Key.(*ast.Ident)
 					value, _ := pair.Value.(*ast.BasicLit)
-					if key != nil && key.Name == "Name" && value != nil && value.Value == strconv.Quote(template) {
+					if key != nil && key.Name == "Name" && value != nil && value.Value == strconv.Quote(sourceName) {
 						value.Value = strconv.Quote(app.Name)
 						names++
 						changed = true
@@ -96,17 +96,17 @@ func renameGo(files map[string][]byte, template string, app planning.Application
 	return nil
 }
 
-func renameTypeScript(files map[string][]byte, template, name string) error {
+func renameTypeScript(files map[string][]byte, sourceName, name string) error {
 	// A template has one statically named application in its bootstrap file.
 	const root = "src/bootstrap/application.ts"
-	pattern := regexp.MustCompile(`(\bGroot\.application\(\s*\{\s*name:\s*)` + regexp.QuoteMeta(strconv.Quote(template)))
+	pattern := regexp.MustCompile(`(\bGroot\.application\(\s*\{\s*name:\s*)` + regexp.QuoteMeta(strconv.Quote(sourceName)))
 	if len(pattern.FindAll(files[root], -1)) != 1 {
 		return errors.New("expected one named TypeScript application in the template")
 	}
 	files[root] = pattern.ReplaceAll(files[root], []byte("$1"+strconv.Quote(name)))
 	for _, path := range []string{"package.json", "package-lock.json"} {
 		var pkg map[string]any
-		if json.Unmarshal(files[path], &pkg) != nil || pkg["name"] != template {
+		if json.Unmarshal(files[path], &pkg) != nil || pkg["name"] != sourceName {
 			return fmt.Errorf("invalid template %s", path)
 		}
 		pkg["name"] = name

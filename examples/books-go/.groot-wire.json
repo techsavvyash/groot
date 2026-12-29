@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "files": {
+    "cmd/service/wire.go": "8fdb787017a0076b0a7563819a547c7d8b430b88e7bec8ed3cb3d8417c3faddb",
+    "cmd/service/wire_gen.go": "1efe9a0a0b0614d749cf8730675e85fd37ba2fb1c20732dc1aabdf6d8cb4cceb"
+  }
+}

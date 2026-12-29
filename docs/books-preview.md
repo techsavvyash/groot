@@ -6,7 +6,9 @@ title: "D · Books Preview in Go and Effect"
 
 A customer orders twelve items at ₹100 each. HTTP quotes ₹1,140 after a 5% discount. An MCP client can ask for a payment schedule and get three instalments of ₹380. Both answers come from the same pricing rule.
 
-This chapter runs the same microservice in [Go](https://github.com/techsavvyash/groot/tree/main/examples/books/go) and [Effect TypeScript](https://github.com/techsavvyash/groot/tree/main/examples/books/typescript). Each service is independent. Previewing a price or a schedule never issues an invoice, takes a payment or changes a ledger. You can run every example through section 5 without a database.
+Choose [`books-go`](https://github.com/techsavvyash/groot/tree/main/examples/books-go) for Go or [`books-ts`](https://github.com/techsavvyash/groot/tree/main/examples/books-ts) for Effect TypeScript. Each project runs independently. Follow the [checkout instructions](https://github.com/techsavvyash/groot/tree/main/examples) to work on the examples in place, or scaffold fresh copies below.
+
+Previewing a price or a schedule never issues an invoice, takes a payment or changes a ledger. You can run every example through section 5 without a database.
 
 ## Try both in one command
 
@@ -44,17 +46,17 @@ cd books-ts
 GROOT_ADDR=127.0.0.1:8081 groot dev
 ```
 
-The local examples have no access policy. Keep them on loopback. After both report ready, run the [comparison client](https://github.com/techsavvyash/groot/blob/main/examples/books/compare.mjs) from a Groot checkout with Node.js 22.19 or later.
+The local examples have no access policy. Keep them on loopback. After both report ready, run the [comparison client](https://github.com/techsavvyash/groot/blob/main/examples/compare.mjs) from a Groot checkout with Node.js 22.19 or later.
 
 ```sh
-node examples/books/compare.mjs
+node examples/compare.mjs
 ```
 
 The client sends real HTTP requests, initializes MCP, lists tools and compares the results. To use other ports, pass the Go and Effect port numbers in that order. The following sections also work with just one running app.
 
 ### Review the files before creating a project
 
-Use the [shared declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/application.yaml) with [plan and apply](planning.md) for a reviewable alternative to `groot new`. In an empty directory with a copy of that file, run the following commands. Replace `REVIEWED_ID` with the ID you approved.
+Each example has its own `application.yaml`. Copy the [Go declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-go/application.yaml) or [TypeScript declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/application.yaml) into an empty directory to [review a plan before creating a project](planning.md). Both support either target language. Replace `REVIEWED_ID` with the ID you approved.
 
 ```sh
 groot plan application.yaml --project accounts --lang typescript --json
@@ -114,7 +116,7 @@ Try zero for `quantity`. Both hosts return HTTP 422 and `{"code":"groot.invalid_
 
 Pricing remains available when a running service loses access to the catalog.
 
-Inspect `/openapi.json` on each host. Compare it with the exported [Go OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books/go/api/openapi.json) or [Effect OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/api/openapi.json). Your project name appears in the API title.
+Inspect `/openapi.json` on each host. Compare it with the exported [Go OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books-go/api/openapi.json) or [Effect OpenAPI document](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/api/openapi.json). Your project name appears in the API title.
 
 ## 4. Compose two services in MCP
 
@@ -132,7 +134,7 @@ The tool returns this structured content.
 {"total_paise":114000,"instalments_paise":[38000,38000,38000]}
 ```
 
-The payments controller in `adapters/inbound/mcp` converts the tool arguments, calls `Preview`, then asks `PlanSplitter` to split the total. Choosing two payments against the default catalog returns `isError: true` and `_meta["groot.dev/code"]` equal to `invoices.plan_unavailable`. The public [Go tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books/go/api/mcp.json) and [Effect tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/api/mcp.json) include the declared failures.
+The payments controller in `adapters/inbound/mcp` converts the tool arguments, calls `Preview`, then asks `PlanSplitter` to split the total. Choosing two payments against the default catalog returns `isError: true` and `_meta["groot.dev/code"]` equal to `invoices.plan_unavailable`. The public [Go tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books-go/api/mcp.json) and [Effect tool contract](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/api/mcp.json) include the declared failures.
 
 Try omitting `units` from the argument object. Both services return a tool error with code `groot.invalid_request` and no structured payment schedule. JSON-RPC expects `arguments` to be an object. An array fails with code `-32602`. These checks run over both HTTP and stdio.
 
@@ -210,7 +212,9 @@ groot test --all-providers
 
 Both starters run the HTTP and MCP scenarios against the selected provider. An explicit PostgreSQL run fails if the test credential is missing. It never borrows the service or migration credential. With no provider selected, `groot test` exercises memory and includes PostgreSQL when the test credential is present.
 
-Use a separate database or schema for independently named projects. The [integration test](https://github.com/techsavvyash/groot/blob/main/tests/books/parity.py) deliberately creates both implementations under the same project name to verify that one can read the other's migration history. The service never applies migrations during startup. See [storage and migrations](migrations.md) for deployment and recovery.
+Use a separate database or schema for `books-go` and `books-ts`. Their migration SQL is identical, but each project name owns a separate migration history. Review each project's plan ID before applying it. If you already have a database for a project called `books`, keep that project name when reusing its history.
+
+The [integration test](https://github.com/techsavvyash/groot/blob/main/tests/books/parity.py) exercises both cases. With `--projects examples --postgres`, it runs the two checked-in projects against separate databases. With `--postgres` alone, it scaffolds both languages as `books` and verifies that they can share one migration history. The service never applies migrations during startup. See [storage and migrations](migrations.md) for deployment and recovery.
 
 ## From preview to a hosted Books service
 

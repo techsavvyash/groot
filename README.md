@@ -32,7 +32,9 @@ Use `groot upgrade --check` to preview the version and executable path. Groot in
 
 ## Compare a working service in two languages
 
-[Books Preview](docs/books-preview.md) calculates invoice totals and splits them into instalments. After installing Groot, run this from the Groot checkout with Python 3.9+. It scaffolds two temporary projects, builds them, compares their HTTP and MCP results and cleans up on exit.
+[Books Preview](docs/books-preview.md) calculates invoice totals and splits them into instalments. Open [`books-go`](examples/books-go) for Go or [`books-ts`](examples/books-ts) for Effect TypeScript. Each is a complete Groot project with its own configuration, tests and API snapshots.
+
+Follow the [checkout instructions](examples/README.md) to run either project. To compare two fresh projects, run this from the Groot checkout with Groot, Go, Node.js and Python 3.9+ installed. It builds temporary services, compares their HTTP and MCP results and cleans up on exit.
 
 ```sh
 python3 tests/books/parity.py --cli "$(command -v groot)"
@@ -52,7 +54,7 @@ groot new books-go --template books --lang go
 groot new books-ts --template books --lang typescript
 ```
 
-Run `groot dev` from `books-go` and `GROOT_ADDR=127.0.0.1:8081 groot dev` from `books-ts` in separate terminals. From this checkout run `node examples/books/compare.mjs` to call the HTTP endpoints and MCP tool on both servers. The default store is in memory. The [two native implementations](examples/books) include the same PostgreSQL migration.
+Run `groot dev` from `books-go` and `GROOT_ADDR=127.0.0.1:8081 groot dev` from `books-ts` in separate terminals. From this checkout run `node examples/compare.mjs` to call the HTTP endpoints and MCP tool on both servers. Both start in memory and include the same PostgreSQL migration.
 
 ## Scaffold a service
 

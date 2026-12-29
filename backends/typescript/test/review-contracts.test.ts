@@ -8,7 +8,7 @@ import ts from "typescript"
 import { projectProgram } from "../src/project-program.ts"
 
 const backend = path.resolve(import.meta.dirname, "../src/protocol-cli.ts")
-const example = path.resolve(import.meta.dirname, "../../../examples/books/typescript")
+const example = path.resolve(import.meta.dirname, "../../../examples/books-ts")
 
 test("sharing a compiler program requires matching files and compiler options", () => {
   const parsed: ts.ParsedCommandLine = {

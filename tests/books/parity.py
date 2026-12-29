@@ -1,4 +1,4 @@
-"""Exercise the two Books templates through their detached release entrypoints."""
+"""Exercise both Books projects through their detached release entrypoints."""
 import argparse
 from contextlib import contextmanager, ExitStack
 from http.client import HTTPConnection
@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 
+PROJECTS = {"go": "books-go", "typescript": "books-ts"}
 PREVIEW = "/v1/invoices/preview"
 PLANS = "/v1/payment-plans"
 TOOL = "preview_payment_plan"
@@ -354,10 +355,10 @@ class MCP:
             assert result["structuredContent"] == {"total_paise": sum(expected), "instalments_paise": expected}, result
 
 
-def verify_memory(command, contracts):
+def verify_memory(command, contracts, project_name):
     spec = json.loads((contracts / "openapi.json").read_text())
     tools = json.loads((contracts / "mcp.json").read_text())["tools"]
-    assert spec["info"]["title"] == "books"
+    assert spec["info"]["title"] == project_name
     with host(command, {}) as addr:
         assert http(addr, "/openapi.json") == spec
         assert http(addr, PLANS) == {"counts": [1, 3]}
@@ -410,34 +411,40 @@ def verify_postgres(cli, commands, projects):
     if not initdb:
         raise SystemExit("--postgres requires PostgreSQL server tools on PATH")
     with TemporaryDirectory(prefix="grpg-", dir="/tmp") as tmp, Postgres(Path(tmp), Path(initdb).parent) as db:
-        # CLI migrations must be interchangeable across languages. Run once,
-        # verify the same ledger in each project and repeat without reseeding.
-        admin = db.env["GROOT_TEST_POSTGRES"]
-        cli_env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "PG"))}
-        cli_env.update(GOWORK="off", GROOT_MIGRATION_DSN=admin)
+        # The checked-in projects own separate ledgers. Fresh scaffolds use
+        # the same name to test changing language against an existing ledger.
+        names = sorted({project.name for project in projects})
+        admins = {name: db.create(name) for name in names}
+        test_env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "PG"))}
+        test_env["GOWORK"] = "off"
 
         def migrate(project, action, *extra):
             raw = subprocess.check_output(
                 [cli, "migrate", action, "--schema", "public", "--json", *extra],
-                cwd=project, env=cli_env, timeout=45)
+                cwd=project, env={**test_env, "GROOT_MIGRATION_DSN": admins[project.name]}, timeout=45)
             return json.loads(raw)
 
         plans = [migrate(project, "plan") for project in projects]
-        assert all(plan == plans[0] for plan in plans), plans
+        assert len({plan["id"] for plan in plans}) == len(names), plans
         migration, = plans[0]["migrations"]
         assert not migration["requiresDestructiveReview"]
-        for project in projects:
-            result = migrate(project, "apply", "--expect", plans[0]["id"])
+        for project, plan in zip(projects, plans):
+            assert plan["project"] == project.name and plan["schema"] == "public"
+            assert plan["version"] == plans[0]["version"] and plan["migrations"] == [migration], plans
+            result = migrate(project, "apply", "--expect", plan["id"])
             applied, = result["applied"]
             assert applied["id"] == migration["id"] and applied["sha256"] == migration["sha256"]
             assert not migrate(project, "verify")["pending"]
-        assert db.sql("SELECT payments FROM invoices_payment_plans ORDER BY payments") == "1\n3"
-        db.sql("CREATE ROLE books_reader LOGIN; GRANT SELECT ON invoices_payment_plans TO books_reader")
-        reader = admin.replace("groot_test@", "books_reader@")
+        db.sql("CREATE ROLE books_reader LOGIN")
+        for name in names:
+            assert db.sql("SELECT payments FROM invoices_payment_plans ORDER BY payments", name) == "1\n3"
+            db.sql("GRANT SELECT ON invoices_payment_plans TO books_reader", name)
         # Exercise the tests shipped inside each application against the same
         # read-only role as the detached services. Never pass the migration DSN.
-        test_env = {k: v for k, v in cli_env.items() if k != "GROOT_MIGRATION_DSN"}
+        readers = {name: admin.replace("groot_test@", "books_reader@") for name, admin in admins.items()}
         for project in projects:
+            reader, admin = readers[project.name], admins[project.name]
+            assert reader != admin
             # A real deployment credential must never silently turn an
             # explicitly selected PostgreSQL test into a green memory run.
             missing = subprocess.run(
@@ -453,27 +460,36 @@ def verify_postgres(cli, commands, projects):
             subprocess.run([cli, "test", "--all-providers"], cwd=project,
                            env={**test_env, "GROOT_TEST_POSTGRES": reader}, check=True, timeout=300)
         print("Books provider matrix: selected memory, missing test DSN and both real providers passed", flush=True)
-        assert reader != admin
-        env = {"GROOT_INVOICES__CATALOG__PROVIDER": "postgres",
-               "GROOT_INVOICES__POSTGRES__DSN": reader}
         with ExitStack() as stack:
-            hosts = [stack.enter_context(host(cmd, env)) for cmd in commands]
+            hosts = [stack.enter_context(host(cmd, {
+                "GROOT_INVOICES__CATALOG__PROVIDER": "postgres",
+                "GROOT_INVOICES__POSTGRES__DSN": readers[project.name],
+            })) for cmd, project in zip(commands, projects)]
             clients = {addr: MCP(addr) for addr in hosts}
             for addr, client in clients.items():
                 assert http(addr, PLANS) == {"counts": [1, 3]}
                 client.plan(12, 10000, 3, [38000] * 3)
-            # Both live services must observe the same write, without a restart.
-            db.sql("UPDATE invoices_payment_plans SET payments = 2 WHERE payments = 3")
-            assert not migrate(projects[-1], "apply", "--expect", plans[0]["id"])["pending"]
+            # Apply the change once per catalog. A replay must not reseed it.
+            changed = set()
+            for name in names:
+                db.sql("UPDATE invoices_payment_plans SET payments = 2 WHERE payments = 3", name)
+                changed.add(name)
+                for addr, project in zip(hosts, projects):
+                    expected = [1, 2] if project.name in changed else [1, 3]
+                    assert http(addr, PLANS) == {"counts": expected}
+            for project, plan in zip(projects, plans):
+                assert not migrate(project, "apply", "--expect", plan["id"])["pending"]
             for addr, client in clients.items():
                 assert http(addr, PLANS) == {"counts": [1, 2]}
                 client.plan(1, 101, 2, [51, 50])
                 client.plan(12, 10000, 3, UNAVAILABLE)
-            db.sql("DELETE FROM invoices_payment_plans")
+            for name in names:
+                db.sql("DELETE FROM invoices_payment_plans", name)
             for addr, client in clients.items():
                 assert http(addr, PLANS) == {"counts": []}
                 client.plan(1, 101, 1, UNAVAILABLE)
-            db.sql("ALTER TABLE invoices_payment_plans RENAME TO unavailable")
+            for name in names:
+                db.sql("ALTER TABLE invoices_payment_plans RENAME TO unavailable", name)
             for addr, client in clients.items():
                 assert http(addr, PLANS, status=503) == {"code": STORE, "message": MESSAGES[STORE]}
                 client.plan(1, 101, 2, STORE)
@@ -492,36 +508,42 @@ def build(args, work, language):
     if args.projects:
         # Copy the app, preserving checkout-relative runtime paths. No generated
         # outputs, local overrides or dependency installs touch the originals.
-        source = root / "examples/books" / language
-        project = args.projects / language
+        name = PROJECTS[language]
+        source = root / "examples" / name
+        project = args.projects / name
 
         def ignore(directory, names):
             if Path(directory) == project:
-                return {"dist", "node_modules", "service", ".env", ".git"}
+                return {"dist", "node_modules", "service", ".env", ".git", ".groot"}
             return {"local.yaml"} if Path(directory) == project / "config" else set()
 
         shutil.copytree(project, source, ignore=ignore)
-        runtimes = args.projects.resolve().parents[1] / "runtimes"
+        runtimes = args.projects.resolve().parent / "runtimes"
         if runtimes.is_dir():
             (root / "runtimes").symlink_to(runtimes, target_is_directory=True)
         if language == "typescript":
             subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
                            cwd=source, env=env, check=True)
     else:
-        subprocess.run([args.cli, "new", "books", "--template", "books", "--lang", language],
+        name = "books"
+        subprocess.run([args.cli, "new", name, "--template", "books", "--lang", language],
                        cwd=root, env=env, check=True)
-        source = root / "books"
+        source = root / name
+    # Either source must be a complete project with a replayable declaration.
+    plan = json.loads(subprocess.check_output([args.cli, "plan", "--json"], cwd=source, env=env, timeout=240))
+    assert plan["project"] == name and plan["language"] == language
+    assert not plan["files"] and plan["beforeFacts"] == plan["afterFacts"], plan["files"]
     subprocess.run([args.cli, "build"], cwd=source, env=env, check=True)
     dist = source / "dist"
     check_ir(json.loads((dist / "groot/ir.json").read_text()))
     check_compatibility(args.cli, source, env, dist / "groot/ir.json")
     manifest = json.loads((dist / "groot/manifest.json").read_text())
-    output = work / ("detached-" + language)
-    shutil.copytree(dist / "app", output)
+    # Move the built app out of its project to prove it runs on its own.
+    output = (dist / "app").rename(work / ("detached-" + language))
     command = [output / Path(manifest["entrypoint"]).relative_to("dist/app")]
     if language == "typescript":
         command.insert(0, Path(shutil.which("node")).resolve())
-    verify_memory(command, dist / "contracts")
+    verify_memory(command, dist / "contracts", name)
     print(f"Books {language}: detached HTTP, MCP over HTTP and stdio, contracts and bindings passed", flush=True)
     return command, source
 
@@ -530,7 +552,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--language", choices=["go", "typescript", "both"], default="both")
-    parser.add_argument("--projects", type=Path, help="Test copies of DIR/go and DIR/typescript instead of new templates")
+    parser.add_argument("--projects", type=Path, help="Test copies of DIR/books-go and DIR/books-ts from a checkout")
     parser.add_argument("--postgres", action="store_true", help="Also check a disposable private PostgreSQL catalog")
     args = parser.parse_args()
     args.cli = args.cli.resolve(strict=True)
@@ -541,7 +563,7 @@ def main():
         if len(commands) == 2:
             # Run the developer walkthrough against two hosts concurrently.
             # The client needs neither checkout-relative dependencies nor credentials.
-            demo = Path(__file__).resolve().parents[2] / "examples/books/compare.mjs"
+            demo = Path(__file__).resolve().parents[2] / "examples/compare.mjs"
             with host(commands[0], {}) as go, host(commands[1], {}) as effect:
                 subprocess.run([shutil.which("node"), demo, go.split(":")[1], effect.split(":")[1]],
                                cwd=work, check=True, timeout=30)

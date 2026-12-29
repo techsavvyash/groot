@@ -69,9 +69,9 @@ Look for `result` equal to `example`. The same service is available through the 
 
 ## Reuse one declaration in Go and TypeScript
 
-The [Books declaration](https://github.com/techsavvyash/groot/blob/main/examples/books/application.yaml) specifies `application.template: books`. The installed toolkit supplies a reviewed set of source files, business rules, tests and contracts. Run `groot templates --json` to list the bundled choices. A project without a template uses the ordinary generators.
+The [Go declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-go/application.yaml) and [TypeScript declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/application.yaml) specify `application.template: books`. They describe the same modules, providers and operations. The installed toolkit supplies the source files, business rules, tests and contracts for the selected language. Run `groot templates --json` to list the bundled choices. A project without a template uses the ordinary generators.
 
-Save the declaration as `application.yaml` in a new parent directory. Review each result separately. Replace `GO_ID` and `TS_ID` with the respective plan IDs.
+Save either declaration as `application.yaml` in a new parent directory. Review each result separately. Replace `GO_ID` and `TS_ID` with the respective plan IDs.
 
 ```sh
 groot plan application.yaml --project books-go --lang go --module example.org/books --json

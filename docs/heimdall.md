@@ -38,7 +38,7 @@ Generated projects pin their runtime. Before adding the adapter, [update that ru
 
 If an older Go project constructs `access.Policy` using positional arguments, first change it to `access.Policy{Authenticate: authenticate, Authorize: authorize}`. The new runtime reserves a private field for request-scoped authorization. Existing keyed literals keep their callback behavior.
 
-The runtime upgrade preserves application tests. If you started with an older Books template, compare your tests with the current [Go host test](https://github.com/techsavvyash/groot/blob/main/examples/books/go/cmd/service/books_test.go) or [TypeScript host test](https://github.com/techsavvyash/groot/blob/main/examples/books/typescript/test/host.test.mjs). The Go test must pass the application's access policy when building the host. Both clients need a test identity for protected requests.
+The runtime upgrade preserves application tests. If you started with an older Books template, compare your tests with the current [Go host test](https://github.com/techsavvyash/groot/blob/main/examples/books-go/cmd/service/books_test.go) or [TypeScript host test](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/test/host.test.mjs). The Go test must pass the application's access policy when building the host. Both clients need a test identity for protected requests.
 
 ## Map your operations
 

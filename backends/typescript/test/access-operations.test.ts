@@ -5,7 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
 
-const example = path.resolve(import.meta.dirname,"../../../examples/books/typescript")
+const example = path.resolve(import.meta.dirname,"../../../examples/books-ts")
 const protocol = path.resolve(import.meta.dirname,"../src/protocol-cli.ts")
 
 test("access inventory matches actual composed roots and dependencies and fails closed", {timeout:120000}, () => {

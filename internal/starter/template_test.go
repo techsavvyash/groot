@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,11 +27,16 @@ func TestPackageAndRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	templates, err := List(toolkit)
-	if err != nil || len(templates) == 0 {
+	if err != nil || !slices.ContainsFunc(templates, func(item Summary) bool {
+		return item.Name == "books" && slices.Equal(item.Languages, []string{"go", "typescript"})
+	}) {
 		t.Fatalf("discover installed templates: %v %v", templates, err)
 	}
-	for _, excluded := range []string{"go/.env.example", "go/go.work", "go/api/openapi.json", "typescript/.npmrc", "typescript/node_modules", "typescript/dist", "typescript/config/local.yaml"} {
-		if _, err := os.Lstat(filepath.Join(toolkit, "examples/books", excluded)); !os.IsNotExist(err) {
+	for _, excluded := range []string{
+		"README.md", "compare.mjs", "books-go/.env.example", "books-go/go.work", "books-go/api/openapi.json",
+		"books-ts/.npmrc", "books-ts/node_modules", "books-ts/dist", "books-ts/config/local.yaml",
+	} {
+		if _, err := os.Lstat(filepath.Join(toolkit, "examples", excluded)); !os.IsNotExist(err) {
 			t.Errorf("copied %s into toolkit", excluded)
 		}
 	}
@@ -80,6 +86,22 @@ func TestPackageAndRename(t *testing.T) {
 	}
 }
 
+func TestBooksProjectsDeclareTheSameSteps(t *testing.T) {
+	read := func(project string) planning.Spec {
+		t.Helper()
+		raw := data(t, filepath.Join("..", "..", "examples", project, "application.yaml"))
+		spec, err := planning.ParseApplication([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spec
+	}
+	goApp, tsApp := read("books-go"), read("books-ts")
+	if !reflect.DeepEqual(goApp.Steps, tsApp.Steps) {
+		t.Fatal("the Books projects must declare the same operations and providers")
+	}
+}
+
 func TestRejectUnreviewedSources(t *testing.T) {
 	for _, file := range []string{".env", ".env.example", ".npmrc", "config/local.yaml", "../config/default.yaml", "test/../src/app.ts", "/etc/config.ts", `src/..\x.ts`, "src/node_modules/a.ts", "src/.git/a.ts", "internal/.groot/runtime.go", "src/dist/index.ts", "cmd/app.exe", "cmd/:foo.go"} {
 		if validSource("go", file) || validSource("typescript", file) {
@@ -87,8 +109,9 @@ func TestRejectUnreviewedSources(t *testing.T) {
 		}
 	}
 	root := t.TempDir()
-	base := filepath.Join(root, "examples", "sample")
-	if err := os.MkdirAll(filepath.Join(base, "go"), 0755); err != nil {
+	base := filepath.Join(root, "examples")
+	project := filepath.Join(base, "sample-go")
+	if err := os.MkdirAll(project, 0755); err != nil {
 		t.Fatal(err)
 	}
 	set := func(file, value string) {
@@ -97,13 +120,13 @@ func TestRejectUnreviewedSources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	set("template.json", `{"version":1,"description":"service","files":{"go":["../../private.go"]}}`)
+	set("sample.template.json", `{"version":1,"description":"service","files":{"go":["application.yaml","../../private.go"]}}`)
 	if _, err := List(root); err == nil {
 		t.Fatal("accepted unsafe path")
 	}
-	set("template.json", `{"version":1,"description":"service","files":{"go":["go.mod"]}}`)
-	set("application.yaml", "version: 1\n")
-	if err := os.Symlink("../application.yaml", filepath.Join(base, "go", "go.mod")); err != nil {
+	set("sample.template.json", `{"version":1,"description":"service","files":{"go":["application.yaml","go.mod"]}}`)
+	set("sample-go/application.yaml", "version: 1\n")
+	if err := os.Symlink("application.yaml", filepath.Join(project, "go.mod")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Package(root, t.TempDir()); err == nil {
