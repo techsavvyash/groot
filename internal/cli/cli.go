@@ -63,7 +63,7 @@ const usage = `Usage:
   groot config list|schema|sync|validate|explain KEY|diff ENV ENV [--json] [--env ENV]
   groot dev [--transport http|mcp|http,mcp] [--mcp-mode http|stdio]
   groot run [--transport http|mcp|http,mcp] [--mcp-mode http|stdio]
-  groot build
+  groot build [--provider MODULE/FAMILY=CANDIDATE ...]
   groot version [--json]
   groot upgrade [--check | --dry-run] [--json]
   groot doctor [--json]
@@ -182,7 +182,14 @@ func Run(args []string) error {
 	case "check", "wire", "dev", "run", "build":
 		asJSON := args[0] == "check" && len(args) == 2 && args[1] == "--json"
 		var launch launchOptions
-		if args[0] == "run" || args[0] == "dev" {
+		var selected map[string]string
+		if args[0] == "build" {
+			options, err := parseProviders(args[1:], false)
+			if err != nil {
+				return err
+			}
+			selected = options.selected
+		} else if args[0] == "run" || args[0] == "dev" {
 			var err error
 			launch, err = parseLaunch(args[1:])
 			if err != nil {
@@ -251,7 +258,7 @@ func Run(args []string) error {
 				if err := checkTypeScript(false, manifest, evidence); err != nil {
 					return err
 				}
-				return packageProject(manifest)
+				return packageProject(manifest, selected)
 			}
 			return runTypeScript(args[0], asJSON, manifest, launch, evidence)
 		}
@@ -261,7 +268,7 @@ func Run(args []string) error {
 		}
 		switch args[0] {
 		case "build":
-			return packageProject(manifest)
+			return packageProject(manifest, selected)
 		case "run":
 			return backend.Serve(launch.environment(manifest)...)
 		default:

@@ -163,3 +163,13 @@ func collect(root *os.Root, source, target string, files map[string]filetree.Fil
 		return nil
 	})
 }
+
+// TypeScriptMirror maps deployable application code to its legacy dist/ path.
+func TypeScriptMirror(path string) (string, bool) {
+	rel, ok := strings.CutPrefix(filepath.ToSlash(path), "dist/app/")
+	if !ok || !filepath.IsLocal(rel) || strings.HasPrefix(rel, "node_modules/") || rel == "package.json" || rel == "groot.yaml" {
+		return "", false
+	}
+	mirror := filepath.Join("dist", filepath.FromSlash(rel))
+	return mirror, !managed(mirror)
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/techsavvyash/groot/internal/backendprotocol"
 	"github.com/techsavvyash/groot/internal/delivery"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/internal/toolkit"
 	"gopkg.in/yaml.v3"
@@ -115,8 +116,12 @@ func runDoctor(args []string) error {
 	return nil
 }
 
-func packageProject(manifest project.Manifest) error {
+func packageProject(manifest project.Manifest, requested map[string]string) error {
 	model, err := fullModel(".")
+	if err != nil {
+		return err
+	}
+	pins, err := modelquery.ProviderChoices(model, requested)
 	if err != nil {
 		return err
 	}
@@ -142,7 +147,7 @@ func packageProject(manifest project.Manifest) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	meta := delivery.Metadata{Version: 1, CLI: cliVersion(), IR: "2.0", Runtime: version, Language: manifest.Language, Project: manifest.Name, SourceSHA256: fingerprint}
+	meta := delivery.Metadata{Providers: pins, Version: 1, CLI: cliVersion(), IR: "2.0", Runtime: version, Language: manifest.Language, Project: manifest.Name, SourceSHA256: fingerprint}
 	profile, err := yaml.Marshal(manifest)
 	if err != nil {
 		return err
@@ -160,7 +165,15 @@ func packageProject(manifest project.Manifest) error {
 			name += ".exe"
 		}
 		native := filepath.Join(stage, name)
-		if err := runNativeCommand(".", "go", "build", "-trimpath", "-buildvcs=false", "-o", native, "./cmd/service"); err != nil {
+		dir := "."
+		if len(pins) > 0 {
+			dir, err = stageGoProviders(root, manifest, pins)
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+		}
+		if err := runNativeCommand(dir, "go", "build", "-trimpath", "-buildvcs=false", "-o", native, "./cmd/service"); err != nil {
 			return err
 		}
 		data, err := os.ReadFile(native)
@@ -178,7 +191,11 @@ func packageProject(manifest project.Manifest) error {
 	}
 	meta.BackendProtocol = backendprotocol.Version
 	meta.Entrypoint = "dist/app/index.js"
-	if err := runNativeCommand(".", "node", filepath.Join("node_modules", "typescript", "bin", "tsc"), "--outDir", stage, "--sourceMap", "false", "--inlineSourceMap", "false", "--declarationMap", "false"); err != nil {
+	if len(pins) > 0 {
+		if err := compileTypeScriptProviders(root, manifest, stage, model, pins); err != nil {
+			return err
+		}
+	} else if err := runNativeCommand(".", "node", filepath.Join("node_modules", "typescript", "bin", "tsc"), "--outDir", stage, "--sourceMap", "false", "--inlineSourceMap", "false", "--declarationMap", "false"); err != nil {
 		return err
 	}
 	assets, err = delivery.TypeScriptAssets(root, stage, manifest.Name)
@@ -188,9 +205,8 @@ func packageProject(manifest project.Manifest) error {
 	assets["dist/app/groot.yaml"] = profileFile
 	compatibility := map[string]filetree.File{}
 	for path, file := range assets {
-		relative, found := strings.CutPrefix(filepath.ToSlash(path), "dist/app/")
-		if found && !strings.HasPrefix(relative, "node_modules/") && relative != "package.json" && relative != "groot.yaml" {
-			compatibility[filepath.Join("dist", filepath.FromSlash(relative))] = file
+		if mirror, ok := delivery.TypeScriptMirror(path); ok {
+			compatibility[mirror] = file
 		}
 	}
 	return publishBuild(root, manifest, meta, model, assets, compatibility)

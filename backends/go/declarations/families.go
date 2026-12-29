@@ -107,6 +107,13 @@ func (r reader) family(expr ast.Expr) (Family, error) {
 		return family, err
 	}
 	family.SelectorKey = selector.Key
+	if r.familySites != nil {
+		call, _, err := cr.staticCall(selectCall.Args[0])
+		if err != nil {
+			return family, err
+		}
+		r.familySites[family.Name] = familySite{providers: providers, selector: call}
+	}
 	if len(selector.Values) != len(seen) || slices.ContainsFunc(selector.Values, func(name string) bool { return !seen[name] }) {
 		return family, r.fail(selectCall, "selector must declare each family candidate name")
 	}

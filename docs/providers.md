@@ -120,7 +120,45 @@ GROOT_PAYMENTS__STORAGE__PROVIDER=memory groot run
 GROOT_PAYMENTS__STORAGE__PROVIDER=postgres groot run
 ```
 
-Validate every candidate structurally. Reject duplicate names, missing port implementations, an unsupported default or a cyclic selector. At startup acquire only the selected branch. The Go generator creates a Wire injector for each combination of candidates. Only the selected injector runs, and Wire shares upstream dependencies within it. The generator rejects more than 64 combinations in one application. In Effect, select a lazy layer and publish all tags from one acquired object. Never eagerly open unused pools.
+### One graph for runtime selection
+
+A plain `groot build` produces one application. A deployment can change its provider by editing YAML or setting the selector in the environment and restarting the process. The build never reads a deployment selector to decide which adapters to include. Provider selectors are startup-only. A reload that would switch an open resource is rejected, and current requests keep using the existing instance.
+
+In Go, Groot generates a single `injectServices` function for a declared application. The [Books wiring](https://github.com/techsavvyash/groot/blob/main/examples/books-go/cmd/service/wire_gen.go) shows the sequence.
+
+1. The enabled HTTP and MCP registrations identify the required ports. Groot follows their constructor dependencies, reads each reachable family selector, and validates its required settings.
+2. Wire orders the constructors. The generated `provideInvoicesCatalogPostgres` function checks the startup plan before calling `NewPostgres`. A memory deployment never opens that pool or its private dependencies.
+3. `selectInvoicesCatalog` supplies the selected store to `NewPlans`. The list and split ports share that service. Wire releases resources in reverse dependency order, including on partial startup failure.
+
+Effect uses the same startup choices to acquire reachable Layers. Each selected instance supplies all its declared tags. Both languages validate all declared candidates at development time. Twelve independent families with two choices each require 24 candidate declarations and one graph. There is no limit based on multiplying the numbers of candidates.
+
+### Fix a provider at build time
+
+Use a fixed build when a particular deployment should ship only one implementation of a family. Run this from a [Books](books-preview.md) project with the current CLI from `main`. For a project wired by an earlier CLI, run `groot wire` once and review the generated diff.
+
+```sh
+groot build --provider invoices/catalog=memory
+groot doctor
+cat dist/groot/providers.json
+```
+
+```json
+{
+  "family:invoices/catalog": "memory"
+}
+```
+
+Repeat `--provider` for different families to describe **one artifact**. For example, a service with a repository and a cache could use the following command.
+
+```sh
+groot build --provider payments/repository=postgres --provider payments/cache=memory
+```
+
+Each unmentioned family remains configurable unless it shares a selector with a fixed family. A shared selector fixes all its families to the same candidate. Unknown names, duplicate flags for one family and conflicting choices fail the build. Run separate build commands for separate artifacts. Save the first output before building the next one.
+
+Groot narrows the native declarations in a temporary copy, runs Wire or the TypeScript compiler, and leaves the source project untouched. An implementation used by a different part of the application remains available to that part. TypeScript still packages the project's production dependencies. Use `dist/groot/manifest.json` and `dist/groot/providers.json` to review fixed choices. The source IR retains all declarations.
+
+Run from `dist/app`. A fixed selector defaults to the compiled choice and rejects a conflicting environment or YAML value, including one in a mounted `config/default.yaml`. A PostgreSQL build still needs its connection secret at startup. To restore configuration-based selection, run a plain `groot build`. Use `groot test --all-providers` to exercise combinations explicitly.
 
 ## Generate and test a family
 

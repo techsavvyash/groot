@@ -3,65 +3,19 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"os/exec"
 	"slices"
-	"strings"
 
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/runtimes/go/config"
 )
 
-type testOptions struct {
-	all      bool
-	selected map[string]string
-}
-
-func parseTests(args []string) (testOptions, error) {
-	options := testOptions{selected: map[string]string{}}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--all-providers" {
-			if options.all {
-				return options, errors.New("provide --all-providers once")
-			}
-			options.all = true
-			continue
-		}
-		var input string
-		if arg == "--provider" {
-			i++
-			if i >= len(args) {
-				return options, errors.New("--provider requires FAMILY=CANDIDATE")
-			}
-			input = args[i]
-		} else if strings.HasPrefix(arg, "--provider=") {
-			input = strings.TrimPrefix(arg, "--provider=")
-		} else {
-			return options, errors.New(usage)
-		}
-		id, candidate, ok := strings.Cut(input, "=")
-		if !ok || id == "" || candidate == "" {
-			return options, errors.New("--provider requires FAMILY=CANDIDATE")
-		}
-		if !strings.HasPrefix(id, "family:") {
-			id = "family:" + id
-		}
-		if _, seen := options.selected[id]; seen {
-			return options, fmt.Errorf("provider family %s specified twice", id)
-		}
-		options.selected[id] = candidate
-	}
-	if options.all && len(options.selected) > 0 {
-		return options, errors.New("choose --all-providers or --provider")
-	}
-	return options, nil
-}
-
-func (options testOptions) matrix() ([][]string, error) {
+func (options providerOptions) matrix() (iter.Seq[[]string], error) {
 	if !options.all && len(options.selected) == 0 {
-		return [][]string{{"GROOT_ENV=test"}}, nil
+		return options.providerMatrix(nil)
 	}
 	model, err := fullModel(".")
 	if err != nil {
@@ -70,51 +24,72 @@ func (options testOptions) matrix() ([][]string, error) {
 	return options.providerMatrix(model)
 }
 
-func (options testOptions) providerMatrix(model modelquery.Record) ([][]string, error) {
-	runs := [][]string{{"GROOT_ENV=test"}}
-	found := map[string]bool{}
+// Only an explicit test matrix expands choices. Each distinct selector adds
+// one axis, even when multiple families share it. Stream runs so a failing
+// first test never needs to allocate the rest of a large matrix.
+func (options providerOptions) providerMatrix(model modelquery.Record) (iter.Seq[[]string], error) {
+	pins, err := modelquery.ProviderChoices(model, options.selected)
+	if err != nil {
+		return nil, err
+	}
+	var axes [][]string
+	seen := map[string][]string{}
 	for _, family := range modelquery.Rows(model, "families") {
 		id := modelquery.Text(family, "id")
-		wanted, selected := options.selected[id]
+		choice, selected := pins[id]
 		if !selected && !options.all {
 			continue
 		}
-		found[id] = true
-		var candidates []string
+		key := config.EnvironmentKey(modelquery.Text(family, "selectorKey"))
+		var values []string
 		for _, candidate := range modelquery.Rows(family, "candidates") {
 			name := modelquery.Text(candidate, "name")
-			if options.all || name == wanted {
-				candidates = append(candidates, name)
+			if options.all || name == choice {
+				values = append(values, key+"="+name)
 			}
 		}
-		if len(candidates) == 0 {
-			return nil, fmt.Errorf("unknown candidate for %s", id)
+		if len(values) == 0 {
+			return nil, fmt.Errorf("no candidates for %s", id)
 		}
-		slices.Sort(candidates)
-		envKey := config.EnvironmentKey(modelquery.Text(family, "selectorKey"))
-		expanded := make([][]string, 0, len(runs)*len(candidates))
-		for _, run := range runs {
-			for _, candidate := range candidates {
-				expanded = append(expanded, append(slices.Clone(run), envKey+"="+candidate))
+		slices.Sort(values)
+		if prior, ok := seen[key]; ok {
+			if !slices.Equal(prior, values) {
+				return nil, fmt.Errorf("inconsistent candidates for %s", key)
 			}
+			continue
 		}
-		runs = expanded
+		seen[key] = values
+		axes = append(axes, values)
 	}
-	if len(found) != len(options.selected) && !options.all {
-		return nil, errors.New("unknown provider family")
-	}
-	if options.all && len(found) == 0 {
+	if options.all && len(axes) == 0 {
 		return nil, errors.New("no provider families are declared")
 	}
-	return runs, nil
+	return func(yield func([]string) bool) {
+		run := make([]string, len(axes)+1)
+		run[0] = "GROOT_ENV=test"
+		var walk func(int) bool
+		walk = func(n int) bool {
+			if n == len(axes) {
+				return yield(slices.Clone(run))
+			}
+			for _, value := range axes[n] {
+				run[n+1] = value
+				if !walk(n + 1) {
+					return false
+				}
+			}
+			return true
+		}
+		walk(0)
+	}, nil
 }
 
-func runTests(manifest project.Manifest, options testOptions) error {
+func runTests(manifest project.Manifest, options providerOptions) error {
 	runs, err := options.matrix()
 	if err != nil {
 		return err
 	}
-	for _, overrides := range runs {
+	for overrides := range runs {
 		program, args := "go", []string{"test", "./..."}
 		if manifest.Language == "typescript" {
 			program, args = "npm", []string{"test"}

@@ -2,26 +2,71 @@ package scaffold
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/techsavvyash/groot/backends/go/declarations"
 )
 
 type injectorProfile struct {
-	assembler                   string
+	name, assembler             string
 	profiles                    []string
 	params, providers, register strings.Builder
-	roots                       []declarations.Port
+	roots, httpRoots, mcpRoots  []declarations.Port
 	explicit, legacy            bool
 }
 
-func injectorProfiles() []*injectorProfile {
-	return []*injectorProfile{
-		{assembler: "assemble", profiles: []string{"groot.ProfileCombined"}},
-		{assembler: "assembleHTTP", profiles: []string{"groot.ProfileHTTP"}},
-		{assembler: "assembleMCP", profiles: []string{"groot.ProfileMCP"}},
-		{assembler: "assembleNone", profiles: []string{"groot.ProfileNone"}},
+type transportProfiles struct {
+	combined, http, mcp, none *injectorProfile
+}
+
+func injectorProfiles() transportProfiles {
+	profile := func(name, assembler string) *injectorProfile {
+		return &injectorProfile{name: name, assembler: assembler, profiles: []string{"groot.Profile" + name}}
 	}
+	return transportProfiles{
+		combined: profile("Combined", "assemble"),
+		http:     profile("HTTP", "assembleHTTP"),
+		mcp:      profile("MCP", "assembleMCP"),
+		none:     profile("None", "assembleNone"),
+	}
+}
+
+func (t transportProfiles) all() []*injectorProfile {
+	return []*injectorProfile{t.combined, t.http, t.mcp, t.none}
+}
+
+func (p *injectorProfile) accepts(host string) bool {
+	return p.name == "Combined" || p.name == host
+}
+
+func (p *injectorProfile) enabled(root declarations.Port) string {
+	http, mcp := slices.Contains(p.httpRoots, root), slices.Contains(p.mcpRoots, root)
+	switch {
+	case http && mcp:
+		return "groot.ActiveTransports(cfg)!=groot.ProfileNone"
+	case http:
+		return "groot.ActiveTransports(cfg)&groot.ProfileHTTP!=0"
+	default:
+		return "groot.ActiveTransports(cfg)&groot.ProfileMCP!=0"
+	}
+}
+
+// Declared graphs can share one injector across all transport modes. Legacy
+// Wire sets are opaque and need their native reachability boundary.
+func (t transportProfiles) planned() []*injectorProfile {
+	all, http, mcp := t.combined, t.http, t.mcp
+	all.httpRoots, all.mcpRoots = http.roots, mcp.roots
+	if all.legacy {
+		return compactProfiles(t.all())
+	}
+	all.register.Reset()
+	for _, p := range []*injectorProfile{http, mcp} {
+		if p.register.Len() > 0 {
+			fmt.Fprintf(&all.register, "if groot.ActiveTransports(cfg)&%s!=0{\n%s}\n", p.profiles[0], p.register.String())
+		}
+	}
+	return []*injectorProfile{all}
 }
 
 func compactProfiles(profiles []*injectorProfile) []*injectorProfile {
@@ -51,12 +96,12 @@ func unconfiguredBuild(profiles []*injectorProfile, declared bool) string {
 		return build.String()
 	}
 	fmt.Fprintln(&build, "func buildApp"+signature+"{\nswitch groot.ActiveTransports(cfg){")
-	for index, profile := range profiles {
-		fmt.Fprintf(&build, "case %s:return buildProfile%d(cfg)\n", strings.Join(profile.profiles, ","), index)
+	for _, profile := range profiles {
+		fmt.Fprintf(&build, "case %s:return build%s(cfg)\n", strings.Join(profile.profiles, ","), profile.name)
 	}
 	fmt.Fprintln(&build, "}\n panic(\"unknown Groot transport profile\")\n}")
-	for index, profile := range profiles {
-		writeInjector(&build, fmt.Sprintf("buildProfile%d", index), profile, signature, declared)
+	for _, profile := range profiles {
+		writeInjector(&build, "build"+profile.name, profile, signature, declared)
 	}
 	return build.String()
 }

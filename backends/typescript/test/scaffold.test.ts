@@ -349,8 +349,9 @@ export const EstimateService = Effect.map(Pricing, provider => ({ execute: provi
     }
     const output = path.join(project, "src/bootstrap/composition.generated.ts")
     const before = fs.readFileSync(output, "utf8")
-    assert.match(before, /Dependency\d+ } from "\.\.\/modules\/pricing\/ports\/inbound\/quote.js"/)
-    assert.doesNotMatch(before, /Dependency\d+ } from "\.\.\/modules\/insurance\//)
+    assert.match(before, /PricingInbound_Quote } from "\.\.\/modules\/pricing\/ports\/inbound\/quote.js"/)
+    assert.match(before, /provider: ShippingInbound_Estimate, requires: \[PricingInbound_Quote\]/)
+    assert.doesNotMatch(before, /requires: \[InsuranceInbound_Quote\]/)
     fs.writeFileSync(shipping, shippingSource)
     for (const action of ["wire", "check-wire"]) {
       const result = run(project, action)

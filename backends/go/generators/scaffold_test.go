@@ -102,18 +102,18 @@ var LegacyProviders = wire.NewSet(app.NewLegacy, wire.Bind(new(inbound.Legacy), 
 	injector, err := os.ReadFile("cmd/service/wire.go")
 	must(t, err)
 	if strings.Count(string(injector), ".NewQuote,") != 1 ||
-		!strings.Contains(string(injector), "new(ports0.Quote)") ||
-		!strings.Contains(string(injector), "new(ports0.Alternate)") {
+		!strings.Contains(string(injector), "new(shippingInbound.Quote)") ||
+		!strings.Contains(string(injector), "new(shippingInbound.Alternate)") {
 		t.Fatalf("expected one constructor and both port bindings\n%s", injector)
 	}
 	run("tool", "wire", "gen", "-generate_command=go tool wire", "./cmd/service")
 	data, err := os.ReadFile("cmd/service/wire_gen.go")
 	must(t, err)
-	combined, _, _ := strings.Cut(string(data), "func buildProfile1")
+	combined, _, _ := strings.Cut(string(data), "func buildHTTP")
 	if strings.Count(combined, ".NewQuote()") != 1 ||
-		!strings.Contains(string(data), "RegisterQuote(rt.HTTP, dep0_3)") ||
-		!strings.Contains(string(data), "RegisterQuote(rt.MCP, dep0_3)") ||
-		!strings.Contains(string(data), "RegisterAlternate(rt.HTTP, dep0_1)") ||
+		!strings.Contains(string(data), "RegisterQuote(rt.HTTP, shippingQuote)") ||
+		!strings.Contains(string(data), "RegisterQuote(rt.MCP, shippingQuote)") ||
+		!strings.Contains(string(data), "RegisterAlternate(rt.HTTP, shippingAlternate)") ||
 		!strings.Contains(string(data), "assemble(cfg, quote, legacy, quote, status)") {
 		t.Fatalf("expected a shared service across ports and transports, alongside the legacy provider\n%s", data)
 	}

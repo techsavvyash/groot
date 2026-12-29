@@ -500,6 +500,65 @@ def verify_postgres(cli, commands, projects):
                 assert http(addr, PREVIEW, {"quantity": 1, "unit_price_paise": 101})["total_paise"] == 101
 
 
+def verify_fixed_builds(cli, source, language, env):
+    """Build both ways, checking executable contents, startup and ownership."""
+    dist = source / "dist"
+    choice_key = "GROOT_INVOICES__CATALOG__PROVIDER"
+    files = [source / name for name in ("application.yaml", "config/default.yaml", "config/schema.json")]
+    if language == "go":
+        files.extend(source.glob("internal/**/*.go"))
+        files.extend(source.glob("cmd/**/*.go"))
+        files.append(source / ".groot-wire.json")
+    else:
+        files.extend(source.glob("src/**/*.ts"))
+        files.append(source / ".groot-generated.json")
+    original = {path: path.read_bytes() for path in files if path.is_file()}
+    previous_ir = None
+    for choice, other in [("memory", "postgres"), ("postgres", "memory")]:
+        subprocess.run([cli, "build", "--provider", "invoices/catalog=" + choice],
+                       cwd=source, env={**env, choice_key: other}, check=True, timeout=240)
+        manifest = json.loads((dist / "groot/manifest.json").read_text())
+        expected = {"family:invoices/catalog": choice}
+        assert manifest["providers"] == json.loads((dist / "groot/providers.json").read_text()) == expected
+        ir = (dist / "groot/ir.json").read_bytes()
+        check_ir(json.loads(ir))
+        if previous_ir:
+            assert previous_ir == ir
+        previous_ir = ir
+        command = [source / manifest["entrypoint"]]
+        if language == "go":
+            symbols = subprocess.check_output(["go", "tool", "nm", *command], text=True, env=env)
+            assert f"/invoices/adapters/outbound/{choice}." in symbols
+            assert f"/invoices/adapters/outbound/{other}." not in symbols
+        else:
+            command.insert(0, Path(shutil.which("node")).resolve())
+            for root in (dist / "app", dist):
+                adapters = root / "modules/invoices/adapters/outbound"
+                assert (adapters / (choice + ".js")).is_file()
+                assert not (adapters / (other + ".js")).exists()
+        if choice == "memory":
+            with host(command, {}) as addr:
+                assert http(addr, PLANS) == {"counts": [1, 3]}
+                MCP(addr).plan(9, 101, 3, [303, 303, 303])
+        # A pin is also the default. A database-only build therefore needs
+        # the DSN even without a deployment selector.
+        failures = [({choice_key: other}, "invoices.catalog.provider")]
+        if choice == "postgres":
+            failures.append(({}, "invoices.postgres.dsn"))
+        for settings, diagnostic in failures:
+            result = subprocess.run(command, cwd=command[-1].parent, env={"GROOT_ADDR": "127.0.0.1:0", **settings},
+                                    capture_output=True, text=True, timeout=10)
+            assert result.returncode and diagnostic in result.stderr + result.stdout, diagnostic
+        assert all(p.read_bytes() == data for p, data in original.items()), "build edited the source project"
+    before = (dist / "groot/manifest.json").read_bytes()
+    rejected = subprocess.run([cli, "build", "--provider", "invoices/catalog=unknown"], cwd=source, env=env,
+                              capture_output=True, text=True, timeout=180)
+    assert rejected.returncode and "unknown candidate" in rejected.stderr, rejected.stderr[:400]
+    assert (dist / "groot/manifest.json").read_bytes() == before
+    subprocess.run([cli, "doctor"], cwd=source, env=env, check=True, timeout=180)
+    print(f"Books {language}: fixed memory and PostgreSQL builds passed", flush=True)
+
+
 def build(args, work, language):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GROOT_", "PG"))}
     env["GOWORK"] = "off"
@@ -533,11 +592,14 @@ def build(args, work, language):
     plan = json.loads(subprocess.check_output([args.cli, "plan", "--json"], cwd=source, env=env, timeout=240))
     assert plan["project"] == name and plan["language"] == language
     assert not plan["files"] and plan["beforeFacts"] == plan["afterFacts"], plan["files"]
+    if args.fixed_providers:
+        verify_fixed_builds(args.cli, source, language, env)
     subprocess.run([args.cli, "build"], cwd=source, env=env, check=True)
     dist = source / "dist"
     check_ir(json.loads((dist / "groot/ir.json").read_text()))
     check_compatibility(args.cli, source, env, dist / "groot/ir.json")
     manifest = json.loads((dist / "groot/manifest.json").read_text())
+    assert "providers" not in manifest and not (dist / "groot/providers.json").exists()
     # Move the built app out of its project to prove it runs on its own.
     output = (dist / "app").rename(work / ("detached-" + language))
     command = [output / Path(manifest["entrypoint"]).relative_to("dist/app")]
@@ -553,6 +615,7 @@ def main():
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--language", choices=["go", "typescript", "both"], default="both")
     parser.add_argument("--projects", type=Path, help="Test copies of DIR/books-go and DIR/books-ts from a checkout")
+    parser.add_argument("--fixed-providers", action="store_true", help="Check fixed builds before the configurable build")
     parser.add_argument("--postgres", action="store_true", help="Also check a disposable private PostgreSQL catalog")
     args = parser.parse_args()
     args.cli = args.cli.resolve(strict=True)

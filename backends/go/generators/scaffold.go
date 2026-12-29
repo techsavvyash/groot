@@ -192,7 +192,8 @@ func InjectorWithLoader(dir string, update bool, loader *gosource.Loader) error 
 		return err
 	}
 	var imports strings.Builder
-	profiles := injectorProfiles()
+	transports := injectorProfiles()
+	profiles := transports.all()
 	aliases := map[string]string{}
 	features, err := os.ReadDir(filepath.Join(dir, "internal"))
 	if err != nil && !os.IsNotExist(err) {
@@ -203,7 +204,6 @@ func InjectorWithLoader(dir string, update bool, loader *gosource.Loader) error 
 		return err
 	}
 	defer gen.root.Close()
-	i := 0
 	var catalogFeatures []string
 	var missingProviders []error
 	needsSettings := false
@@ -252,12 +252,8 @@ func InjectorWithLoader(dir string, update bool, loader *gosource.Loader) error 
 		for _, registration := range registrations {
 			host := registration.host
 			if !used[registration.pkg] {
-				label := fmt.Sprintf("%s%d", host.dir, i)
-				if registration.pkg != pkg+"/adapters/inbound/"+host.dir {
-					label = fmt.Sprintf("%s%d_%d", host.dir, i, len(aliases))
-				}
-				fmt.Fprintf(&imports, "%s %q\n", label, registration.pkg)
-				aliases[registration.pkg] = label
+				label := lowerTitle(name) + host.field
+				sourceAlias(registration.pkg, label, aliases, &imports)
 				used[registration.pkg] = true
 			}
 			var args strings.Builder
@@ -280,30 +276,28 @@ func InjectorWithLoader(dir string, update bool, loader *gosource.Loader) error 
 					continue
 				}
 				if !used["ports"] {
-					fmt.Fprintf(&imports, "ports%d %q\n", i, pkg+"/ports/inbound")
-					aliases[pkg+"/ports/inbound"] = fmt.Sprintf("ports%d", i)
+					providerAlias(pkg+"/ports/inbound", aliases, &imports)
 					used["ports"] = true
 				}
 				if dependencies[port] == "" {
-					dependencies[port] = fmt.Sprintf("dep%d_%d", i, len(dependencies)+1)
+					dependencies[port] = lowerTitle(name) + port
 				}
 				for index, profile := range profiles {
-					if index == 1 && host.field != "HTTP" || index == 2 && host.field != "MCP" || index == 3 {
+					if !profile.accepts(host.field) {
 						continue
 					}
 					if profileDeps[index][port] {
 						continue
 					}
 					profileDeps[index][port] = true
-					fmt.Fprintf(&profile.params, ", %s ports%d.%s", dependencies[port], i, port)
+					fmt.Fprintf(&profile.params, ", %s %s.%s", dependencies[port], aliases[pkg+"/ports/inbound"], port)
 					profile.roots = append(profile.roots, declarations.Port{Package: pkg + "/ports/inbound", Name: port})
 					if legacy[port] {
 						if !used["feature"] {
-							fmt.Fprintf(&imports, "feature%d %q\n", i, pkg)
-							aliases[pkg] = fmt.Sprintf("feature%d", i)
+							providerAlias(pkg, aliases, &imports)
 							used["feature"] = true
 						}
-						fmt.Fprintf(&profile.providers, "feature%d.%sProviders,", i, port)
+						fmt.Fprintf(&profile.providers, "%s.%sProviders,", aliases[pkg], port)
 						profile.legacy = true
 					} else {
 						profile.explicit = true
@@ -311,14 +305,13 @@ func InjectorWithLoader(dir string, update bool, loader *gosource.Loader) error 
 				}
 				args.WriteString("," + dependencies[port])
 			}
-			for index, profile := range profiles {
-				if index == 1 && host.field != "HTTP" || index == 2 && host.field != "MCP" || index == 3 {
+			for _, profile := range profiles {
+				if !profile.accepts(host.field) {
 					continue
 				}
 				fmt.Fprintf(&profile.register, "%s.%s(rt.%s%s)\n", aliases[registration.pkg], registration.function, host.field, args.String())
 			}
 		}
-		i++
 	}
 	if len(missingProviders) > 0 {
 		return errors.Join(missingProviders...)
@@ -327,22 +320,25 @@ func InjectorWithLoader(dir string, update bool, loader *gosource.Loader) error 
 	if err != nil {
 		return err
 	}
-	profiles = compactProfiles(profiles)
 	set := ""
 	var build string
 	configured := len(configFeatures) > 0
-	if configured {
-		if _, err := srcReader.ReadConfig(dir); err != nil {
-			return err
+	if !configured && needsSettings {
+		return errors.New("transport configuration requires a typed Config declaration; run groot generate config FEATURE")
+	}
+	if configured || (transports.combined.explicit && !transports.combined.legacy) {
+		profiles = transports.planned()
+		if configured {
+			if _, err := srcReader.ReadConfig(dir); err != nil {
+				return err
+			}
 		}
-		build, err = configuredProviders(path, configFeatures, modules, aliases, &imports, profiles)
+		build, err = plannedProviders(path, configFeatures, modules, aliases, &imports, profiles)
 		if err != nil {
 			return err
 		}
 	} else {
-		if needsSettings {
-			return errors.New("transport configuration requires a typed Config declaration; run groot generate config FEATURE")
-		}
+		profiles = compactProfiles(profiles)
 		regular := false
 		for _, module := range modules {
 			regular = regular || len(module.Providers) > 0

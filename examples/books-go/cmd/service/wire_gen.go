@@ -7,7 +7,6 @@
 package main
 
 import (
-	"errors"
 	"example.com/books-go/internal/invoices"
 	"example.com/books-go/internal/invoices/adapters/inbound/httpapi"
 	"example.com/books-go/internal/invoices/adapters/inbound/mcp"
@@ -15,6 +14,7 @@ import (
 	"example.com/books-go/internal/invoices/adapters/outbound/postgres"
 	"example.com/books-go/internal/invoices/app"
 	"example.com/books-go/internal/invoices/ports/inbound"
+	"example.com/books-go/internal/invoices/ports/outbound"
 	"github.com/goforj/wire"
 	"github.com/techsavvyash/groot/runtimes/go"
 	"github.com/techsavvyash/groot/runtimes/go/config"
@@ -22,27 +22,16 @@ import (
 
 // Injectors from wire.go:
 
-func buildVariant0(cfg groot.Config) (*groot.Runtime, func(), error) {
+func injectServices(cfg groot.Config, plan *providerPlan) (*groot.Runtime, func(), error) {
 	snapshot := groot.Settings(cfg)
-	memoryMemory := memory.NewMemory()
-	plans := app.NewPlans(memoryMemory)
-	preview := app.NewPreview()
-	runtime, err := assemble(cfg, snapshot, plans, preview, plans)
+	memory := provideInvoicesCatalogMemory(plan)
+	postgres, cleanup, err := provideInvoicesCatalogPostgres(plan, snapshot)
 	if err != nil {
 		return nil, nil, err
 	}
-	return runtime, func() {
-	}, nil
-}
-
-func buildVariant1(cfg groot.Config) (*groot.Runtime, func(), error) {
-	snapshot := groot.Settings(cfg)
-	postgres, cleanup, err := adapter.NewPostgres(snapshot)
-	if err != nil {
-		return nil, nil, err
-	}
-	plans := app.NewPlans(postgres)
-	preview := app.NewPreview()
+	planStore := selectInvoicesCatalog(plan, memory, postgres)
+	plans := provideInvoicesPlans(plan, planStore)
+	preview := provideInvoicesPreview(plan)
 	runtime, err := assemble(cfg, snapshot, plans, preview, plans)
 	if err != nil {
 		cleanup()
@@ -50,177 +39,127 @@ func buildVariant1(cfg groot.Config) (*groot.Runtime, func(), error) {
 	}
 	return runtime, func() {
 		cleanup()
-	}, nil
-}
-
-func buildVariant2(cfg groot.Config) (*groot.Runtime, func(), error) {
-	snapshot := groot.Settings(cfg)
-	memoryMemory := memory.NewMemory()
-	plans := app.NewPlans(memoryMemory)
-	preview := app.NewPreview()
-	runtime, err := assembleHTTP(cfg, snapshot, plans, preview)
-	if err != nil {
-		return nil, nil, err
-	}
-	return runtime, func() {
-	}, nil
-}
-
-func buildVariant3(cfg groot.Config) (*groot.Runtime, func(), error) {
-	snapshot := groot.Settings(cfg)
-	postgres, cleanup, err := adapter.NewPostgres(snapshot)
-	if err != nil {
-		return nil, nil, err
-	}
-	plans := app.NewPlans(postgres)
-	preview := app.NewPreview()
-	runtime, err := assembleHTTP(cfg, snapshot, plans, preview)
-	if err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	return runtime, func() {
-		cleanup()
-	}, nil
-}
-
-func buildVariant4(cfg groot.Config) (*groot.Runtime, func(), error) {
-	snapshot := groot.Settings(cfg)
-	preview := app.NewPreview()
-	memoryMemory := memory.NewMemory()
-	plans := app.NewPlans(memoryMemory)
-	runtime, err := assembleMCP(cfg, snapshot, preview, plans)
-	if err != nil {
-		return nil, nil, err
-	}
-	return runtime, func() {
-	}, nil
-}
-
-func buildVariant5(cfg groot.Config) (*groot.Runtime, func(), error) {
-	snapshot := groot.Settings(cfg)
-	preview := app.NewPreview()
-	postgres, cleanup, err := adapter.NewPostgres(snapshot)
-	if err != nil {
-		return nil, nil, err
-	}
-	plans := app.NewPlans(postgres)
-	runtime, err := assembleMCP(cfg, snapshot, preview, plans)
-	if err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	return runtime, func() {
-		cleanup()
-	}, nil
-}
-
-func buildVariant6(cfg groot.Config) (*groot.Runtime, func(), error) {
-	snapshot := groot.Settings(cfg)
-	runtime, err := assembleNone(cfg, snapshot)
-	if err != nil {
-		return nil, nil, err
-	}
-	return runtime, func() {
 	}, nil
 }
 
 // wire.go:
 
-var declaredProviders = wire.NewSet(app.NewPreview, wire.Bind(new(inbound.Preview), new(*app.Preview)), app.NewPlans, wire.Bind(new(inbound.PlanLister), new(*app.Plans)), wire.Bind(new(inbound.PlanSplitter), new(*app.Plans)))
+var familyInvoicesCatalog = feature.Module.Family("catalog")
 
-type nativeBranch struct {
-	build    func(cfg groot.Config) (*groot.Runtime, func(), error)
-	families []groot.ProviderFamily
+// The startup plan marks only constructors needed by enabled transports.
+// Wire may visit an inactive provider, but it never opens that resource.
+type providerPlan struct {
+	families                   []groot.ProviderFamily
+	snapshot                   config.Snapshot
+	useInvoicesPreview         bool
+	useInvoicesPlans           bool
+	useInvoicesCatalogMemory   bool
+	useInvoicesCatalogPostgres bool
+	choiceInvoicesCatalog      string
 }
 
-func selectBranch(cfg groot.Config, snapshot config.Snapshot) (nativeBranch, error) {
-	profile := groot.ActiveTransports(cfg)
-	selection0 := groot.ProviderSelection(snapshot, feature.Module.Families[0])
-	switch {
-	case (profile == groot.ProfileCombined) && selection0 == "memory":
-		return nativeBranch{buildVariant0, []groot.ProviderFamily{feature.Module.Families[0]}}, nil
-	case (profile == groot.ProfileCombined) && selection0 == "postgres":
-		return nativeBranch{buildVariant1, []groot.ProviderFamily{feature.Module.Families[0]}}, nil
-	case (profile == groot.ProfileHTTP) && selection0 == "memory":
-		return nativeBranch{buildVariant2, []groot.ProviderFamily{feature.Module.Families[0]}}, nil
-	case (profile == groot.ProfileHTTP) && selection0 == "postgres":
-		return nativeBranch{buildVariant3, []groot.ProviderFamily{feature.Module.Families[0]}}, nil
-	case (profile == groot.ProfileMCP) && selection0 == "memory":
-		return nativeBranch{buildVariant4, []groot.ProviderFamily{feature.Module.Families[0]}}, nil
-	case (profile == groot.ProfileMCP) && selection0 == "postgres":
-		return nativeBranch{buildVariant5, []groot.ProviderFamily{feature.Module.Families[0]}}, nil
-	case (profile == groot.ProfileNone):
-		return nativeBranch{buildVariant6, []groot.ProviderFamily{}}, nil
+func planProviders(cfg groot.Config, snapshot config.Snapshot) *providerPlan {
+	plan := &providerPlan{snapshot: snapshot}
+	if groot.ActiveTransports(cfg) != groot.ProfileNone {
+		plan.needInvoicesPlans()
 	}
-	return nativeBranch{}, errors.New("required provider selection is missing for the active transport profile")
+	if groot.ActiveTransports(cfg) != groot.ProfileNone {
+		plan.useInvoicesPreview = true
+	}
+	return plan
 }
+
+func (plan *providerPlan) needInvoicesPlans() {
+	if plan.useInvoicesPlans {
+		return
+	}
+	plan.useInvoicesPlans = true
+	plan.needInvoicesCatalog()
+}
+
+func (plan *providerPlan) needInvoicesCatalog() {
+	if plan.choiceInvoicesCatalog != "" {
+		return
+	}
+	plan.families = append(plan.families, familyInvoicesCatalog)
+	plan.choiceInvoicesCatalog = groot.ProviderSelection(plan.snapshot, familyInvoicesCatalog)
+	switch plan.choiceInvoicesCatalog {
+	case "memory":
+		plan.useInvoicesCatalogMemory = true
+	case "postgres":
+		plan.useInvoicesCatalogPostgres = true
+	}
+}
+
+func provideInvoicesPreview(plan *providerPlan) *app.Preview {
+	if !plan.useInvoicesPreview {
+		return nil
+	}
+	return app.NewPreview()
+}
+
+func provideInvoicesPlans(plan *providerPlan, depPlanStore outbound.PlanStore) *app.Plans {
+	if !plan.useInvoicesPlans {
+		return nil
+	}
+	return app.NewPlans(depPlanStore)
+}
+
+func provideInvoicesCatalogMemory(plan *providerPlan) *memory.Memory {
+	if !plan.useInvoicesCatalogMemory {
+		return nil
+	}
+	return memory.NewMemory()
+}
+
+func provideInvoicesCatalogPostgres(plan *providerPlan, depSnapshot config.Snapshot) (*adapter.Postgres, func(), error) {
+	if !plan.useInvoicesCatalogPostgres {
+		return nil, func() {}, nil
+	}
+	return adapter.NewPostgres(depSnapshot)
+}
+
+func selectInvoicesCatalog(plan *providerPlan, candidateInvoicesCatalogMemory *memory.Memory, candidateInvoicesCatalogPostgres *adapter.Postgres) outbound.PlanStore {
+	switch plan.choiceInvoicesCatalog {
+	case "memory":
+		return candidateInvoicesCatalogMemory
+	case "postgres":
+		return candidateInvoicesCatalogPostgres
+	}
+	return nil
+}
+
+var declaredProviders = wire.NewSet(groot.Settings, provideInvoicesPreview, wire.Bind(new(inbound.Preview), new(*app.Preview)), provideInvoicesPlans, wire.Bind(new(inbound.PlanLister), new(*app.Plans)), wire.Bind(new(inbound.PlanSplitter), new(*app.Plans)), provideInvoicesCatalogMemory,
+	provideInvoicesCatalogPostgres,
+	selectInvoicesCatalog,
+)
 
 func buildApp(cfg groot.Config) (*groot.Runtime, func(), error) {
 	configured, err := groot.ConfigureSelectedFamilies(cfg, []*config.Schema{feature.Config}, func(snapshot config.Snapshot) ([]groot.ProviderFamily, error) {
-		selected, err := selectBranch(cfg, snapshot)
-		return selected.families, err
-	}, feature.Module.Families[0])
+		return planProviders(cfg, snapshot).families, nil
+	}, familyInvoicesCatalog)
 	if err != nil {
 		return nil, nil, err
 	}
-	selected, err := selectBranch(configured, groot.Settings(configured))
-	if err != nil {
-		return nil, nil, err
-	}
-	rt, cleanup, err := selected.build(configured)
+	plan := planProviders(configured, groot.Settings(configured))
+	rt, cleanup, err := injectServices(configured, plan)
 	if err != nil {
 		return nil, nil, groot.BuildFailure()
 	}
 	return rt, cleanup, nil
 }
 
-func assemble(cfg groot.Config, settings config.Snapshot, dep0_1 inbound.PlanLister, dep0_2 inbound.Preview, dep0_3 inbound.PlanSplitter) (*groot.Runtime, error) {
+func assemble(cfg groot.Config, settings config.Snapshot, invoicesPlanLister inbound.PlanLister, invoicesPreview inbound.Preview, invoicesPlanSplitter inbound.PlanSplitter) (*groot.Runtime, error) {
 	rt, err := groot.New(cfg, feature.Catalog)
 	if err != nil {
 		return nil, err
 	}
-	httpapi.RegisterListPlans(rt.HTTP, dep0_1)
-	httpapi.RegisterPreview(rt.HTTP, dep0_2)
-	mcptools.RegisterPreviewPlan(rt.MCP, dep0_2, dep0_3)
-
-	if err := groot.AnnotateErrors(rt, "[{\"OperationID\":\"listPaymentPlans\",\"Method\":\"GET\",\"Path\":\"/v1/payment-plans\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503}]},{\"OperationID\":\"previewInvoice\",\"Method\":\"POST\",\"Path\":\"/v1/invoices/preview\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400}]},{\"OperationID\":\"preview_payment_plan\",\"Method\":\"\",\"Path\":\"\",\"Tool\":\"preview_payment_plan\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400},{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503},{\"code\":\"invoices.plan_unavailable\",\"kind\":\"invalid\",\"message\":\"Payment plan unavailable\",\"status\":400}]}]"); err != nil {
-		return nil, err
+	if groot.ActiveTransports(cfg)&groot.ProfileHTTP != 0 {
+		httpapi.RegisterListPlans(rt.HTTP, invoicesPlanLister)
+		httpapi.RegisterPreview(rt.HTTP, invoicesPreview)
 	}
-	return rt, nil
-}
-
-func assembleHTTP(cfg groot.Config, settings config.Snapshot, dep0_1 inbound.PlanLister, dep0_2 inbound.Preview) (*groot.Runtime, error) {
-	rt, err := groot.New(cfg, feature.Catalog)
-	if err != nil {
-		return nil, err
-	}
-	httpapi.RegisterListPlans(rt.HTTP, dep0_1)
-	httpapi.RegisterPreview(rt.HTTP, dep0_2)
-
-	if err := groot.AnnotateErrors(rt, "[{\"OperationID\":\"listPaymentPlans\",\"Method\":\"GET\",\"Path\":\"/v1/payment-plans\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503}]},{\"OperationID\":\"previewInvoice\",\"Method\":\"POST\",\"Path\":\"/v1/invoices/preview\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400}]},{\"OperationID\":\"preview_payment_plan\",\"Method\":\"\",\"Path\":\"\",\"Tool\":\"preview_payment_plan\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400},{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503},{\"code\":\"invoices.plan_unavailable\",\"kind\":\"invalid\",\"message\":\"Payment plan unavailable\",\"status\":400}]}]"); err != nil {
-		return nil, err
-	}
-	return rt, nil
-}
-
-func assembleMCP(cfg groot.Config, settings config.Snapshot, dep0_2 inbound.Preview, dep0_3 inbound.PlanSplitter) (*groot.Runtime, error) {
-	rt, err := groot.New(cfg, feature.Catalog)
-	if err != nil {
-		return nil, err
-	}
-	mcptools.RegisterPreviewPlan(rt.MCP, dep0_2, dep0_3)
-
-	if err := groot.AnnotateErrors(rt, "[{\"OperationID\":\"listPaymentPlans\",\"Method\":\"GET\",\"Path\":\"/v1/payment-plans\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503}]},{\"OperationID\":\"previewInvoice\",\"Method\":\"POST\",\"Path\":\"/v1/invoices/preview\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400}]},{\"OperationID\":\"preview_payment_plan\",\"Method\":\"\",\"Path\":\"\",\"Tool\":\"preview_payment_plan\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400},{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503},{\"code\":\"invoices.plan_unavailable\",\"kind\":\"invalid\",\"message\":\"Payment plan unavailable\",\"status\":400}]}]"); err != nil {
-		return nil, err
-	}
-	return rt, nil
-}
-
-func assembleNone(cfg groot.Config, settings config.Snapshot) (*groot.Runtime, error) {
-	rt, err := groot.New(cfg, feature.Catalog)
-	if err != nil {
-		return nil, err
+	if groot.ActiveTransports(cfg)&groot.ProfileMCP != 0 {
+		mcptools.RegisterPreviewPlan(rt.MCP, invoicesPreview, invoicesPlanSplitter)
 	}
 
 	if err := groot.AnnotateErrors(rt, "[{\"OperationID\":\"listPaymentPlans\",\"Method\":\"GET\",\"Path\":\"/v1/payment-plans\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503}]},{\"OperationID\":\"previewInvoice\",\"Method\":\"POST\",\"Path\":\"/v1/invoices/preview\",\"Tool\":\"\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400}]},{\"OperationID\":\"preview_payment_plan\",\"Method\":\"\",\"Path\":\"\",\"Tool\":\"preview_payment_plan\",\"Errors\":[{\"code\":\"invoices.invalid_line\",\"kind\":\"invalid\",\"message\":\"Invalid quantity or unit price\",\"status\":400},{\"code\":\"invoices.plan_store_unavailable\",\"kind\":\"unavailable\",\"message\":\"Payment plans temporarily unavailable\",\"status\":503},{\"code\":\"invoices.plan_unavailable\",\"kind\":\"invalid\",\"message\":\"Payment plan unavailable\",\"status\":400}]}]"); err != nil {

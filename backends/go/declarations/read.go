@@ -23,19 +23,22 @@ import (
 const runtimePath = "github.com/techsavvyash/groot/runtimes/go"
 
 type Module struct {
-	Name, Path    string
-	Providers     []Provider
-	Families      []Family
-	Registrations []Registration
-	Imports       []string
-	ImportSources map[string]token.Position
-	Exports       []Port
-	Source        token.Position
+	Name, Path        string
+	NamedFamilyLookup bool
+	Providers         []Provider
+	Families          []Family
+	Registrations     []Registration
+	Imports           []string
+	ImportSources     map[string]token.Position
+	Exports           []Port
+	Source            token.Position
 }
 
 type Provider struct {
 	Constructor, Package, Concrete, File string
 	Line, Column                         int
+	Cleanup, Fallible                    bool
+	ParameterCount                       int
 	Ports                                []Port
 	Dependencies                         []NativeDependency
 	OperationAliases                     map[string]string
@@ -140,6 +143,9 @@ func (src SourceReader) Read(dir string) ([]Module, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A service may still pin a runtime from before Module.Family.
+		lookup, _, _ := types.LookupFieldOrMethod(typ, false, nil, "Family")
+		_, m.NamedFamilyLookup = lookup.(*types.Func)
 		if app.Explicit {
 			if !slices.Contains(app.ModulePaths, m.Path) {
 				return nil, fmt.Errorf("%s: module %s is missing from bootstrap.Application.Modules", m.Source, m.Name)
@@ -166,10 +172,11 @@ func (src SourceReader) Read(dir string) ([]Module, error) {
 
 type reader struct {
 	*packages.Package
-	source SourceReader
-	root   string
-	seen   map[string]string
-	values map[types.Object]ast.Expr
+	source      SourceReader
+	root        string
+	seen        map[string]string
+	values      map[types.Object]ast.Expr
+	familySites map[string]familySite
 }
 
 func (r reader) pos(n ast.Node) token.Position {
@@ -371,6 +378,9 @@ func (r reader) constructor(provide *ast.CallExpr) (Provider, *types.Pointer, er
 	}
 	pos := r.pos(provide)
 	p = Provider{Constructor: ctor.Name(), Package: ctor.Pkg().Path(), Concrete: base.Obj().Name(), File: pos.Filename, Line: pos.Line, Column: pos.Column}
+	p.ParameterCount = ctor.Signature().Params().Len()
+	p.Fallible = types.Identical(res.At(res.Len()-1).Type(), types.Universe.Lookup("error").Type())
+	p.Cleanup = res.Len() == 3 || res.Len() == 2 && !p.Fallible
 	for param := range ctor.Signature().Params().Variables() {
 		input := types.Unalias(param.Type())
 		pointer, isPointer := input.(*types.Pointer)

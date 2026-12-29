@@ -58,6 +58,10 @@ Start the service with `GROOT_INVOICES__CATALOG__PROVIDER=postgres` and `GROOT_I
 
 Run `groot test` for the default memory tests. Set `GROOT_TEST_POSTGRES` to a read-only connection to a disposable Books database with the migration applied and exactly `[1, 3]` in its catalog to include PostgreSQL. Use `groot test --provider invoices/catalog=memory` for memory alone or `groot test --provider invoices/catalog=postgres` for PostgreSQL alone. The latter and `groot test --all-providers` require the test credential. Neither uses deployment credentials.
 
+## Package one catalog
+
+A plain `groot build` supports either catalog. Change the selector and restart the app to switch. Use `groot build --provider invoices/catalog=memory` or `groot build --provider invoices/catalog=postgres` to package a single choice. Review `dist/groot/providers.json` and run from `dist/app`. A conflicting YAML or environment value fails startup. The PostgreSQL build still requires the read-only DSN.
+
 ## Protect Books with Heimdall
 
 Run `groot access heimdall --json` to list five operation IDs. Review the mapping at `internal/bootstrap/heimdall.permissions.json` when you [connect a Heimdall client](https://groot.techsavvyash.dev/heimdall). The payment-plan tool also needs the invoice preview and plan splitter permissions. Refresh the contracts after enabling access.

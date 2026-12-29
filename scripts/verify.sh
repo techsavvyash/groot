@@ -79,11 +79,11 @@ if [[ -n ${GROOT_PG_BINDIR:-} || ${GROOT_VERIFY_POSTGRES:-} == 1 ]] || command -
   python3 tests/storage/generated.py
   (cd tests/storage/go && GOWORK=off python3 ../postgres.py -- go test -race -count=1 ./...)
   python3 tests/storage/cross.py --language both
-  python3 tests/books/parity.py --cli "$scratch/groot" --projects examples --postgres
+  python3 tests/books/parity.py --cli "$scratch/groot" --projects examples --fixed-providers --postgres
 else
   echo "PostgreSQL server tools unavailable. Set GROOT_PG_BINDIR or require them with GROOT_VERIFY_POSTGRES=1."
   python3 tests/heimdall/check.py --cli "$scratch/groot" --transport-options
-  python3 tests/books/parity.py --cli "$scratch/groot" --projects examples
+  python3 tests/books/parity.py --cli "$scratch/groot" --projects examples --fixed-providers
 fi
 
 for language in go typescript; do

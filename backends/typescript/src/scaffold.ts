@@ -292,7 +292,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
   const adapterGroups = fs.existsSync(moduleDir) ? fs.readdirSync(moduleDir, { withFileTypes: true })
     .filter(item => item.isDirectory()).flatMap(item => {
       const folder = path.join(moduleDir, item.name, "families")
-      return fs.existsSync(folder) ? fs.readdirSync(folder).filter(file => file.endsWith("-postgres-config.ts"))
+      return fs.existsSync(folder) ? fs.readdirSync(folder).filter(file => /^adapter-[a-z][a-z0-9-]*-postgres-config\.ts$/.test(file))
         .map(file => ({ feature: item.name, file })) : []
     }).sort((a, b) => a.feature.localeCompare(b.feature) || a.file.localeCompare(b.file)) : []
   const names = new Set<string>(); let scoped = false
@@ -323,34 +323,31 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
     }
   }
   for (const family of families) { const name = `${family.name.replaceAll("-", "_")}Provider`; if (names.has(name)) scoped = true; names.add(name) }
-  const configImports = configs
-    .map(
-      (feature, i) =>
-        `import { Settings as Group${i} } from "./modules/${feature}/config.js"`,
-    )
-    .join("\n")
-  const familyConfigImports = families
-    .map(
-      (family, i) =>
-        `import { Settings as FamilyGroup${i} } from "./modules/${family.feature}/families/${family.name}-config.js"`,
-    )
-    .join("\n")
-  const adapterConfigImports = adapterGroups.map(({ feature, file }, i) =>
-    `import { Settings as AdapterGroup${i} } from "./modules/${feature}/families/${file.slice(0, -3)}.js"`
-  ).join("\n")
-  const groupNames = [
-    ...configs.map((feature, i) => scoped ? `Config.namespace("${feature}", Group${i})` : `Group${i}`),
-    ...families.map((family, i) => scoped ? `Config.namespace("${family.feature}", FamilyGroup${i})` : `FamilyGroup${i}`),
-    ...adapterGroups.map(({ feature }, i) => scoped ? `Config.namespace("${feature}", AdapterGroup${i})` : `AdapterGroup${i}`),
+  // Use declaration identities for imports. Adding an unrelated module should
+  // not rename the other module schemas or family selectors.
+  const moduleSchema = (feature: string) => `${pascal(feature)}ModuleSchema`
+  const groups = [
+    ...configs.map(feature => ({ feature, name: moduleSchema(feature), file: "config" })),
+    ...families.map(({ feature, name }) => ({
+      feature, name: `${pascal(feature)}Family_${pascal(name)}`, file: `families/${name}-config`,
+    })),
+    ...adapterGroups.map(({ feature, file }) => ({
+      feature, name: `${pascal(feature)}Adapter_${pascal(file.replace(/^adapter-/, "").replace(/-postgres-config\.ts$/, ""))}`,
+      file: `families/${file.slice(0, -3)}`,
+    })),
   ]
+  const configImports = groups.map(({ feature, name, file }) =>
+    `import { Settings as ${name} } from "./modules/${feature}/${file}.js"`
+  ).join("\n")
+  const groupNames = groups.map(({ feature, name }) => scoped ? `Config.namespace("${feature}", ${name})` : name)
   const schema = groupNames.length
     ? `Config.combine(${groupNames.join(", ")})`
     : `Config.group("app", {})`
-  const scopedExports = configs.map((feature, i) => `export { Group${i} as ModuleSchema${i} }\nexport class ${pascal(feature)}Settings extends Context.Service<${pascal(feature)}Settings, Config.ConfigService<typeof Group${i}.fields>>()(${JSON.stringify(feature + "Settings")}) {}`).join("\n")
+  const scopedExports = configs.map(feature => `export { ${moduleSchema(feature)} }\nexport class ${pascal(feature)}Settings extends Context.Service<${pascal(feature)}Settings, Config.ConfigService<typeof ${moduleSchema(feature)}.fields>>()(${JSON.stringify(feature + "Settings")}) {}`).join("\n")
   generatedWrite(
     root,
     path.join(root, "src/settings.ts"),
-    `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\n${familyConfigImports}\n${adapterConfigImports}\nexport const Schema = ${schema}\n${scopedExports}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
+    `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\nexport const Schema = ${schema}\n${scopedExports}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
   )
 
   const adapterFile = path.join(root, ".groot-adapters.json")
@@ -417,10 +414,11 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
               `\nimport { ${pascal(a.name)} } from "./adapters/outbound/${a.name}.js"\nimport { ${a.port} } from "./ports/outbound/${a.portFile}.js"`,
           )
           .join("") +
+        (featureFamilies.length ? '\nimport { Config } from "@groot/typescript-runtime"\nimport { Settings } from "../../settings.js"' : "") +
         featureFamilies
           .map(
             (f) =>
-              `\nimport { Config } from "@groot/typescript-runtime"\nimport { Settings } from "../../settings.js"\n${f.ports.map((p) => `import { ${p.symbol} } from "./ports/outbound/${p.file}.js"`).join("\n")}\n${f.candidates.map((c) => `import { ${pascal(c)} } from "./adapters/outbound/${c}.js"`).join("\n")}`,
+              `\n${f.ports.map((p) => `import { ${p.symbol} } from "./ports/outbound/${p.file}.js"`).join("\n")}\n${f.candidates.map((c) => `import { ${pascal(c)} } from "./adapters/outbound/${c}.js"`).join("\n")}`,
           )
           .join("") + bindings.map(b => `\nimport { ${b.port} } from "./ports/inbound/${b.portFile}.js"${services.some(s => `${pascal(s.name)}Service` === b.implementation) ? "" : `\nimport { ${b.implementation} } from "./app/${b.implementationFile}.js"`}`).join("")
       const declarations = services
@@ -504,25 +502,24 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
       )
     }
   }
+  const portName = (feature: string, direction: string, symbol: string) =>
+    `${pascal(feature)}${pascal(direction)}_${symbol}`
+  const inbound = (item: Item, symbol = pascal(item.name)) => portName(item.feature, "inbound", symbol)
+  const operationNames = items.map(item =>
+    `${pascal(item.feature)}${(item.transport ?? (item.http ? "http" : "mcp")).toUpperCase()}_${pascal(item.name)}`)
+  const rootImports = new Map<string, string>()
   const imports = items
-    .flatMap((x, i) => {
-      const symbols = x.uses ?? [pascal(x.name)]
-      return symbols.map((symbol, j) => {
-        const service = items.find(
-          (item) =>
-            item.feature === x.feature &&
-            !item.uses &&
-            pascal(item.name) === symbol,
-        )
-        const slugName =
-          service?.name ??
-          symbol.replace(
-            /[A-Z]/g,
-            (ch, index) => (index ? "-" : "") + ch.toLowerCase(),
-          )
-        return `import { ${symbol} as Port${i}_${j} } from "./modules/${x.feature}/ports/inbound/${slugName}.js"`
-      })
-    })
+    .flatMap(item => (item.uses ?? [pascal(item.name)]).flatMap(symbol => {
+      const id = `port:${item.feature}/inbound/${symbol}`
+      if (rootImports.has(id)) return []
+      const name = inbound(item, symbol)
+      rootImports.set(id, name)
+      const service = items.find(other =>
+        other.feature === item.feature && !other.uses && pascal(other.name) === symbol)
+      const slugName = service?.name ?? symbol.replace(/[A-Z]/g,
+        (ch, index) => (index ? "-" : "") + ch.toLowerCase())
+      return [`import { ${symbol} as ${name} } from "./modules/${item.feature}/ports/inbound/${slugName}.js"`]
+    }))
     .join("\n")
   const handlerSchemas = items.map(item => {
     if (!item.uses) return undefined
@@ -537,11 +534,11 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
   })
   const contractImports = items.flatMap((item, i) => {
     const schema = handlerSchemas[i]; if (!schema) return []
-    return [`import { Input as Input${i}, Output as Output${i}${schema.metadata ? `, Metadata as Metadata${i}` : ""} } from "./modules/${item.feature}/adapters/inbound/${schema.transport}/${item.name}.js"`]
+    return [`import { Input as Input${operationNames[i]}, Output as Output${operationNames[i]}${schema.metadata ? `, Metadata as Metadata${operationNames[i]}` : ""} } from "./modules/${item.feature}/adapters/inbound/${schema.transport}/${item.name}.js"`]
   }).join("\n")
-  const resolvedMetadata = handlerSchemas.map((schema, i) => schema?.metadata ? `  const ResolvedMetadata${i} = ${items[i]![schema.transport]} && options.${schema.transport} ? yield* Config.resolveTransportMetadata(store.service, Metadata${i}) : {}` : "").filter(Boolean).join("\n")
+  const resolvedMetadata = handlerSchemas.map((schema, i) => schema?.metadata ? `  const ResolvedMetadata${operationNames[i]} = ${items[i]![schema.transport]} && options.${schema.transport} ? yield* Config.resolveTransportMetadata(store.service, Metadata${operationNames[i]}) : {}` : "").filter(Boolean).join("\n")
   const transportChecks = items.map((item, i) => {
-    const metadata = handlerSchemas[i]?.metadata ? `ResolvedMetadata${i}` : "{}"
+    const metadata = handlerSchemas[i]?.metadata ? `ResolvedMetadata${operationNames[i]}` : "{}"
     const defaultPath = JSON.stringify(`/v1/${item.feature}/${item.name}`)
     const defaultTool = JSON.stringify(`${item.feature}_${item.name}`.replaceAll("-", "_"))
     return `  if (${item.http} && options.http) registerTransport("http", (${metadata} as {method?: string}).method ?? "POST", (${metadata} as {path?: string}).path ?? ${defaultPath})\n  if (${item.mcp} && options.mcp) registerTransport("mcp", "", (${metadata} as {toolName?: string}).toolName ?? ${defaultTool})`
@@ -552,7 +549,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
       const transport = x.transport ?? (x.http ? "http" : "mcp")
       if (!x.controller)
         return [
-          `import { handle as Handler${i}, declaredErrors as Declared${i} } from "./modules/${x.feature}/adapters/inbound/${transport}/${x.name}.js"`,
+          `import { handle as Handler${operationNames[i]}, declaredErrors as Declared${operationNames[i]} } from "./modules/${x.feature}/adapters/inbound/${transport}/${x.name}.js"`,
         ]
       const file = x.controller.replace(
         /[A-Z]/g,
@@ -561,7 +558,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
       const symbol = pascal(x.name)
       const member = symbol[0]!.toLowerCase() + symbol.slice(1)
       return [
-        `import { ${member} as Handler${i}, ${member}Errors as Declared${i} } from "./modules/${x.feature}/adapters/inbound/${transport}/${file}.controller.js"`,
+        `import { ${member} as Handler${operationNames[i]}, ${member}Errors as Declared${operationNames[i]} } from "./modules/${x.feature}/adapters/inbound/${transport}/${file}.controller.js"`,
       ]
     })
     .join("\n")
@@ -577,21 +574,21 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
   const errorChecks = items
     .map((item, i) =>
       item.uses
-        ? `  Fault.declare(${errorFeatures.includes(item.feature) ? `Errors${pascal(item.feature)}` : "[]"}, ${handlerSchemas[i]?.metadata ? `(Metadata${i} as { declaredErrors?: readonly string[] }).declaredErrors ?? Declared${i}` : `Declared${i}`})`
+        ? `  Fault.declare(${errorFeatures.includes(item.feature) ? `Errors${pascal(item.feature)}` : "[]"}, ${handlerSchemas[i]?.metadata ? `(Metadata${operationNames[i]} as { declaredErrors?: readonly string[] }).declaredErrors ?? Declared${operationNames[i]}` : `Declared${operationNames[i]}`})`
         : "",
     )
     .filter(Boolean)
     .join("\n")
   const moduleImports = features
     .map(
-      (x, i) =>
-        `import { Module as Module${i} } from "./modules/${x}/module.js"`,
+      x =>
+        `import { Module as ${pascal(x)}Module } from "./modules/${x}/module.js"`,
     )
     .join("\n")
   const nativeBootstrap = fs.existsSync(path.join(root, "src/bootstrap/application.ts"))
-  const layers = features.map((_, i) => `Module${i}`).join(", ")
-  const scopedImports = configs.map((feature, i) => `${pascal(feature)}Settings, ModuleSchema${i}`).join(", ")
-  const scopedLayers = configs.map((feature, i) => `Layer.succeed(${pascal(feature)}Settings, Config.scope(store.service, ModuleSchema${i}${scoped ? `, "${feature}"` : ""}))`).join(", ")
+  const layers = features.map(x => `${pascal(x)}Module`).join(", ")
+  const scopedImports = configs.map(feature => `${pascal(feature)}Settings, ${moduleSchema(feature)}`).join(", ")
+  const scopedLayers = configs.map(feature => `Layer.succeed(${pascal(feature)}Settings, Config.scope(store.service, ${moduleSchema(feature)}${scoped ? `, "${feature}"` : ""}))`).join(", ")
 
   let dependencyImports = "",
     dependencies = "",
@@ -635,7 +632,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
         }
         {
           const projection = model(root, program),
-            imports = new Map<string, string>()
+            imports = new Map(rootImports)
           const diagnostics = projection.diagnostics.filter(d => d.severity === "error")
           if (diagnostics.length) throw new Error(diagnostics.map(d => d.message).join("\n"))
           function alias(portId: string): string {
@@ -664,7 +661,7 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
               )
             if (!file)
               throw new Error(`cannot locate dependency port ${portId}`)
-            const name = `Dependency${imports.size}`
+            const name = portName(feature, direction, symbol)
             imports.set(portId, name)
             dependencyImports += `import { ${symbol} as ${name} } from "./modules/${feature}/ports/${direction}/${file.slice(0, -3)}.js"\n`
             return name
@@ -694,9 +691,9 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
     }
   if (hasRoots && !canPrune && (checkingWire || validatingWire)) throw new Error(pruningFailure)
   const rootPorts = items
-    .flatMap((x, i) => {
+    .flatMap(x => {
       const tags = (x.uses ?? [pascal(x.name)])
-        .map((_, j) => `Port${i}_${j}`)
+        .map(symbol => inbound(x, symbol))
         .join(", ")
       return [
         `...(${x.http} && options.http || ${x.mcp} && options.mcp ? [${tags}] : [])`,
@@ -709,12 +706,12 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
 
   const pruneCheck = hasRoots && !canPrune ? `  yield* Effect.fail(new Error("Cannot safely determine reachable providers; install dependencies and run groot wire"))` : ""
   const pinned = `pinned`
-  const pinnedContext = configs.reduce((context, feature, i) => `Context.add(${context}, ${pascal(feature)}Settings, Config.scope(${pinned}, ModuleSchema${i}${scoped ? `, "${feature}"` : ""}))`, `Context.add(context, Settings, ${pinned})`)
+  const pinnedContext = configs.reduce((context, feature) => `Context.add(${context}, ${pascal(feature)}Settings, Config.scope(${pinned}, ${moduleSchema(feature)}${scoped ? `, "${feature}"` : ""}))`, `Context.add(context, Settings, ${pinned})`)
   const entries = items
     .map((x, i) => {
       const effect = x.uses
-        ? `Effect.gen(function* () { ${x.uses.map((_, j) => `const service${j} = yield* Port${i}_${j};`).join(" ")} return yield* Handler${i}(${x.uses.map((_, j) => `service${j}`).join(", ")}, value) })`
-        : !x.http && !x.mcp ? `Effect.as(Port${i}_0, "")` : `Effect.flatMap(Port${i}_0, service => service.execute(value))`
+        ? `Effect.gen(function* () { ${[...new Set(x.uses)].map(symbol => `const service${symbol} = yield* ${inbound(x, symbol)};`).join(" ")} return yield* Handler${operationNames[i]}(${x.uses.map(symbol => `service${symbol}`).join(", ")}, value) })`
+        : !x.http && !x.mcp ? `Effect.as(${inbound(x)}, "")` : `Effect.flatMap(${inbound(x)}, service => service.execute(value))`
       const dependencyIds = x.uses ? [...new Set(x.uses.map(symbol => {
         const direct = items.find(item => item.feature === x.feature && !item.uses && pascal(item.name) === symbol)
         const binding = portBindings.find(b => b.feature === x.feature && b.port === symbol)
@@ -724,9 +721,9 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
         return `operation:${x.feature}/${target.name}`
       }))] : []
       const schema = handlerSchemas[i]
-      const contract = schema ? `contract: { input: Input${i}, output: Output${i}${schema.metadata ? `, ...ResolvedMetadata${i}` : ""} }, ` : ""
-      const declared = schema?.metadata ? `(Metadata${i} as { declaredErrors?: readonly string[] }).declaredErrors ?? Declared${i}` : `Declared${i}`
-      const input = schema && x.uses ? `Parameters<typeof Handler${i}>[${x.uses.length}]` : "string"
+      const contract = schema ? `contract: { input: Input${operationNames[i]}, output: Output${operationNames[i]}${schema.metadata ? `, ...ResolvedMetadata${operationNames[i]}` : ""} }, ` : ""
+      const declared = schema?.metadata ? `(Metadata${operationNames[i]} as { declaredErrors?: readonly string[] }).declaredErrors ?? Declared${operationNames[i]}` : `Declared${operationNames[i]}`
+      const input = schema && x.uses ? `Parameters<typeof Handler${operationNames[i]}>[${x.uses.length}]` : "string"
       return `  { feature: "${x.feature}", name: "${x.name}", http: ${x.http} && options.http, mcp: ${x.mcp} && options.mcp, ${contract}${x.uses ? `dependencies: ${JSON.stringify(dependencyIds)}, faults: ${errorFeatures.includes(x.feature) ? `Errors${pascal(x.feature)}` : "[]"}, declaredErrors: ${declared}, ` : ""}execute: (value: ${input}) => Effect.flatMap(store.service.pin, pinned => Effect.provide(${effect}, ${pinnedContext})) }`
     })
     .join(",\n")

@@ -126,7 +126,7 @@ postgres:
 
 Declare `payments.storage.provider` as a startup-only selector whose valid values come from the [repository family](providers.md). An environment override such as `GROOT_PAYMENTS__STORAGE__PROVIDER=memory` changes the next startup. Only the Postgres branch requires its connection secret. An invalid name or missing active credential must fail before acquiring resources. No automatic fallback to an empty memory store.
 
-Switching deployment configuration changes which provider the binary constructs. Moving stored data, verifying consistency and rolling back remain separate operational work.
+A plain build routes each family through its startup selector. To ship a single choice, [fix the provider at build time](providers.md#fix-a-provider-at-build-time) with `groot build --provider payments/repository=postgres`. A conflicting deployment value fails startup. Moving stored data, verifying consistency and rolling back remain separate operational work.
 
 ## Read and update business policy
 

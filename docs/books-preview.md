@@ -201,6 +201,18 @@ Give the application a separate role with schema access and `SELECT` on `invoice
 GROOT_INVOICES__CATALOG__PROVIDER=postgres groot run
 ```
 
+### Package a single catalog
+
+In either project, `groot build` lets the same artifact use memory or PostgreSQL at startup. A config change takes effect on restart. To distribute only the memory implementation, run the following commands with the current CLI from `main`.
+
+```sh
+groot build --provider invoices/catalog=memory
+groot doctor
+cat dist/groot/providers.json
+```
+
+For PostgreSQL, use `groot build --provider invoices/catalog=postgres`. Start the app from `dist/app` with the read-only DSN. Its selector already defaults to PostgreSQL. Omit or update the memory setting if mounting the example's configuration directory. See [fixed provider builds](providers.md#fix-a-provider-at-build-time) for multiple families and mixed deployments.
+
 ### Test each provider
 
 For a database-free run, use `groot test --provider invoices/catalog=memory`. To test PostgreSQL, supply `GROOT_TEST_POSTGRES` with a read-only connection to a disposable database seeded with exactly `[1, 3]`. Run the following before editing that catalog.

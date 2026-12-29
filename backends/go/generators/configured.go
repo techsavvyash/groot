@@ -1,7 +1,6 @@
 package scaffold
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,219 +8,391 @@ import (
 	"github.com/techsavvyash/groot/backends/go/declarations"
 )
 
-const maxProviderVariants = 64
+// The Wire graph contains one vertex per constructor. The startup plan marks
+// reachable vertices before Wire opens a resource. A family selects an edge,
+// never a copy of the graph. This also keeps shared dependencies shared.
+type providerGraph struct {
+	aliases   map[string]string
+	imports   *strings.Builder
+	providers []*plannedProvider
+	families  []familyBinding
+	owner     map[declarations.NativeDependency]string
+	symbols   map[string]bool
+}
+
+type plannedProvider struct {
+	declarations.Provider
+	symbol  string
+	wrapped bool
+	regular bool
+}
 
 type familyBinding struct {
 	declarations.Family
-	expression string
+	symbol, expression string
+	choices            []*plannedProvider
 }
 
-type nativeBranch struct {
-	profile   *injectorProfile
-	variant   []declarations.Candidate
-	active    []int
-	condition string
+func portType(p declarations.Port) declarations.NativeDependency {
+	return declarations.NativeDependency{Package: p.Package, Name: p.Name}
 }
 
-func configuredProviders(path string, features []string, modules []declarations.Module, aliases map[string]string, imports *strings.Builder, profiles []*injectorProfile) (string, error) {
-	fmt.Fprintf(imports, "grootConfig %q\n", runtimeModule+"/config")
-	fmt.Fprintf(imports, "grootErrors %q\n", "errors")
-	var groups, families strings.Builder
-	for _, feature := range features {
-		name := providerAlias(path+"/internal/"+feature, aliases, imports)
-		fmt.Fprintf(&groups, "%s.Config,", name)
+func concreteType(p declarations.Provider) declarations.NativeDependency {
+	return declarations.NativeDependency{Package: p.Package, Name: p.Concrete, Pointer: true}
+}
+
+func (g *providerGraph) native(t declarations.NativeDependency) string {
+	pkg := providerAlias(t.Package, g.aliases, g.imports)
+	if t.Pointer {
+		pkg = "*" + pkg
 	}
-	var bindings []familyBinding
-	regular := false
-	for _, module := range modules {
-		regular = regular || len(module.Providers) > 0
-		for index, family := range module.Families {
-			name := providerAlias(module.Path, aliases, imports)
-			expr := fmt.Sprintf("%s.Module.Families[%d]", name, index)
-			fmt.Fprintf(&families, ",%s", expr)
-			family.Candidates = slices.Clone(family.Candidates)
-			slices.SortFunc(family.Candidates, func(left, right declarations.Candidate) int {
-				return strings.Compare(left.Name, right.Name)
-			})
-			bindings = append(bindings, familyBinding{Family: family, expression: expr})
+	return pkg + "." + t.Name
+}
+
+func (g *providerGraph) symbol(name string) string {
+	id := name
+	for g.symbols[id] {
+		id += "Provider"
+	}
+	g.symbols[id] = true
+	return id
+}
+
+func (g *providerGraph) collect(modules []declarations.Module) error {
+	constructors := map[string]*plannedProvider{}
+	concrete := map[declarations.NativeDependency]*plannedProvider{}
+	add := func(label string, p declarations.Provider, regular bool) *plannedProvider {
+		key := p.Package + "." + p.Constructor
+		if existing := constructors[key]; existing != nil {
+			return existing
+		}
+		node := &plannedProvider{Provider: p, symbol: g.symbol(label), regular: regular}
+		constructors[key] = node
+		g.providers = append(g.providers, node)
+		id := concreteType(p)
+		if prior := concrete[id]; prior != nil {
+			// Distinct constructors may return the same native type. Give
+			// their outputs distinct Wire keys without wrapping the port.
+			node.wrapped = true
+			if !prior.regular {
+				prior.wrapped = true
+				delete(g.owner, id)
+			}
+		} else {
+			concrete[id] = node
+			g.owner[id] = node.symbol
+		}
+		if regular {
+			for _, port := range p.Ports {
+				g.owner[portType(port)] = node.symbol
+			}
+		}
+		return node
+	}
+	for _, m := range modules {
+		for _, p := range m.Providers {
+			if prior := concrete[concreteType(p)]; prior != nil && prior.Constructor != p.Constructor {
+				return fmt.Errorf("%s: constructors %s and %s both provide *%s", p.Package, prior.Constructor, p.Constructor, p.Concrete)
+			}
+			add(title(m.Name)+strings.TrimPrefix(p.Constructor, "New"), p, true)
 		}
 	}
-	variants, err := providerVariants(bindings)
-	if err != nil {
+	for _, m := range modules {
+		order := make([]int, len(m.Families))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortFunc(order, func(a, b int) int { return strings.Compare(m.Families[a].Name, m.Families[b].Name) })
+		for _, i := range order {
+			f := m.Families[i]
+			f.Candidates = slices.Clone(f.Candidates)
+			slices.SortFunc(f.Candidates, func(a, b declarations.Candidate) int { return strings.Compare(a.Name, b.Name) })
+			pkg := providerAlias(m.Path, g.aliases, g.imports)
+			ref := fmt.Sprintf("%s.Module.Family(%q)", pkg, f.Name)
+			if !m.NamedFamilyLookup {
+				ref = fmt.Sprintf("%s.Module.Families[%d]", pkg, i)
+			}
+			binding := familyBinding{Family: f, symbol: g.symbol(title(m.Name) + title(f.Name)), expression: ref}
+			for _, port := range f.Ports {
+				g.owner[portType(port)] = binding.symbol
+			}
+			for _, c := range f.Candidates {
+				binding.choices = append(binding.choices, add(binding.symbol+title(c.Name), c.Provider, false))
+			}
+			g.families = append(g.families, binding)
+		}
+	}
+	for _, p := range g.providers {
+		if p.ParameterCount != len(p.Dependencies) {
+			return fmt.Errorf("%s.%s: use named constructor inputs for a declared provider", p.Package, p.Constructor)
+		}
+	}
+	return nil
+}
+
+func plannedProviders(path string, features []string, modules []declarations.Module, aliases map[string]string, imports *strings.Builder, profiles []*injectorProfile) (string, error) {
+	var groups, code, set strings.Builder
+	aliases[runtimeModule] = "groot"
+	if len(features) > 0 {
+		sourceAlias(runtimeModule+"/config", "grootConfig", aliases, imports)
+		set.WriteString("groot.Settings,\n")
+		for _, feature := range features {
+			fmt.Fprintf(&groups, "%s.Config,", providerAlias(path+"/internal/"+feature, aliases, imports))
+		}
+	}
+	g := providerGraph{aliases: aliases, imports: imports, owner: map[declarations.NativeDependency]string{}, symbols: map[string]bool{}}
+	if err := g.collect(modules); err != nil {
 		return "", err
 	}
-	branches := buildBranches(modules, bindings, profiles, variants)
-
-	var code strings.Builder
-	if regular {
-		code.WriteString(providerSet(modules, aliases, imports))
+	g.writePlan(&code, profiles)
+	for _, p := range g.providers {
+		g.writeConstructor(&code, &set, p)
 	}
-	const signature = "(cfg groot.Config)(*groot.Runtime,func(),error)"
-	fmt.Fprintln(&code, "type nativeBranch struct{ build func"+signature+"; families []groot.ProviderFamily }")
-	fmt.Fprintln(&code, "func selectBranch(cfg groot.Config,snapshot grootConfig.Snapshot)(nativeBranch,error){")
-	fmt.Fprintln(&code, "profile:=groot.ActiveTransports(cfg)")
-	used := map[int]bool{}
-	for _, branch := range branches {
-		for _, active := range branch.active {
-			used[active] = true
-		}
+	for _, f := range g.families {
+		g.writeFamily(&code, &set, f)
 	}
-	for index, binding := range bindings {
-		if used[index] {
-			fmt.Fprintf(&code, "selection%d:=groot.ProviderSelection(snapshot,%s)\n", index, binding.expression)
-		}
-	}
-	fmt.Fprintln(&code, "switch{")
-	for index, branch := range branches {
-		fmt.Fprintf(&code, "case %s: return nativeBranch{buildVariant%d, []groot.ProviderFamily{", branch.condition, index)
-		for _, active := range branch.active {
-			fmt.Fprintf(&code, "%s,", bindings[active].expression)
-		}
-		fmt.Fprintln(&code, "}},nil")
-	}
-	fmt.Fprintln(&code, "}")
-	fmt.Fprintln(&code, "return nativeBranch{},grootErrors.New(\"required provider selection is missing for the active transport profile\")\n}")
-
-	fmt.Fprintln(&code, "func buildApp"+signature+"{")
-	fmt.Fprintf(&code, "configured, err:=groot.ConfigureSelectedFamilies(cfg,[]*grootConfig.Schema{%s},func(snapshot grootConfig.Snapshot)([]groot.ProviderFamily,error){selected,err:=selectBranch(cfg,snapshot);return selected.families,err}%s)\n", groups.String(), families.String())
-	fmt.Fprintln(&code, "if err!=nil{return nil,nil,err}")
-	fmt.Fprintln(&code, "selected,err:=selectBranch(configured,groot.Settings(configured))\nif err!=nil{return nil,nil,err}")
-	fmt.Fprintln(&code, "rt,cleanup,err:=selected.build(configured)\nif err!=nil{return nil,nil,groot.BuildFailure()}\nreturn rt,cleanup,nil\n}")
-
-	for index, branch := range branches {
-		fmt.Fprintf(&code, "func buildVariant%d%s{\n", index, signature)
-		fmt.Fprintf(&code, "wire.Build(%swire.NewSet(groot.Settings,\n", branch.profile.providers.String())
-		if regular {
-			fmt.Fprintln(&code, "declaredProviders,")
-		}
-		seen := make(map[string]bool)
-		for _, active := range branch.active {
-			candidate := branch.variant[active]
-			constructor := candidate.Package + "." + candidate.Constructor
-			writeProvider(&code, candidate.Provider, aliases, imports, !seen[constructor])
-			seen[constructor] = true
-		}
-		fmt.Fprintf(&code, "),%s)\nreturn nil,nil,nil\n}\n", branch.profile.assembler)
-	}
+	fmt.Fprintln(&code, "var declaredProviders=wire.NewSet(\n"+set.String()+")")
+	g.writeBuild(&code, groups.String(), profiles)
 	return code.String(), nil
 }
 
-func buildBranches(modules []declarations.Module, families []familyBinding, profiles []*injectorProfile, variants [][]declarations.Candidate) []nativeBranch {
-	var branches []nativeBranch
+func (g *providerGraph) writeBuild(code *strings.Builder, groups string, profiles []*injectorProfile) {
+	const signature = "(*groot.Runtime,func(),error)"
+	fmt.Fprintln(code, "func buildApp(cfg groot.Config)"+signature+"{")
+	if groups == "" {
+		fmt.Fprintln(code, "return injectServices(cfg,planProviders(cfg))")
+	} else {
+		if len(g.families) == 0 {
+			fmt.Fprintf(code, "configured,err:=groot.Configure(cfg,%s)\n", groups)
+		} else {
+			fmt.Fprintf(code, "configured,err:=groot.ConfigureSelectedFamilies(cfg,[]*grootConfig.Schema{%s},func(snapshot grootConfig.Snapshot)([]groot.ProviderFamily,error){return planProviders(cfg,snapshot).families,nil}", groups)
+			for _, f := range g.families {
+				fmt.Fprintf(code, ",family%s", f.symbol)
+			}
+			fmt.Fprintln(code, ")")
+		}
+		fmt.Fprintln(code, "if err!=nil{return nil,nil,err}")
+		if len(g.families) == 0 {
+			fmt.Fprintln(code, "plan:=planProviders(configured)")
+		} else {
+			fmt.Fprintln(code, "plan:=planProviders(configured,groot.Settings(configured))")
+		}
+		if len(profiles) > 1 {
+			fmt.Fprintln(code, "var rt *groot.Runtime;var cleanup func()\nswitch groot.ActiveTransports(configured){")
+			for _, profile := range profiles {
+				fmt.Fprintf(code, "case %s:rt,cleanup,err=inject%s(configured,plan)\n", strings.Join(profile.profiles, ","), profile.name)
+			}
+			fmt.Fprintln(code, "}")
+		} else {
+			fmt.Fprintln(code, "rt,cleanup,err:=injectServices(configured,plan)")
+		}
+		fmt.Fprintln(code, "if err!=nil{return nil,nil,groot.BuildFailure()}\nreturn rt,cleanup,nil")
+	}
+	fmt.Fprintln(code, "}")
 	for _, profile := range profiles {
-		seen := make(map[string]bool)
-		for _, variant := range variants {
-			active := activeFamilies(modules, families, profile, variant)
-			conditions := make([]string, 0, len(active)+1)
-			profileMatches := make([]string, 0, len(profile.profiles))
-			for _, name := range profile.profiles {
-				profileMatches = append(profileMatches, "profile=="+name)
-			}
-			conditions = append(conditions, "("+strings.Join(profileMatches, "||")+")")
-			for _, index := range active {
-				conditions = append(conditions, fmt.Sprintf("selection%d==%q", index, variant[index].Name))
-			}
-			condition := strings.Join(conditions, "&&")
-			if !seen[condition] {
-				seen[condition] = true
-				branches = append(branches, nativeBranch{profile: profile, variant: variant, active: active, condition: condition})
-			}
+		name := "Services"
+		if len(profiles) > 1 {
+			name = profile.name
 		}
+		fmt.Fprintf(code, "func inject%s(cfg groot.Config,plan *providerPlan)%s{wire.Build(%sdeclaredProviders,%s); return nil,nil,nil}\n", name, signature, profile.providers.String(), profile.assembler)
 	}
-	return branches
 }
 
-func activeFamilies(modules []declarations.Module, families []familyBinding, profile *injectorProfile, variant []declarations.Candidate) []int {
-	if profile.legacy {
-		active := make([]int, len(families))
-		for i := range active {
-			active[i] = i
-		}
-		return active
+func (g *providerGraph) writePlan(code *strings.Builder, profiles []*injectorProfile) {
+	for _, f := range g.families {
+		fmt.Fprintf(code, "var family%s = %s\n", f.symbol, f.expression)
 	}
-	typedProviders := make(map[declarations.NativeDependency]declarations.Provider)
-	familyIndex := make(map[declarations.NativeDependency]int)
-	bind := func(p declarations.Provider) {
-		typedProviders[declarations.NativeDependency{Package: p.Package, Name: p.Concrete, Pointer: true}] = p
-		for _, port := range p.Ports {
-			typedProviders[declarations.NativeDependency{Package: port.Package, Name: port.Name}] = p
-		}
+	fmt.Fprintln(code, "// The startup plan marks only constructors needed by enabled transports.")
+	fmt.Fprintln(code, "// Wire may visit an inactive provider, but it never opens that resource.")
+	fmt.Fprintln(code, "type providerPlan struct {")
+	if len(g.families) > 0 {
+		fmt.Fprintln(code, "families []groot.ProviderFamily\nsnapshot grootConfig.Snapshot")
 	}
-	for _, module := range modules {
-		for _, provider := range module.Providers {
-			bind(provider)
-		}
+	for _, p := range g.providers {
+		fmt.Fprintf(code, "use%s bool\n", p.symbol)
 	}
-	for index, family := range families {
-		chosen := variant[index]
-		familyIndex[declarations.NativeDependency{Package: chosen.Package, Name: chosen.Concrete, Pointer: true}] = index
-		for _, port := range family.Ports {
-			familyIndex[declarations.NativeDependency{Package: port.Package, Name: port.Name}] = index
-		}
+	for _, f := range g.families {
+		fmt.Fprintf(code, "choice%s string\n", f.symbol)
 	}
-	visited := make(map[declarations.NativeDependency]bool)
-	active := make(map[int]bool)
-	var visit func(declarations.NativeDependency)
-	visit = func(dep declarations.NativeDependency) {
-		if visited[dep] {
-			return
-		}
-		visited[dep] = true
-		provider := typedProviders[dep]
-		if index, found := familyIndex[dep]; found {
-			active[index] = true
-			provider = variant[index].Provider
-		}
-		for _, input := range provider.Dependencies {
-			visit(input)
+	fmt.Fprintln(code, "}")
+	if len(g.families) == 0 {
+		fmt.Fprintln(code, "func planProviders(cfg groot.Config)*providerPlan{plan:=&providerPlan{}")
+	} else {
+		fmt.Fprintln(code, "func planProviders(cfg groot.Config,snapshot grootConfig.Snapshot)*providerPlan{plan:=&providerPlan{snapshot:snapshot}")
+	}
+	needs := map[string][]string{}
+	for _, p := range g.providers {
+		for _, dep := range p.Dependencies {
+			if owner := g.owner[dep]; owner != "" && !slices.Contains(needs[p.symbol], owner) {
+				needs[p.symbol] = append(needs[p.symbol], owner)
+			}
 		}
 	}
-	for _, port := range profile.roots {
-		visit(declarations.NativeDependency{Package: port.Package, Name: port.Name})
-	}
-	result := make([]int, 0, len(active))
-	for index := range families {
-		if active[index] {
-			result = append(result, index)
+	// Mark a leaf directly; only shared subgraphs need a traversal method.
+	mark := map[string]string{}
+	for _, p := range g.providers {
+		mark[p.symbol] = "plan.use" + p.symbol + "=true"
+		if len(needs[p.symbol]) > 0 {
+			mark[p.symbol] = "plan.need" + p.symbol + "()"
 		}
 	}
-	return result
+	for _, f := range g.families {
+		mark[f.symbol] = "plan.need" + f.symbol + "()"
+	}
+	// Legacy provider sets are opaque. Preserve their transport boundary and
+	// let Wire prune providers they do not depend on.
+	for _, profile := range profiles {
+		if profile.legacy {
+			fmt.Fprintf(code, "switch groot.ActiveTransports(cfg){case %s:\n", strings.Join(profile.profiles, ","))
+			for _, p := range g.providers {
+				if p.regular {
+					fmt.Fprintln(code, mark[p.symbol])
+				}
+			}
+			for _, f := range g.families {
+				fmt.Fprintln(code, mark[f.symbol])
+			}
+			fmt.Fprintln(code, "}")
+		}
+	}
+	g.writeRoots(code, profiles[0], mark)
+	fmt.Fprintln(code, "return plan\n}")
+	for _, p := range g.providers {
+		if len(needs[p.symbol]) == 0 {
+			continue
+		}
+		fmt.Fprintf(code, "func(plan *providerPlan) need%s(){if plan.use%s{return};plan.use%s=true\n", p.symbol, p.symbol, p.symbol)
+		for _, dep := range needs[p.symbol] {
+			fmt.Fprintln(code, mark[dep])
+		}
+		fmt.Fprintln(code, "}")
+	}
+	for _, f := range g.families {
+		fmt.Fprintf(code, "func(plan *providerPlan) need%s(){if plan.choice%s!=\"\"{return}\n", f.symbol, f.symbol)
+		fmt.Fprintf(code, "plan.families=append(plan.families,family%s)\n", f.symbol)
+		if len(f.Candidates) == 1 {
+			fmt.Fprintf(code, "plan.choice%s=%q\n%s\n", f.symbol, f.Candidates[0].Name, mark[f.choices[0].symbol])
+		} else {
+			fmt.Fprintf(code, "plan.choice%s=groot.ProviderSelection(plan.snapshot,family%s)\nswitch plan.choice%s{\n", f.symbol, f.symbol, f.symbol)
+			for i, c := range f.Candidates {
+				fmt.Fprintf(code, "case %q:%s\n", c.Name, mark[f.choices[i].symbol])
+			}
+			fmt.Fprintln(code, "}")
+		}
+		fmt.Fprintln(code, "}")
+	}
 }
 
-func providerVariants(bindings []familyBinding) ([][]declarations.Candidate, error) {
-	var variants [][]declarations.Candidate
-	choices := make([]declarations.Candidate, 0, len(bindings))
-	selected := make(map[string]string, len(bindings))
+// Collapse all ports on the same service into one reachability check.
+func (g *providerGraph) writeRoots(code *strings.Builder, p *injectorProfile, mark map[string]string) {
+	var order []string
+	roots := map[string]string{}
+	for _, port := range p.roots {
+		id := g.owner[portType(port)]
+		if id == "" {
+			continue
+		}
+		test := p.enabled(port)
+		if prev, ok := roots[id]; !ok {
+			order = append(order, id)
+		} else if prev != test {
+			test = "groot.ActiveTransports(cfg)!=groot.ProfileNone"
+		}
+		roots[id] = test
+	}
+	for _, id := range order {
+		fmt.Fprintf(code, "if %s{%s}\n", roots[id], mark[id])
+	}
+}
 
-	var visit func(int) bool
-	visit = func(index int) bool {
-		if index == len(bindings) {
-			variants = append(variants, slices.Clone(choices))
-			return len(variants) <= maxProviderVariants
-		}
-		binding := bindings[index]
-		fixed, fixedSelection := selected[binding.SelectorKey]
-		for _, candidate := range binding.Candidates {
-			if fixedSelection && fixed != candidate.Name {
-				continue
-			}
-			selected[binding.SelectorKey] = candidate.Name
-			choices = append(choices, candidate)
-			if !visit(index + 1) {
-				return false
-			}
-			choices = choices[:len(choices)-1]
-		}
-		if !fixedSelection {
-			delete(selected, binding.SelectorKey)
-		}
-		return true
+// Each gate has the native constructor's signature plus the plan. Wire owns
+// dependency ordering, sharing and unwinding. It may call a closed gate, but
+// the constructor behind it never runs and the cleanup is a no-op.
+func (g *providerGraph) writeConstructor(code, set *strings.Builder, p *plannedProvider) {
+	result := g.native(concreteType(p.Provider))
+	if p.wrapped {
+		fmt.Fprintf(code, "type result%s struct{value %s}\n", p.symbol, result)
+		result = "*result" + p.symbol
 	}
-	if !visit(0) {
-		return nil, fmt.Errorf("provider families produce more than %d startup combinations; reduce independent selectors or candidate lists", maxProviderVariants)
+	fmt.Fprintf(code, "func provide%s(plan *providerPlan", p.symbol)
+	var args []string
+	for _, t := range p.Dependencies {
+		arg := "dep" + t.Name
+		for slices.Contains(args, arg) {
+			arg += "Input"
+		}
+		args = append(args, arg)
+		fmt.Fprintf(code, ",%s %s", arg, g.native(t))
 	}
-	if len(variants) == 0 {
-		return nil, errors.New("provider families have no compatible startup combinations")
+	types, empty, values := result, "nil", "value"
+	if p.Cleanup {
+		types += ",func()"
+		empty += ",func(){}"
+		values += ",release"
 	}
-	return variants, nil
+	if p.Fallible {
+		types += ",error"
+		empty += ",nil"
+		values += ",err"
+	}
+	fmt.Fprintf(code, ")(%s){if !plan.use%s{return %s}\n", types, p.symbol, empty)
+	call := fmt.Sprintf("%s.%s(%s)", g.aliases[p.Package], p.Constructor, strings.Join(args, ","))
+	if p.wrapped {
+		fmt.Fprintf(code, "%s:=%s\nreturn &result%s{value}%s\n", values, call, p.symbol, strings.TrimPrefix(values, "value"))
+	} else {
+		fmt.Fprintln(code, "return "+call)
+	}
+	fmt.Fprintln(code, "}")
+	fmt.Fprintf(set, "provide%s,\n", p.symbol)
+	if p.regular {
+		writeProvider(set, p.Provider, g.aliases, g.imports, false)
+	}
+}
+
+// Select once for the family and project the same object onto each port.
+func (g *providerGraph) writeFamily(code, set *strings.Builder, f familyBinding) {
+	result := g.native(portType(f.Ports[0]))
+	if len(f.Ports) > 1 {
+		result = "ports" + f.symbol
+		fmt.Fprintf(code, "type %s interface{\n", result)
+		for _, port := range f.Ports {
+			fmt.Fprintln(code, g.native(portType(port)))
+		}
+		fmt.Fprintln(code, "}")
+		for _, port := range f.Ports {
+			name := "bind" + f.symbol + title(g.aliases[port.Package]) + port.Name
+			fmt.Fprintf(code, "func %s(selected %s)%s{return selected}\n", name, result, g.native(portType(port)))
+			fmt.Fprintf(set, "%s,\n", name)
+		}
+	}
+	fmt.Fprintf(code, "func select%s(plan *providerPlan", f.symbol)
+	seen := map[*plannedProvider]bool{}
+	for _, p := range f.choices {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		input := g.native(concreteType(p.Provider))
+		if p.wrapped {
+			input = "*result" + p.symbol
+		}
+		fmt.Fprintf(code, ",candidate%s %s", p.symbol, input)
+	}
+	value := func(p *plannedProvider) string {
+		result := "candidate" + p.symbol
+		if p.wrapped {
+			result += ".value"
+		}
+		return result
+	}
+	if len(f.choices) == 1 {
+		fmt.Fprintf(code, ")%s{if plan.choice%s==\"\"{return nil};return %s}\n", result, f.symbol, value(f.choices[0]))
+	} else {
+		fmt.Fprintf(code, ")%s{switch plan.choice%s{\n", result, f.symbol)
+		for i, c := range f.Candidates {
+			fmt.Fprintf(code, "case %q:return %s\n", c.Name, value(f.choices[i]))
+		}
+		fmt.Fprintln(code, "}\nreturn nil\n}")
+	}
+	fmt.Fprintf(set, "select%s,\n", f.symbol)
 }

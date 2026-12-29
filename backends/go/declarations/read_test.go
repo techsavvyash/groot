@@ -120,9 +120,19 @@ import (
 var Module = groot.Module{Name: "payments", Families: []groot.ProviderFamily{
 	groot.Family("repository").As(groot.Port[outbound.Repository]()).
 		Providers(groot.Provide(store.NewMemory).Named("memory"),
-			groot.Provide(store.NewPostgres).Named("postgres").Config(store.Config)).
+			PostgresChoice).
 		Select(Choice),
 }}
+`,
+		"internal/payments/choices.go": `package payments
+import (
+	groot "` + runtimePath + `"
+	"` + adapter + `"
+)
+var (
+	pg, Keep = groot.Provide(store.NewPostgres), 42
+	PostgresChoice = pg.Named("postgres").Config(store.Config)
+)
 `,
 		"internal/payments/config.go": `package payments
 import (
@@ -180,5 +190,52 @@ var Config = c.Group("payments", c.Secret("postgres.dsn", c.Required()))
 	if len(defs) != 3 || defs[1].Key != "payments.postgres.dsn" || defs[1].When == nil ||
 		defs[1].When.Key != selector || defs[1].When.Equals != "postgres" {
 		t.Fatalf("expected conditional candidate configuration, got %+v", defs)
+	}
+	// A fixed selector must also make now-impossible conditions inert. Cover
+	// both an explicit key and a reference to the typed selector.
+	settingsFile := filepath.Join(dir, "internal/payments/config.go")
+	data, err := os.ReadFile(settingsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withConditions := strings.Replace(string(data), `"payments", Choice,`, `"payments", Choice,
+        c.Secret("replica", c.RequiredWhen(Choice,"postgres")),
+        c.Secret("archive", c.RequiredWhen("payments.repository.provider","postgres")),
+        c.String("region", c.RequiredWhen(Choice,"memory")),`, 1)
+	if err := os.WriteFile(settingsFile, []byte(withConditions), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SpecializeProviders(dir, map[string]string{"family:payments/repository": "memory"}); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := os.ReadFile(filepath.Join(dir, "internal/payments/choices.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(choices), "Postgres") || strings.Contains(string(choices), "import") || !strings.Contains(string(choices), "Keep = 42") {
+		t.Fatalf("unselected initializer retained or sibling declaration lost:\n%s", choices)
+	}
+	defs, err = ReadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != 5 {
+		t.Fatalf("unexpected definitions after specialization: %v", defs)
+	}
+	for _, def := range defs {
+		switch def.Key {
+		case selector:
+			if def.Default != "memory" || strings.Join(def.Values, ",") != "memory" {
+				t.Fatalf("selector %v", def)
+			}
+		case "payments.archive", "payments.replica":
+			if def.Required || def.When != nil {
+				t.Fatalf("inactive condition %v", def)
+			}
+		case "payments.region":
+			if !def.Required || def.When == nil || def.When.Equals != "memory" {
+				t.Fatalf("active condition %v", def)
+			}
+		}
 	}
 }

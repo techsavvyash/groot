@@ -17,6 +17,17 @@ type ProviderFamily struct {
 	selector   config.Key[string]
 }
 
+// Family looks up a declared family by its module-local name. Missing names
+// produce an unbound family, rejected during configuration before acquisition.
+func (m Module) Family(name string) ProviderFamily {
+	for _, family := range m.Families {
+		if family.name == name {
+			return family
+		}
+	}
+	return ProviderFamily{}
+}
+
 func Family(name string) ProviderFamily { return ProviderFamily{name: name} }
 
 func (f ProviderFamily) As(ports ...PortRef) ProviderFamily {
@@ -61,8 +72,7 @@ func (p Provider) Config(schema *config.Schema) Provider {
 }
 
 // ConfigureFamilies validates all startup selectors and requirements before any
-// branch injector runs. A required candidate key is only required in its
-// selected branch.
+// constructor runs. Required candidate keys apply only to a selected provider.
 func ConfigureFamilies(cfg Config, groups []*config.Schema, families ...ProviderFamily) (Config, error) {
 	return ConfigureSelectedFamilies(cfg, groups, nil, families...)
 }

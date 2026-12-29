@@ -175,7 +175,8 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot check --json` | Check architecture, declarations, wiring and native types. A clean result prints `[]`. Omit the flag for text diagnostics. |
 | `groot dev` | Watch source, verify a candidate and switch only after it passes the dependency readiness check. The development proxy is loopback only. |
 | `groot run` | Build and serve only when existing wiring passes checks. |
-| `groot build` | Create `dist/app`, `dist/contracts` and `dist/groot`. Run from `dist/app` with `./service` or `node index.js`. |
+| `groot build` | Create `dist/app`, `dist/contracts` and `dist/groot`. Run from `dist/app` with `./service` or `node index.js`. Select adapters by configuration at startup. |
+| `groot build --provider invoices/catalog=memory` | [Fix one or more adapters](docs/providers.md#fix-a-provider-at-build-time) for a deployment. Repeat the flag for different families. |
 | `groot version`, `groot doctor` | Review backend versions, verify compatibility and detect stale or edited artifacts. |
 | `groot upgrade [--check] [--json]` | Update this CLI to the latest stable version. Use `--check` to preview the change. |
 | `groot runtime update --dry-run --json` | Preview changes to a pinned runtime. Apply the reviewed plan with `groot runtime update --expect ID`. |

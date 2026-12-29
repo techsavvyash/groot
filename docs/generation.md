@@ -134,7 +134,10 @@ groot doctor --json
 | `dist/contracts/` | Contract manifest and exported artifacts |
 | `dist/groot/ir.json` | Versioned application model |
 | `dist/groot/errors.json` | Error definitions |
-| `dist/groot/manifest.json` | Entrypoint, project, CLI and runtime versions, source fingerprint and file checksums |
+| `dist/groot/manifest.json` | Entrypoint, project, CLI and runtime versions, source fingerprint, fixed provider choices and file checksums |
+| `dist/groot/providers.json` | Only present when the build fixes one or more providers |
+
+For a service with interchangeable adapters, `groot build` leaves selection to startup configuration. Use [`groot build --provider MODULE/FAMILY=CANDIDATE`](providers.md#fix-a-provider-at-build-time) to package a fixed choice. Each build replaces the previous managed output after validation.
 
 Copy the entire `dist/app` directory to a compatible machine and run from that directory. Go builds are platform specific. Effect deployments require a compatible Node.js runtime. Supply deployment settings through the environment or mount a configuration directory at runtime. Build output excludes local overrides and secret values.
 

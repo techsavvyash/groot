@@ -26,13 +26,14 @@ func TestConfiguredFamilyInjector(t *testing.T) {
 	const adapter = feature + "adapters/outbound/storage/"
 	must(t, write(feature+"config.go", `package feature
 import c "`+runtimeModule+`/config"
-var Choice = c.Provider[any]("storage.provider", c.Values("memory","postgres"), c.Default("memory"))
+var Choice = c.Provider[any]("storage.provider", c.Values("memory","postgres","archive"), c.Default("memory"))
 var Config = c.Group("shipping", Choice)
 `))
 	must(t, write(feature+"ports/outbound/storage.go", `package outbound
 type Writer interface{ WriteID() *string }
 type Reader interface{ ReadID() *string }
 type Audit interface{ AuditID() *string }
+type Pool interface{ Open() bool }
 `))
 	must(t, write(adapter+"storage.go", `package storage
 import (
@@ -60,10 +61,21 @@ func NewMemory(outbound.Audit) (*Memory, func()) {
 	return &Memory{"memory"},func(){Events=append(Events,"memory-")}
 }
 
+// This candidate returns the same native Go type as NewMemory.
+func NewArchive(a outbound.Audit) (*Memory,func(),error) {
+    Events=append(Events,"archive+")
+    return &Memory{"archive"},func(){Events=append(Events,"archive-")},nil
+}
+type Pool struct{}
+func (*Pool) Open() bool{return true}
+func NewPool(a outbound.Audit)(*Pool,func()){
+    Events=append(Events,"pool+")
+    return &Pool{},func(){Events=append(Events,"pool-")}
+}
 type Postgres struct{ value string }
 func (p *Postgres) WriteID() *string { return &p.value }
 func (p *Postgres) ReadID() *string { return &p.value }
-func NewPostgres(_ outbound.Audit, snapshot c.Snapshot) (*Postgres, func(),error) {
+func NewPostgres(_ outbound.Audit, _ outbound.Pool, snapshot c.Snapshot) (*Postgres, func(),error) {
 	Events=append(Events, "postgres+")
 	if os.Getenv("GROOT_TEST_FAIL_POSTGRES")=="1" { return nil,nil,errors.New(Dsn.Get(snapshot)) }
 	return &Postgres{"postgres"},func(){Events=append(Events,"postgres-")},nil
@@ -80,7 +92,7 @@ import (
 var Module = groot.Module{Name:"shipping",Services:Services,HTTP:groot.HTTP(httpapi.RegisterQuote),MCP:groot.MCP(mcptools.RegisterQuote),Families:[]groot.ProviderFamily{
 	groot.Family("repository").
 		As(groot.Port[outbound.Writer](),groot.Port[outbound.Reader]()).
-		Providers(groot.Provide(storage.NewMemory).Named("memory"),groot.Provide(storage.NewPostgres).Named("postgres").Config(storage.Config)).
+		Providers(groot.Provide(storage.NewArchive).Named("archive"),groot.Provide(storage.NewMemory).Named("memory"),groot.Provide(storage.NewPostgres).Named("postgres").Config(storage.Config)).
 		Select(Choice),
 }}
 `), 0644))
@@ -95,6 +107,7 @@ import (
 var Services = groot.Services(
 	groot.Provide(app.NewQuote).As(groot.Port[inbound.Quote]()),
 	groot.Provide(storage.NewAudit).As(groot.Port[outbound.Audit]()),
+	groot.Provide(storage.NewPool).As(groot.Port[outbound.Pool]()),
 )
 `), 0644))
 	must(t, os.WriteFile(feature+"app/quote.go", []byte(`package app
@@ -123,7 +136,6 @@ func TestStartup(t *testing.T) {
 	t.Setenv("GROOT_ENV","production")
 	t.Setenv("GROOT_POSTGRES__DSN","")
 	t.Setenv("GROOT_TEST_FAIL_POSTGRES","0")
-	t.Setenv("GROOT_SHIPPING__STORAGE__PROVIDER","memory")
 	t.Setenv("GROOT_SHIPPING__STORAGE__PROVIDER","postgres")
 	if _,cleanup,err:=buildApp(groot.Config{DisableHTTP:true,DisableMCP:true});err!=nil {
 		t.Fatalf("disabled roots required an inactive candidate's credential: %v",err)
@@ -133,10 +145,11 @@ func TestStartup(t *testing.T) {
 		provider, secret, fail, events string
 	}{
 		{"memory", "", "", "audit+,memory+,memory-,audit-"},
+		{"archive", "", "", "audit+,archive+,archive-,audit-"},
 		{"invalid", "", "expected one of the declared values", ""},
 		{"postgres", "", "postgres.dsn", ""},
-		{"postgres","fixture-private-credential","","audit+,postgres+,postgres-,audit-"},
-		{"postgres","fixture-private-credential","provider acquisition failed","audit+,postgres+,audit-"},
+		{"postgres","fixture-private-credential","","audit+,pool+,postgres+,postgres-,pool-,audit-"},
+		{"postgres","fixture-private-credential","provider acquisition failed","audit+,pool+,postgres+,pool-,audit-"},
 	} {
 		t.Setenv("GROOT_SHIPPING__STORAGE__PROVIDER",test.provider)
 		t.Setenv("GROOT_POSTGRES__DSN",test.secret)

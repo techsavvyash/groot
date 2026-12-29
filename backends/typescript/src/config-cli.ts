@@ -12,7 +12,7 @@ type Definition = {
   lifecycle: string
   [key: string]: Value
 }
-export function inspectConfig(root: string): Definition[] {
+export function inspectConfig(root: string, visit?: (definition: Definition, call: ts.CallExpression) => void): Definition[] {
   const modules = path.join(path.resolve(root), "src/modules")
   if (!fs.existsSync(modules)) return []
   const out: Definition[] = []
@@ -286,6 +286,7 @@ export function inspectConfig(root: string): Definition[] {
             lifecycle,
           }
           if (methodName === "secret") definition.sensitive = true
+          visit?.(definition, call)
           out.push(definition)
         }
       }
