@@ -4,6 +4,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import * as Context from "effect/Context"
+import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import { Config } from "../src/index.ts"
@@ -256,9 +257,13 @@ test("watch reports a bounded redacted failure and preserves the last snapshot",
   const store = await Effect.runPromise(Config.make(spec, { directory: "/nonexistent", env }))
   const errors: string[] = []
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    yield* Config.watch(store, 5, error => { errors.push(error.message) })
+    const reported = yield* Deferred.make<void>()
+    yield* Config.watch(store, 5, error => {
+      errors.push(error.message)
+      Deferred.doneUnsafe(reported, Effect.void)
+    })
     env.GROOT_APP__AMOUNT = "secret-invalid-value"
-    yield* Effect.sleep(30)
+    yield* Effect.timeout(Deferred.await(reported), 2000)
   })))
   assert.ok(errors.length > 0)
   assert.ok(errors.every(error => error === "configuration reload failed"))
