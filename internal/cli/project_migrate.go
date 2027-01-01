@@ -97,6 +97,15 @@ func projectMigration(root *os.Root, profile filetree.File, manifest project.Man
 }
 
 func migrateState(root *os.Root, language string) ([]filetree.Change, error) {
+	other := project.LegacyGenerated
+	if language == "typescript" {
+		other = project.LegacyWire
+	}
+	if _, err := root.Lstat(other); err == nil {
+		return nil, fmt.Errorf("unexpected generator metadata for a different language: %s", other)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	record, err := readLedger(root, language)
 	if err != nil {
 		return nil, err

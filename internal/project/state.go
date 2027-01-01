@@ -17,7 +17,7 @@ import (
 
 const (
 	StatePath       = ".groot/state.json"
-	TempPath        = ".groot/tmp"
+	TempPath        = filetree.TempPath
 	LegacyWire      = ".groot-wire.json"
 	LegacyGenerated = ".groot-generated.json"
 )

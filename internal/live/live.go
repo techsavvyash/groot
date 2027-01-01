@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	Path    = ".groot/tmp/live.json"
+	Path    = filetree.TempPath + "/live.json"
 	window  = 60
 	bins    = 260
 	maxLine = 4096

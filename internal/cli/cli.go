@@ -76,8 +76,9 @@ func Run(args []string) error {
 		return errors.New(usage)
 	}
 	switch args[0] {
-	case "clean", "project", "dev", "run", "routes", "openapi", "tools", "mcp", "contracts", "test", "check", "doctor", "inspect", "build", "wire", "plan", "apply", "generate", "refactor", "runtime":
-		unlock, err := lockLayout(".", args[0] == "clean" || args[0] == "project")
+	case "config", "dev", "run", "routes", "openapi", "tools", "mcp", "contracts", "test", "check",
+		"doctor", "inspect", "build", "wire", "plan", "apply", "generate", "refactor", "runtime":
+		unlock, err := lockLayout(".", false)
 		if err != nil {
 			return err
 		}

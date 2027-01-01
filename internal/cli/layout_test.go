@@ -145,6 +145,8 @@ func TestProjectMigrateRefusesAmbiguousOrEditedInputs(t *testing.T) {
 		{"typescript", ".groot.json", "[{}]\n"},
 		{"typescript", "groot.yaml", "version: 2\nname: orders\nlanguage: typescript\nplan: {generate: [{kind: config, target: shipping}]}\n"},
 		{"typescript", project.LegacyGenerated, "{}"},
+		{"typescript", project.LegacyWire, "{}"},
+		{"go", project.LegacyGenerated, "{}"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			layoutFixture(t, tc.lang)
@@ -161,7 +163,7 @@ func TestProjectMigrateRefusesAmbiguousOrEditedInputs(t *testing.T) {
 }
 
 func TestCleanRejectsUnsafeTargets(t *testing.T) {
-	for _, kind := range []string{"parent symlink", "tmp symlink", "invalid root", "tmp is a file", "config", "environment", "busy"} {
+	for _, kind := range []string{"parent symlink", "tmp symlink", "invalid root", "tmp is a file", "config", "environment", "linked config", "busy"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			t.Setenv("GROOT_CONFIG_DIRECTORY", "")
@@ -190,6 +192,11 @@ func TestCleanRejectsUnsafeTargets(t *testing.T) {
 				profile += "config: {directory: .groot/tmp/settings}\n"
 			case "environment":
 				t.Setenv("GROOT_CONFIG_DIRECTORY", ".groot/tmp")
+			case "linked config":
+				if err := os.Symlink(project.TempPath, "settings"); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("GROOT_CONFIG_DIRECTORY", "settings/uncreated/child")
 			case "busy":
 				if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 					t.Skip("requires project locking")
@@ -211,5 +218,23 @@ func TestCleanRejectsUnsafeTargets(t *testing.T) {
 				t.Fatal("clean changed protected data")
 			}
 		})
+	}
+}
+
+func TestLayoutHelpAndInvalidArgumentsAreReadOnly(t *testing.T) {
+	layoutFixture(t, "go")
+	writeDevFixture(t, ".", ".groot/tmp/keep", "keep")
+	for _, command := range [][]string{{"clean"}, {"project", "migrate"}} {
+		if err := Run(append(command, "--help")); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"--all", "--force", "--module=x", "../", "dist/"} {
+			if err := Run(append(command, bad)); err == nil {
+				t.Fatalf("%v accepted unexpected argument %q", command, bad)
+			}
+		}
+	}
+	if readLayout(t, ".groot/tmp/keep") != "keep" || !strings.Contains(readLayout(t, "groot.yaml"), "version: 1") {
+		t.Fatal("help or rejected arguments modified the project")
 	}
 }

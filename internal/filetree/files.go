@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // File records a regular file's original contents and mode.
@@ -82,16 +83,6 @@ func Apply(root *os.Root, changes []Change) error {
 		next, backup string
 	}
 	prepared := make([]staged, 0, len(changes))
-	defer func() {
-		for _, file := range prepared {
-			if file.next != "" {
-				_ = root.Remove(file.next)
-			}
-			if file.backup != "" {
-				_ = root.Remove(file.backup)
-			}
-		}
-	}()
 	for _, change := range changes {
 		old, err := Read(root, change.Path)
 		if err != nil {
@@ -104,6 +95,14 @@ func Apply(root *os.Root, changes []Change) error {
 			prepared = append(prepared, staged{Change: change})
 		}
 	}
+	if len(prepared) == 0 {
+		return nil
+	}
+	workspace, err := NewStage(root, "write-")
+	if err != nil {
+		return err
+	}
+	defer workspace.Close()
 	for index := range prepared {
 		file := &prepared[index]
 		dir := filepath.Dir(file.Path)
@@ -111,11 +110,11 @@ func Apply(root *os.Root, changes []Change) error {
 			return err
 		}
 		var err error
-		file.next, err = stage(root, dir, file.New)
+		file.next, err = stage(root, workspace.relative, file.New)
 		if err != nil {
 			return err
 		}
-		file.backup, err = stage(root, dir, file.Old)
+		file.backup, err = stage(root, workspace.relative, file.Old)
 		if err != nil {
 			return err
 		}
@@ -132,7 +131,7 @@ func Apply(root *os.Root, changes []Change) error {
 	for index, file := range prepared {
 		var err error
 		if file.next != "" {
-			err = root.Rename(file.next, file.Path)
+			err = publish(root, file.next, file.Path, file.New)
 		} else {
 			err = root.Remove(file.Path)
 		}
@@ -142,7 +141,7 @@ func Apply(root *os.Root, changes []Change) error {
 		for rollback := index - 1; rollback >= 0; rollback-- {
 			old := prepared[rollback]
 			if old.backup != "" {
-				err = errors.Join(err, root.Rename(old.backup, old.Path))
+				err = errors.Join(err, publish(root, old.backup, old.Path, old.Old))
 			} else {
 				err = errors.Join(err, root.Remove(old.Path))
 			}
@@ -150,6 +149,20 @@ func Apply(root *os.Root, changes []Change) error {
 		return err
 	}
 	return nil
+}
+
+// Rename within the project whenever possible. A separately mounted target
+// (such as dist/) requires one atomic replacement on its own filesystem.
+func publish(root *os.Root, from, to string, image File) error {
+	if err := root.Rename(from, to); !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	local, err := stage(root, filepath.Dir(to), image)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(local)
+	return root.Rename(local, to)
 }
 
 func stage(root *os.Root, dir string, image File) (string, error) {

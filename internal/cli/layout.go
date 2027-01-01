@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"github.com/techsavvyash/groot/internal/filetree"
-	"github.com/techsavvyash/groot/internal/planning"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
@@ -17,13 +16,36 @@ type layoutChange struct {
 }
 
 func runLayout(command string, args []string) error {
-	opts, err := parsePlanOptions(args)
+	help := `Usage: groot clean [--dry-run] [--json]
+
+Remove only .groot/tmp/ in the current project, including local observations.
+Keep generator state, pinned runtimes, config, dependencies and dist/.`
+	if command == "migrate" {
+		help = `Usage: groot project migrate [--dry-run] [--json]
+
+Merge the project's settings and plan into groot.yaml and consolidate
+generator records in .groot/state.json. Database schemas are unaffected.`
+	}
+	help += "\n\nStop groot dev first. Use --dry-run to preview paths and --json for machine-readable output."
+	var dryRun, asJSON bool
+	for _, arg := range args {
+		switch arg {
+		case "--help", "-h":
+			fmt.Println(help)
+			return nil
+		case "--dry-run":
+			dryRun = true
+		case "--json":
+			asJSON = true
+		default:
+			return errors.New(help)
+		}
+	}
+	unlock, err := lockLayout(".", true)
 	if err != nil {
 		return err
 	}
-	if len(opts.Args) != 0 || opts.Expect != "" || opts.Target != (planning.Application{}) {
-		return errors.New(usage)
-	}
+	defer unlock()
 	root, err := os.OpenRoot(".")
 	if err != nil {
 		return err
@@ -43,7 +65,7 @@ func runLayout(command string, args []string) error {
 
 	files := []layoutChange{}
 	if command == "clean" {
-		found, err := cleanTemporary(root, manifest, opts.DryRun)
+		found, err := cleanTemporary(root, manifest, dryRun)
 		if err != nil {
 			return err
 		}
@@ -64,24 +86,24 @@ func runLayout(command string, args []string) error {
 			}
 			files = append(files, layoutChange{action, filepath.ToSlash(change.Path)})
 		}
-		if !opts.DryRun {
+		if !dryRun {
 			if err := filetree.Apply(root, changes); err != nil {
 				return err
 			}
 		}
 	}
-	if opts.JSON {
+	if asJSON {
 		return writeConfigJSON(struct {
 			Project string         `json:"project"`
 			DryRun  bool           `json:"dryRun"`
 			Files   []layoutChange `json:"files"`
-		}{manifest.Name, opts.DryRun, files})
+		}{manifest.Name, dryRun, files})
 	}
 	if len(files) == 0 {
 		fmt.Println("No changes needed")
 		return nil
 	}
-	if opts.DryRun {
+	if dryRun {
 		fmt.Println("Dry run")
 	}
 	for _, file := range files {
@@ -108,36 +130,44 @@ func cleanTemporary(root *os.Root, manifest project.Manifest, dryRun bool) (bool
 		if !filepath.IsAbs(directory) {
 			directory = filepath.Join(root.Name(), directory)
 		}
-		absolute, err := filepath.Abs(directory)
-		if err != nil {
+		if err := protectConfig(tmp, directory); err != nil {
 			return false, err
-		}
-		// Compare directory identity, including configured symlinks, case
-		// aliases and partially created directories such as tmp/settings.
-		for dir := absolute; ; dir = filepath.Dir(dir) {
-			resolved, err := filepath.EvalSymlinks(dir)
-			if err == nil {
-				for parent := resolved; ; parent = filepath.Dir(parent) {
-					info, err := os.Stat(parent)
-					if err != nil {
-						return false, err
-					}
-					if os.SameFile(info, tmp) {
-						return false, errors.New("refusing to clean a configuration directory under .groot/tmp")
-					}
-					if parent == filepath.Dir(parent) {
-						break
-					}
-				}
-				break
-			}
-			if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
-				return false, err
-			}
 		}
 	}
 	if dryRun {
 		return true, nil
 	}
 	return true, root.RemoveAll(project.TempPath)
+}
+
+// Find the closest existing ancestor before comparing file identity. This
+// catches symlinks, case aliases and partially created paths such as tmp/settings.
+func protectConfig(tmp os.FileInfo, directory string) error {
+	dir, err := filepath.Abs(directory)
+	if err != nil {
+		return err
+	}
+	for {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			dir = resolved
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			return err
+		}
+		dir = filepath.Dir(dir)
+	}
+	for ; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if os.SameFile(info, tmp) {
+			return errors.New("refusing to clean a configuration directory under .groot/tmp")
+		}
+		if dir == filepath.Dir(dir) {
+			return nil
+		}
+	}
 }
