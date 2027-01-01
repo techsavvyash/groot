@@ -142,9 +142,14 @@ for (const [index, tab] of tabs.entries()) {
 }
 const installer = read("install.sh")
 assert.equal(installer, readFileSync(new URL("../scripts/install-binary.sh", import.meta.url), "utf8"))
-assert.deepEqual(JSON.parse(read("cli/latest.json")), releaseManifest(installer), "Release manifest differs from installer")
+const release = releaseManifest(installer)
+assert.deepEqual(JSON.parse(read("cli/latest.json")), release, "Release manifest differs from installer")
 const search = JSON.parse(read("static/contentIndex.json"))
 assert(search.documentation && search.index?.title === "Groot homepage", "Missing search entries")
+assert(search.quickstart.content.includes("@" + release.version), "Pin the Go installation example to the published release")
+for (const [slug, entry] of Object.entries(search)) {
+  assert(!entry.content.includes("cmd/groot@main"), slug + " must use a released CLI")
+}
 for (const lang of ["go", "typescript"]) {
   const lesson = search["quickstart-" + lang]
   assert(lesson?.content.includes("groot dev") && lesson.content.includes("USD 5.00"), "Incomplete " + lang + " walkthrough")

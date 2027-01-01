@@ -134,7 +134,7 @@ Effect uses the same startup choices to acquire reachable Layers. Each selected 
 
 ### Fix a provider at build time
 
-Use a fixed build when a particular deployment should ship only one implementation of a family. Run this from a [Books](books-preview.md) project with the current CLI from `main`. For a project wired by an earlier CLI, run `groot wire` once and review the generated diff.
+Use a fixed build when a particular deployment should ship only one implementation of a family. Run this from a [Books](books-preview.md) project using Groot v0.5.0 or later. For a project wired by an earlier CLI, run `groot wire` once and review the generated diff.
 
 ```sh
 groot build --provider invoices/catalog=memory

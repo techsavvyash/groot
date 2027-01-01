@@ -4,7 +4,7 @@ title: "CLI reference"
 
 # Groot CLI reference
 
-Use `groot help` for the commands in your installed version. This page follows [the development CLI](quickstart.md#using-go). Work from the project directory unless creating a project, managing the installed CLI or inspecting a workspace.
+This reference covers the [stable CLI](quickstart.md#install-groot). Use `groot help` to see which commands your installation supports. Work from the project directory unless creating a project, managing the CLI or inspecting a workspace.
 
 Each section starts with a concrete example and ends with the accepted syntax. In the syntax, square brackets indicate optional values, `|` separates choices and `...` means repeatable. Replace `FEATURE` with a module name such as `shipping`. Use `shipping/quote` for a module and operation together.
 

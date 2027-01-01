@@ -55,7 +55,7 @@ That separation is the starting point of [hexagonal architecture](architecture.m
 
 ## Which version should I use?
 
-The [release installer](quickstart.md#using-curl) and `go install` with `@latest` work for both quickstarts. These guides also cover features on `main`. If `groot help` does not list `groot clean`, use the [development CLI](quickstart.md#using-go) for the single-manifest layout, project migration or `groot build --provider`.
+Use **Groot v0.5.0 or later** for these guides. [Install with curl or Go](quickstart.md#install-groot), or run `groot upgrade` if you already have Groot. Both install methods include [project migration and cleanup](quickstart.md#project-files-and-cleanup) and [build-time provider selection](provider-switching.md#choose-at-build-time).
 
 ## Go deeper
 

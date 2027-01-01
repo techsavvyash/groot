@@ -45,7 +45,7 @@ Stdio uses standard input and output and opens no HTTP listener. A launch flag c
 
 ## Stop and clean
 
-After stopping the development process, use the [current CLI](quickstart.md#using-go) to check what it can remove.
+After stopping the development process, preview the files Groot can remove.
 
 ```sh
 groot clean --dry-run

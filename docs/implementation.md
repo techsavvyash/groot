@@ -50,7 +50,7 @@ The [upgrade command](quickstart.md#upgrade-the-cli) reads a small [release mani
 Run the offline tests with `go test -race ./internal/upgrade`, `node --test site/release-manifest.test.mjs` and `python3 tests/delivery/install_binary.py`. After publishing, test the live channel with an older upgrade-capable CLI. Use the previous stable release as the source for each new test.
 
 ```sh
-GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@v0.3.0
+GOBIN="$work/previous" go install github.com/techsavvyash/groot/cmd/groot@v0.4.0
 python3 tests/delivery/cli_upgrade.py --cli "$work/previous/groot" --release "$work/bin/groot"
 ```
 

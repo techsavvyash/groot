@@ -47,7 +47,7 @@ Restart to switch implementations. The application acquires the selected provide
 
 ## Choose at build time
 
-With the [current development CLI](quickstart.md#using-go), you can pin a candidate when packaging. The family ID uses a slash here. The configuration key uses dots.
+Use `groot build --provider` to pin a candidate when packaging. The family ID uses a slash here. The configuration key uses dots.
 
 ```sh
 groot build --provider shipping/catalog=memory

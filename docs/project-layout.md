@@ -48,7 +48,7 @@ Start with `groot inspect module shipping --json` to find the owning source file
 
 ## What belongs in Git
 
-The list below assumes [the version 2 project layout](quickstart.md#project-files-and-cleanup). With a release that generates separate manifests, keep the generated files in Git until you [migrate](quickstart.md#upgrade-an-existing-project).
+The list below assumes [the version 2 project layout](quickstart.md#project-files-and-cleanup). If you created your project with v0.4.0 or earlier, keep the original manifests and generator files in Git until you [migrate](quickstart.md#upgrade-an-existing-project).
 
 - Commit `groot.yaml`, source, tests, generated wiring, dependency lockfiles and shared `config/default.yaml`.
 - Commit `.groot/state.json` and the pinned `.groot/runtime/` if present. The former records ownership hashes. The latter lets teammates use the same runtime.

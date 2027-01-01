@@ -20,7 +20,7 @@ go install github.com/techsavvyash/groot/cmd/groot@latest
 
 Run `groot version` to check your installation. Both methods install one binary with the starters included. Go projects need Go 1.25+. Effect TypeScript projects need Node.js 22.19+ and npm. See the [installation guide](docs/quickstart.md#install-groot) for PATH setup and version pinning.
 
-The [single-manifest workflow](docs/quickstart.md#project-files-and-cleanup) follows `main`. If `groot help` lacks `groot clean` or `groot project migrate`, install it with `go install github.com/techsavvyash/groot/cmd/groot@main`.
+Groot v0.5.0 introduced the [single-manifest layout](docs/quickstart.md#project-files-and-cleanup), `groot clean` and [build-time provider selection](docs/provider-switching.md#choose-at-build-time). If you have an older project, [preview its migration](docs/quickstart.md#upgrade-an-existing-project) after updating the CLI.
 
 ## Upgrade Groot
 
@@ -135,7 +135,7 @@ If the Go runtime changed, publish its nested module tag (`runtimes/go/vX.Y.Z`) 
 ```sh
 go run ./internal/toolkit/cmd/pack
 go test ./internal/toolkit/...
-GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.4.0 dist/v0.4.0 --update-installer
+GOTOOLCHAIN=go1.26.12 python3 scripts/build-release.py v0.5.0 dist/v0.5.0 --update-installer
 python3 tests/delivery/install_binary.py
 node --test site/release-manifest.test.mjs
 ./site/build.sh

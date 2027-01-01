@@ -30,9 +30,9 @@ groot new books-go --lang go --template books
 groot new books-ts --lang typescript --template books
 ```
 
-Groot installs the project dependencies, pins the runtime and prepares the wiring and contracts. You can run both services with the released CLI. If you see separate manifests, keep them together until you [migrate the project](quickstart.md#upgrade-an-existing-project).
+Groot installs the project dependencies, pins the runtime and prepares the wiring and contracts. If an existing project has separate manifests, keep them together until you [migrate the project](quickstart.md#upgrade-an-existing-project).
 
-With the [development CLI](quickstart.md#using-go), each project has one `groot.yaml` containing settings and its plan. Commit `.groot/state.json` with the generated source. `groot clean` removes [disposable files](quickstart.md#project-files-and-cleanup) in `.groot/tmp/`. You can move a project outside the Groot checkout. Keep its pinned runtime and lockfiles in version control.
+Each new project has one `groot.yaml` containing settings and its plan. Commit `.groot/state.json` with the generated source. `groot clean` removes [disposable files](quickstart.md#project-files-and-cleanup) in `.groot/tmp/`. You can move a project outside the Groot checkout. Keep its pinned runtime and lockfiles in version control.
 
 Start the Go app in one terminal.
 
@@ -205,7 +205,7 @@ GROOT_INVOICES__CATALOG__PROVIDER=postgres groot run
 
 ### Package a single catalog
 
-In either project, `groot build` lets the same artifact use memory or PostgreSQL at startup. A config change takes effect on restart. To distribute only the memory implementation, run the following commands with the current CLI from `main`.
+In either project, `groot build` lets the same artifact use memory or PostgreSQL at startup. A config change takes effect on restart. To distribute only the memory implementation, run the following commands from the project root.
 
 ```sh
 groot build --provider invoices/catalog=memory

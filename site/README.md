@@ -2,7 +2,7 @@
 
 Run `./site/build.sh --serve` from the repository root. The preview at [127.0.0.1:4317](http://127.0.0.1:4317/) uses the same static output as [groot.techsavvyash.dev](https://groot.techsavvyash.dev/). Run `./site/build.sh` again after a change and refresh the browser.
 
-The homepage lives in `homepage/`. Its four keyboard-accessible tabs switch between two install commands and the Go and Effect TypeScript starters. The copy button copies the selected command without shell prompts. The installer and `/cli/latest.json` use the same version and checksums from `scripts/install-binary.sh`.
+The homepage lives in `homepage/`. Its four keyboard-accessible tabs switch between two install commands and the Go and Effect TypeScript starters. The copy button copies the selected command without shell prompts. The installer and `/cli/latest.json` use the same version and checksums from `scripts/install-binary.sh`. Update the pinned Go example in `docs/quickstart.md` with each release. The build compares it with the installer and checks that guides use the stable CLI.
 
 Quartz indexes `docs/index.md` for search. The build uses the homepage for `/`, the [feature directory](../docs/documentation.md) for `/documentation` and the [design overview](../docs/design.md) for `/design`. The production URL `/docs` redirects to `/documentation`. Old design bookmarks still resolve to the same sections. Links between chapters use the Quartz router. A link back to the homepage loads a fresh document so the scripts and styles are independent.
 

@@ -18,7 +18,7 @@ If a diagnostic includes a rule number, pass it to `groot explain`. For example,
 
 For a Go install, check `go env GOBIN`. If it is empty, look in the first GOPATH entry's `bin` directory. For the curl installer, use the directory the installer printed. `type -a groot` in Bash or Zsh lists additional copies that might be winning on your PATH.
 
-If `groot help` lacks `clean`, `project migrate` or build-time provider flags, use the [development installation](quickstart.md#using-go). `groot upgrade` follows published binary releases. An application runtime update is a [separate operation](quickstart.md#upgrade-a-pinned-runtime).
+If `groot help` lacks `clean`, `project migrate` or build-time provider flags, run [`groot upgrade`](quickstart.md#upgrade-the-cli) and confirm `groot version` reports v0.5.0 or later. An application runtime update is a [separate operation](quickstart.md#upgrade-a-pinned-runtime).
 
 ## A new project will not start
 

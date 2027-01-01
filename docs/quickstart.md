@@ -10,7 +10,7 @@ Prefer an empty project? After installation, follow the [Go quickstart](quicksta
 
 ## Install Groot
 
-Choose **one** installation method. The release works for the preview and the first shipping service. For the [version 2 project layout](#project-files-and-cleanup), `groot clean`, migration and build-time provider selection, use the [development CLI](#using-go).
+Choose **one** installation method. Both install the latest stable CLI for Go and Effect TypeScript. Already have Groot? Run [`groot upgrade`](#upgrade-the-cli) to update the active installation.
 
 ### Using curl
 
@@ -30,13 +30,7 @@ With Go 1.25 or newer, run the following command.
 go install github.com/techsavvyash/groot/cmd/groot@latest
 ```
 
-For a repeatable install, replace `@latest` with a release tag such as `@v0.4.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
-
-This guide follows the `main` branch. If `groot help` does not list `groot clean` and `groot project migrate`, install the current development version with Go 1.25+ to use the version 2 project layout.
-
-```sh
-go install github.com/techsavvyash/groot/cmd/groot@main
-```
+For a repeatable install, replace `@latest` with a release tag such as `@v0.5.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
 
 ### Check your installation
 
@@ -45,6 +39,8 @@ command -v groot
 groot version --json
 groot templates
 ```
+
+Look for `cliVersion` **v0.5.0 or later** and the `books` template. This version includes the [version 2 project layout](#project-files-and-cleanup), `groot clean`, `groot project migrate` and [`groot build --provider`](provider-switching.md#choose-at-build-time). If the version is older after upgrading, [check which executable your shell uses](troubleshooting.md#command-not-found-or-wrong-version).
 
 Use Go 1.25+ for Go services or Node.js 22.19+ and npm for Effect TypeScript. The TypeScript tools are prepared with npm on first use and cached per toolkit revision. Go projects can run without Node.js. With the curl install, TypeScript projects can run without Go. For the optional [Heimdall example](heimdall.md), use Node.js 24+.
 
@@ -135,7 +131,7 @@ Cleanup removes only `.groot/tmp/`. It preserves source, generator state, pinned
 
 ## Upgrade an existing project
 
-Projects with a version 1 manifest and separate generator files remain readable. Use a CLI that includes `groot project migrate`. From the project root, review the affected paths, migrate and verify the result.
+Groot v0.5.0 can still read projects created by v0.4.0 and earlier. Updating the CLI leaves your files and pinned runtime in place. To adopt the new layout, stop `groot dev` and save your changes in version control. From the project root, review the affected paths, migrate and verify the result.
 
 ```sh
 groot project migrate --dry-run
@@ -161,6 +157,7 @@ Run this from any directory on macOS or Linux (arm64 or x86-64), whether you use
 
 ```sh
 groot upgrade
+groot version
 ```
 
 To preview the update, run `groot upgrade --check`. It fetches the [release metadata](https://groot.techsavvyash.dev/cli/latest.json) and shows your version, the latest stable version and the resolved executable path. `--dry-run` is an alias for `--check`. For scripts, use `groot upgrade --check --json` and read `status` (`available`, `current` or `ahead`). After a successful update, `groot upgrade --json` reports `upgraded` with the previous and current versions.
