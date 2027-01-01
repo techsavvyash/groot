@@ -41,6 +41,21 @@ replaceOnce("  await renderMermaid()", `  await renderMermaid()
 
 writeFileSync(path, source)
 
+// A reader may switch chapters before the shared search index arrives.
+// Only the active chapter should attach results and keyboard listeners.
+path = "quartz/components/scripts/search.inline.ts"
+source = readFileSync(path, "utf8")
+replaceOnce("  const data = await fetchData", `  let retired = false
+  window.addCleanup(() => { retired = true })
+  const data = await fetchData
+  if (retired) return`)
+replaceOnce(`  searchButton.addEventListener("click", () => showSearch("basic"))
+  window.addCleanup(() => searchButton.removeEventListener("click", () => showSearch("basic")))`,
+  `  const openSearch = () => showSearch("basic")
+  searchButton.addEventListener("click", openSearch)
+  window.addCleanup(() => searchButton.removeEventListener("click", openSearch))`)
+writeFileSync(path, source)
+
 // Highlighting inserts a space on blank lines to preserve their height.
 // Copy real blank lines so pasted Go and TypeScript pass whitespace checks.
 path = "quartz/components/scripts/clipboard.inline.ts"

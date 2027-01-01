@@ -119,7 +119,18 @@ document.addEventListener("nav", () => {
     "#groot-system-design", "#find-a-design-decision", "#the-problem", "#one-request-through-the-system",
     "#decisions-and-trade-offs", "#reading-order", "#what-has-been-exercised",
   ].includes(location.hash)) {
-    location.replace("/design" + location.hash)
+    // Use Quartz's history navigation so the in-flight search index survives
+    // the redirect and Back skips the obsolete URL. Let the current router
+    // finish the nav event before asking it to load the replacement article.
+    const original = location.href
+    const target = new URL(original)
+    target.pathname = "/design"
+    requestAnimationFrame(() => {
+      if (location.href !== original) return
+      history.replaceState(history.state, "", target)
+      historyTarget = target.href
+      window.spaNavigate(target, true)
+    })
     return
   }
   const menu = document.querySelector<HTMLButtonElement>("#docs-menu")

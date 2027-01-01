@@ -88,10 +88,27 @@ try {
 
   // Old inbound links keep the section even though /documentation now
   // opens the practical guides.
+  const previousLoads = loads
+  let resumeIndex
+  const delayed = new Promise(resolve => { resumeIndex = resolve })
+  await page.route("**/static/contentIndex.json", async route => {
+    await delayed
+    await route.continue()
+  }, { times: 1 })
   await page.goto("/documentation#the-problem")
   await page.waitForURL("/design#the-problem")
   await page.locator("article #the-problem").waitFor()
+  resumeIndex()
+  assert.equal(loads, previousLoads + 1, "A bookmark must keep the same document and search request")
   await page.locator("article code.mermaid svg .node").filter({ hasText: "Previewer" }).first().waitFor()
+  await page.locator(".search-layout .results-container").waitFor({ state: "attached" })
+  await page.locator(".search-button").tap()
+  await page.locator(".search-bar").fill("Validation")
+  await page.locator(".result-card#validation").waitFor()
+  assert.equal(await page.locator(".search-layout .results-container").count(), 1)
+  await page.locator(".result-card#validation").tap()
+  await page.waitForURL("/validation")
+  await page.locator("article #trigger-a-field-error").waitFor()
 
   // A delayed or unavailable stylesheet must never turn an icon into a full row.
   await page.route("**/index.css*", route => route.abort())
