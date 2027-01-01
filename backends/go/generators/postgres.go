@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/techsavvyash/groot/internal/filetree"
+	layout "github.com/techsavvyash/groot/internal/project"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 )
@@ -37,11 +38,12 @@ func (g generation) postgresDependencies() ([]filetree.Change, error) {
 			return nil, nil
 		}
 	}
-	temp, err := os.MkdirTemp("", "groot-postgres-module-")
+	workspace, err := layout.NewStage(g.root.Name(), "postgres-module-")
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(temp)
+	defer workspace.Close()
+	temp := workspace.Dir
 	goMod := fmt.Sprintf("module example.invalid/groot-postgres-dependencies\n\ngo 1.25.0\n\nrequire %s %s\n", pgxModule, pgxVersion)
 	if err := os.WriteFile(filepath.Join(temp, "go.mod"), []byte(goMod), 0600); err != nil {
 		return nil, err

@@ -57,7 +57,7 @@ func Default(name, language string) Manifest {
 		layout = "compact"
 	}
 	return Manifest{
-		Version:    1,
+		Version:    2,
 		Name:       name,
 		Language:   language,
 		Transports: Transports{HTTP: Transport{Enabled: true}, MCP: Transport{Enabled: true}},
@@ -83,6 +83,9 @@ var mappingFields = map[string]bool{
 }
 
 func checkManifestNode(node *yaml.Node, key string) error {
+	if key == "plan" {
+		return nil
+	} // validated with the shared application schema
 	if tag, ok := scalarTags[key]; ok {
 		if node.Kind == yaml.ScalarNode && node.Tag == tag {
 			return nil
@@ -121,8 +124,8 @@ func checkManifestNode(node *yaml.Node, key string) error {
 
 func (manifest Manifest) validate() error {
 	switch {
-	case manifest.Version != 1:
-		return errors.New("version must be 1")
+	case manifest.Version != 1 && manifest.Version != 2:
+		return errors.New("version must be 1 or 2")
 	case !slug.MatchString(manifest.Name):
 		return errors.New("name must be a lowercase slug")
 	case manifest.Language != "go" && manifest.Language != "typescript":
@@ -139,26 +142,40 @@ func (manifest Manifest) validate() error {
 }
 
 func parseManifest(data []byte) (Manifest, error) {
+	manifest, _, err := ParseDocument(data)
+	return manifest, err
+}
+
+// ParseDocument separates the startup profile from the optional generation
+// plan. Callers that package the profile never carry the plan into dist/app.
+func ParseDocument(data []byte) (Manifest, []byte, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
 	if err := decoder.Decode(&doc); err != nil || len(doc.Content) != 1 {
-		return Manifest{}, errors.New("expected a YAML mapping")
+		return Manifest{}, nil, errors.New("expected a YAML mapping")
 	}
 	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
-		return Manifest{}, errors.New("expected a single YAML document")
+		return Manifest{}, nil, errors.New("expected a single YAML document")
+	}
+	if !jsonNode(&doc) {
+		return Manifest{}, nil, errors.New("expected plain YAML without anchors or aliases")
 	}
 	if err := checkManifestNode(doc.Content[0], ""); err != nil {
-		return Manifest{}, err
+		return Manifest{}, nil, err
 	}
 	var header struct{ Name, Language string }
 	if err := doc.Decode(&header); err != nil {
-		return Manifest{}, errors.New("could not decode project header")
+		return Manifest{}, nil, errors.New("could not decode project header")
 	}
 	manifest := Default(header.Name, header.Language)
 	if err := doc.Decode(&manifest); err != nil {
-		return Manifest{}, errors.New("could not decode project fields")
+		return Manifest{}, nil, errors.New("could not decode project fields")
 	}
-	return manifest, manifest.validate()
+	if err := manifest.validate(); err != nil {
+		return Manifest{}, nil, err
+	}
+	plan, err := embeddedPlan(doc.Content[0], manifest)
+	return manifest, plan, err
 }
 
 // Load reads groot.yaml. Only projects without that file use legacy discovery.

@@ -12,7 +12,7 @@ test("access inventory matches actual composed roots and dependencies and fails 
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(),"groot-access-inventory-"))
   try {
     const root = path.join(scratch,"books")
-    fs.cpSync(example,root,{recursive:true,filter:source=>!["node_modules","dist",".groot"].includes(path.basename(source))})
+    fs.cpSync(example,root,{recursive:true,filter:source=>!["node_modules","dist","tmp","runtime"].includes(path.basename(source))})
     // A fresh checkout installs the workspaces, including the runtime under test.
     fs.symlinkSync(path.resolve(import.meta.dirname,"../../../node_modules"),path.join(root,"node_modules"),"dir")
     const request = (operation = "access-operations") => {

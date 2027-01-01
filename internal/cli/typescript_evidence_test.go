@@ -370,14 +370,15 @@ case "$2" in
     printf '{"protocolVersion":1,"backend":"typescript","backendVersion":"test","runtimeVersion":"test","nodeVersion":"22.19.0","irVersions":["1.0","2.0"],"operations":["model","check","config","contracts"%s]}\n' "$review" ;;
   request)
     printf '%s\n' "$3" >> "$GROOT_TEST_EVIDENCE/calls"
-    if [ "$3" = model ] && [ -f "$4/.groot.json" ]; then
+    if [ "$3" = model ] && [ -f "$4/.groot/state.json" ]; then
       cat "$GROOT_TEST_EVIDENCE/model-wired.json"
     else
       cat "$GROOT_TEST_EVIDENCE/$3.json"
     fi ;;
   wire)
     echo wire >> "$GROOT_TEST_EVIDENCE/calls"
-    echo '[]' > .groot.json ;;
+    mkdir -p .groot
+    echo '{"version":1,"operations":[],"sectionHashes":{"operations":"37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"},"generatedFiles":{}}' > .groot/state.json ;;
   check-wire) echo check-wire >> "$GROOT_TEST_EVIDENCE/calls" ;;
   *) exit 99 ;;
 esac

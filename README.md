@@ -75,9 +75,9 @@ POST `{"value":"example"}` to `http://127.0.0.1:8080/v1/shipping/quote` with `Co
 
 For a browser front end, [configure CORS and host middleware](docs/hosting.md#use-a-separate-browser-origin) and [set upload limits per route](docs/hosting.md#set-limits-per-route). For reminders and scheduled notifications, [enqueue an event for a future instant](docs/migrations.md#schedule-a-reminder) in the same transaction as the business write.
 
-Already know the architecture? Save [the payments example](tests/planning/payments.yaml) as `application.yaml` in a new directory. Choose a language, run `groot plan`, review the files, then run `groot apply --expect PLAN_ID` with the displayed identifier. A [larger declaration](tests/planning/repository.yaml) includes shared instances, alternate storage providers and independent transport handlers. See the [planning guide](docs/planning.md).
+Already know the architecture? Save [the payments example](tests/planning/payments.yaml) as `groot.yaml` in an empty directory. Choose a language, run `groot plan`, review the files, then run `groot apply --expect PLAN_ID` with the displayed identifier. A [larger declaration](tests/planning/repository.yaml) includes shared instances, alternate storage providers and independent transport handlers. See the [planning guide](docs/planning.md).
 
-The new `README.md` and `AGENTS.md` include project-specific guidance for developers and coding agents. Commit the generated `.groot/runtime` directory and dependency locks. On a fresh TypeScript checkout, run `npm ci`. For framework development you can opt in to using a local checkout with `--framework /path/to/groot` or `GROOT_FRAMEWORK`.
+The new `README.md` and `AGENTS.md` include project-specific guidance for developers and coding agents. Commit `groot.yaml`, `.groot/state.json`, the pinned runtime in `.groot/runtime/` and dependency locks. Run `groot clean` to remove only `.groot/tmp/`. For an existing project, [preview the layout migration](docs/quickstart.md#upgrade-an-existing-project). On a fresh TypeScript checkout, run `npm ci`. For framework development you can opt in to using a local checkout with `--framework /path/to/groot` or `GROOT_FRAMEWORK`.
 
 ## Repository layout
 
@@ -157,7 +157,9 @@ Run commands from the service directory containing `go.mod` or the generated `pa
 | `groot inspect [--json]` | Read explicit providers and ports from source without invoking constructors. |
 | `groot inspect --full --json` | [IR 2.0](docs/ir-v2.md) adds bindings, typed configuration, endpoints and authored semantic facts. |
 | `groot inspect service shipping/quote --live --json` | Inspect the latest minute of operation counts and latency from a reporting development host. |
-| `groot plan`, `groot apply --expect ID` | [Preview and apply](docs/planning.md) the additive changes from `application.yaml`. |
+| `groot plan`, `groot apply --expect ID` | [Preview and apply](docs/planning.md) the additive changes from the optional `plan` in `groot.yaml`. |
+| `groot project migrate --dry-run` | Preview combining older project files. Omit `--dry-run` to apply the migration. |
+| `groot clean` | Remove disposable files under `.groot/tmp/`. Use `--dry-run` to preview. |
 | `groot config list\|schema\|sync\|validate\|explain\|diff` | Manage [typed configuration](docs/configuration.md) and trace values to their sources. |
 | `groot test` | Run the native test suite. Add `--all-providers` to repeat it with each provider combination. |
 | `groot routes`, `groot openapi`, `groot mcp tools` | Review routes and native protocol contracts. |

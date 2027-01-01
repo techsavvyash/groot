@@ -12,8 +12,11 @@ import (
 
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/planning"
+	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/internal/toolkit"
 )
+
+var typeScriptWireArtifacts = []string{"src/index.ts", "src/settings.ts", "src/bootstrap/composition.generated.ts"}
 
 var generatedControllerPath = regexp.MustCompile(`^src/modules/[a-z][a-z0-9]*(-[a-z0-9]+)*/adapters/inbound/(http|mcp)/[a-z][a-z0-9]*(-[a-z0-9]+)*\.controller\.ts$`)
 var generatedControllerHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -22,14 +25,49 @@ var generatedControllerHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // the original ledger can grant permission to modify these module files.
 // An entry added by the candidate does not confer ownership.
 func managedControllers(before, after map[string]filetree.File) ([]string, error) {
-	const ledger = ".groot-generated.json"
-	var previous, next map[string]string
-	if !before[ledger].Exists() {
-		return nil, nil
-	}
-	if json.Unmarshal(before[ledger].Data, &previous) != nil || previous == nil ||
-		json.Unmarshal(after[ledger].Data, &next) != nil || next == nil {
-		return nil, errors.New("invalid TypeScript generated-file ledger")
+	previous, next := map[string]string{}, map[string]string{}
+	state := filepath.FromSlash(project.StatePath)
+	if before[state].Exists() || after[state].Exists() {
+		var old project.State
+		if before[state].Exists() {
+			var err error
+			old, err = project.DecodeState(before[state].Data, "typescript")
+			if err != nil {
+				return nil, err
+			}
+		}
+		current, err := project.DecodeState(after[state].Data, "typescript")
+		if err != nil {
+			return nil, err
+		}
+		previous, next = old.GeneratedFiles, current.GeneratedFiles
+		delete(old.SectionHashes, "operations")
+		delete(current.SectionHashes, "operations")
+		if !maps.Equal(old.SectionHashes, current.SectionHashes) {
+			return nil, errors.New("TypeScript wiring modified non-operation metadata")
+		}
+		// Changes to the consolidated state may not confer ownership of
+		// another file, even if the candidate did not change its bytes yet.
+		names := maps.Clone(next)
+		maps.Copy(names, previous)
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			if slices.Contains(typeScriptWireArtifacts, name) {
+				file := after[filepath.FromSlash(name)]
+				if !file.Exists() || wireDigest(file) != next[name] {
+					return nil, fmt.Errorf("generated file does not match the candidate ledger: %s", name)
+				}
+			} else if previous[name] != next[name] && (previous[name] == "" || !generatedControllerPath.MatchString(name)) {
+				return nil, fmt.Errorf("TypeScript wiring changed ownership of %s", name)
+			}
+		}
+	} else {
+		const ledger = project.LegacyGenerated
+		if !before[ledger].Exists() {
+			return nil, nil
+		}
+		if json.Unmarshal(before[ledger].Data, &previous) != nil || previous == nil || json.Unmarshal(after[ledger].Data, &next) != nil || next == nil {
+			return nil, errors.New("invalid TypeScript generated-file ledger")
+		}
 	}
 	var controllers []string
 	for _, name := range slices.Sorted(maps.Keys(previous)) {
@@ -61,11 +99,12 @@ func managedTypeScriptWire(dir, framework, configDirectory string) error {
 		return err
 	}
 	defer root.Close()
-	stage, before, err := stageProject(dir, root, configDirectory)
+	workspace, before, err := stageProject(root, configDirectory)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer workspace.Close()
+	stage := workspace.Dir
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -168,9 +207,11 @@ func checkTypeScriptDevCandidate(stage, executable string, run func(string, ...s
 }
 
 func typeScriptWireChanges(before, after map[string]filetree.File) ([]filetree.Change, error) {
-	artifacts := []string{
-		".groot.json", ".groot-generated.json", "src/index.ts", "src/settings.ts",
-		"src/bootstrap/composition.generated.ts",
+	artifacts := slices.Clone(typeScriptWireArtifacts)
+	if before[project.LegacyGenerated].Exists() || before[".groot.json"].Exists() {
+		artifacts = append(artifacts, ".groot.json", project.LegacyGenerated)
+	} else {
+		artifacts = append(artifacts, project.StatePath)
 	}
 	controllers, err := managedControllers(before, after)
 	if err != nil {

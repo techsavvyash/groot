@@ -142,11 +142,12 @@ func packageProject(manifest project.Manifest, requested map[string]string) erro
 		return err
 	}
 
-	stage, err := os.MkdirTemp("", "groot-native-build-")
+	workspace, err := project.NewStage(root.Name(), "build-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer workspace.Close()
+	stage := workspace.Dir
 	meta := delivery.Metadata{Providers: pins, Version: 1, CLI: cliVersion(), IR: "2.0", Runtime: version, Language: manifest.Language, Project: manifest.Name, SourceSHA256: fingerprint}
 	profile, err := yaml.Marshal(manifest)
 	if err != nil {
@@ -167,11 +168,12 @@ func packageProject(manifest project.Manifest, requested map[string]string) erro
 		native := filepath.Join(stage, name)
 		dir := "."
 		if len(pins) > 0 {
-			dir, err = stageGoProviders(root, manifest, pins)
+			candidate, err := stageGoProviders(root, manifest, pins)
 			if err != nil {
 				return err
 			}
-			defer os.RemoveAll(dir)
+			defer candidate.Close()
+			dir = candidate.Dir
 		}
 		if err := runNativeCommand(dir, "go", "build", "-trimpath", "-buildvcs=false", "-o", native, "./cmd/service"); err != nil {
 			return err

@@ -27,7 +27,7 @@ test("combined review matches standalone gates and never reuses stale evidence",
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "groot-review-"))
   const project = path.join(parent, "books")
   try {
-    fs.cpSync(example, project, { recursive: true, filter: source => !["node_modules", "dist", ".groot"].includes(path.basename(source)) })
+    fs.cpSync(example, project, { recursive: true, filter: source => !["node_modules", "dist", "tmp", "runtime"].includes(path.basename(source)) })
     // A clean framework checkout has just the workspace installation.
     fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(project, "node_modules"), "dir")
     const request = (operation: string, root = project) => {

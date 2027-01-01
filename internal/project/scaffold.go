@@ -83,15 +83,30 @@ func addIgnorePatterns(root string, manifest Manifest) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	patterns := []string{
-		".env", "/" + filepath.ToSlash(filepath.Join(manifest.Config.Directory, "local.yaml")),
-		"/dist/", "/.groot/*", "!/.groot/runtime/", "!/.groot/runtime/typescript/dist/", "!/.groot/runtime/typescript/dist/**",
+	return os.WriteFile(path, IgnorePatterns(data, manifest), 0644)
+}
+
+// IgnorePatterns upgrades only the old Groot entries, keeping user rules.
+func IgnorePatterns(data []byte, manifest Manifest) []byte {
+	patterns := []string{".env", "/" + filepath.ToSlash(filepath.Join(manifest.Config.Directory, "local.yaml")), "/dist/", "/.groot/tmp/"}
+	if manifest.Language == "typescript" {
+		patterns = append(patterns, "!/.groot/runtime/typescript/dist/", "!/.groot/runtime/typescript/dist/**")
 	}
 	if manifest.Language == "go" {
 		patterns = append(patterns, "/service")
 	}
-	contents := strings.TrimRight(string(data), "\n")
-	existing := strings.Split(contents, "\n")
+	newline := "\n"
+	if strings.Contains(string(data), "\r\n") {
+		newline = "\r\n"
+	}
+	var existing []string
+	for _, line := range strings.Split(strings.TrimRight(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), "\n") {
+		if line == "/.groot/*" || line == "!/.groot/runtime/" || (manifest.Language == "go" && (line == "!/.groot/runtime/typescript/dist/" || line == "!/.groot/runtime/typescript/dist/**")) {
+			continue
+		}
+		existing = append(existing, line)
+	}
+	contents := strings.Join(existing, newline)
 	for _, pattern := range patterns {
 		found := false
 		for _, line := range existing {
@@ -102,10 +117,10 @@ func addIgnorePatterns(root string, manifest Manifest) error {
 		}
 		if !found {
 			if contents != "" {
-				contents += "\n"
+				contents += newline
 			}
 			contents += pattern
 		}
 	}
-	return os.WriteFile(path, []byte(contents+"\n"), 0644)
+	return []byte(contents + newline)
 }

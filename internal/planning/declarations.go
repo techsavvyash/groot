@@ -1,73 +1,10 @@
 package planning
 
 import (
-	"encoding/json"
-	"errors"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
-
-// Use the same public schema as editors. Reject YAML features with no JSON
-// equivalent before decoding typed structs, including implicit key merges.
-func validateApplicationDocument(data []byte) error {
-	invalid := errors.New("invalid application.yaml, expected a version 1 application intent")
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || !jsonNode(&doc) {
-		return invalid
-	}
-	var raw any
-	if err := doc.Decode(&raw); err != nil {
-		return invalid
-	}
-	normalized, err := json.Marshal(raw)
-	if err != nil || json.Unmarshal(normalized, &raw) != nil {
-		return invalid
-	}
-	schema, err := intentSchema()
-	if err != nil {
-		return err
-	}
-	if schema.Validate(raw) != nil {
-		return invalid
-	}
-	return nil
-}
-
-func jsonNode(n *yaml.Node) bool {
-	if n.Anchor != "" || n.Kind == yaml.AliasNode {
-		return false
-	}
-	switch n.Kind {
-	case yaml.DocumentNode:
-		if len(n.Content) != 1 {
-			return false
-		}
-	case yaml.MappingNode:
-		if n.ShortTag() != "!!map" {
-			return false
-		}
-	case yaml.SequenceNode:
-		if n.ShortTag() != "!!seq" {
-			return false
-		}
-	case yaml.ScalarNode:
-		switch n.ShortTag() {
-		case "!!str", "!!int", "!!float", "!!bool", "!!null":
-			return true
-		default:
-			return false
-		}
-	default:
-		return false
-	}
-	for i, child := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 0 && child.ShortTag() != "!!str" || !jsonNode(child) {
-			return false
-		}
-	}
-	return true
-}
 
 type outboundPort struct {
 	Name string `yaml:"name"`

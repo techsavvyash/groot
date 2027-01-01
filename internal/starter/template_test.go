@@ -50,7 +50,7 @@ func TestPackageAndRename(t *testing.T) {
 			if err := Create(toolkit, "books", dir, app); err != nil {
 				t.Fatal(err)
 			}
-			intent, err := planning.ParseApplication([]byte(data(t, filepath.Join(dir, "application.yaml"))))
+			intent, err := planning.ParseApplication([]byte(data(t, filepath.Join(dir, "groot.yaml"))))
 			if err != nil || intent.Application == nil || *intent.Application != app || len(intent.Steps) == 0 {
 				t.Fatalf("wrong application: %#v %v", intent.Application, err)
 			}
@@ -89,7 +89,7 @@ func TestPackageAndRename(t *testing.T) {
 func TestBooksProjectsDeclareTheSameSteps(t *testing.T) {
 	read := func(project string) planning.Spec {
 		t.Helper()
-		raw := data(t, filepath.Join("..", "..", "examples", project, "application.yaml"))
+		raw := data(t, filepath.Join("..", "..", "examples", project, "groot.yaml"))
 		spec, err := planning.ParseApplication([]byte(raw))
 		if err != nil {
 			t.Fatal(err)

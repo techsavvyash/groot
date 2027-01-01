@@ -40,7 +40,7 @@ Use Go 1.25+ for Go services or Node.js 22.19+ and npm for Effect TypeScript. Th
 
 On Apple silicon, use a native `linux/arm64` container for Docker. We saw intermittent startup failures when forcing a Linux x86-64 binary through emulation. The Go project tracks [similar failures under Docker on ARM Macs](https://github.com/golang/go/issues/76985).
 
-If you already know the required ports, adapters, HTTP routes and MCP tools, [create the service from one reviewed application.yaml](planning.md). The walkthrough below shows how to add them individually.
+If you already know the required ports, adapters, HTTP routes and MCP tools, [create a service from a reviewed groot.yaml](planning.md). The walkthrough below shows how to add them individually.
 
 ## Upgrade the CLI
 
@@ -124,13 +124,13 @@ In the service implementation, replace the echo with a string prefix. For Go, re
 
 The development server prepares a candidate separately and keeps the current address stable. A compile error or startup failure leaves the last healthy service running. Correct the source and save again. The [developer reload test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/dev.py) exercises both failures, recovery and shutdown on Unix. Go MCP stdio runs as a single process without HTTP proxying.
 
-Run `groot wire` before committing changed declarations. The development server uses a temporary build, so a working dev server alone does not mean the tracked generated files are current. Keep `.groot-wire.json` together with the generated Go injector files. The CLI verifies their hashes before writing and stops if someone has edited them.
+Run `groot wire` before committing changed declarations. The development server uses a temporary build, so a working dev server alone does not mean the tracked generated files are current. Commit `.groot/state.json` with the generated files. Groot checks their hashes before replacing them and reports conflicting edits.
 
 If a web client runs on another origin, [configure CORS and host middleware](hosting.md#use-a-separate-browser-origin) in the application bootstrap. [Per-route limits](hosting.md#set-limits-per-route) let attachment uploads use a larger budget. To plan future work in an existing PostgreSQL transaction, [schedule the first outbox delivery](migrations.md#schedule-a-reminder).
 
 ## Configuration and tests
 
-`groot.yaml` records project preferences. `config/default.yaml` holds shared deployment defaults. Keep `config/local.yaml` private. Add [typed keys](configuration.md) in the module, then run these from the service root.
+`groot.yaml` records project preferences and the optional [generation plan](planning.md). `config/default.yaml` holds shared deployment defaults. Keep `config/local.yaml` private. Add [typed keys](configuration.md) in the module, then run these from the service root.
 
 ```sh
 groot config sync
@@ -138,9 +138,53 @@ groot config validate --env test
 groot test
 ```
 
+## Project files and cleanup
+
+Go and TypeScript use the same project layout. Edit the manifest and your native source. Groot maintains the files below `.groot/`.
+
+```text
+groot.yaml                Project settings and an optional plan
+.groot/
+  state.json              Generator metadata and ownership hashes
+  runtime/                Pinned runtime for portable projects
+  tmp/                    Ignored, safe to remove with groot clean
+    staging/              Working copies and build intermediates
+    live.json             Local observations from groot dev
+config/
+  default.yaml            Shared deployment values
+  local.yaml              Private overrides
+```
+
+The manifest uses version 2. Generator state has its own format version, currently 1. It records the hashes of files Groot manages. TypeScript also keeps operations, provider families, port bindings, adapters and error declarations there. Restore missing state from Git before regenerating code.
+
+Stop `groot dev` before cleanup. The preview and cleanup commands also accept `--json`.
+
+```sh
+groot clean --dry-run
+groot clean
+```
+
+Cleanup removes only `.groot/tmp/`. It preserves source, generator state, pinned runtimes, configuration, API snapshots, installed dependencies and `dist/`. Running it again is safe. It refuses a symlink in place of `.groot/` or `tmp/`.
+
+## Upgrade an existing project
+
+Projects with a version 1 manifest and separate generator files remain readable. Use a CLI that includes `groot project migrate`. From the project root, review the affected paths, migrate and verify the result.
+
+```sh
+groot project migrate --dry-run
+groot project migrate
+groot wire
+groot check
+git status --short
+```
+
+The migration folds a matching `application.yaml` into `groot.yaml` under `plan`, consolidates the old `.groot*.json` files into `.groot/state.json` and updates `.gitignore`. It moves an existing development snapshot into `.groot/tmp/`. It preserves ownership hashes, including the original hashes of customized files. A second run reports no changes.
+
+If two plans conflict or a metadata file has been edited, resolve the reported conflict before retrying. Review and commit the file changes together. Update the CLI in CI and on teammates' machines before using the new layout. Database migrations use the separate [storage commands](migrations.md).
+
 ## Share a project
 
-Commit `.groot/runtime/`, including its manifest, and your language lockfiles. The Go starter points its module replacement at the project-local Go runtime. The TypeScript starter points its `file:` dependency at the compiled runtime in the same project. On a fresh checkout use `npm ci` for TypeScript, then `groot wire`, `groot check`, `groot test`, `groot build` and `groot doctor` in either language. Do not commit `.groot/live.json`, credentials or `config/local.yaml`.
+Commit `groot.yaml`, `.groot/state.json`, `.groot/runtime/` and your language lockfiles. The Go starter points its module replacement at the project-local Go runtime. The TypeScript starter points its `file:` dependency at the compiled runtime in the same project. On a fresh checkout use `npm ci` for TypeScript, then `groot wire`, `groot check`, `groot test`, `groot build` and `groot doctor` in either language. Keep `.groot/tmp/`, credentials and `config/local.yaml` out of Git.
 
 The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/install.py) moves the installed toolkit, makes the original checkout unavailable, and rebuilds both applications from their Git-tracked files. For a basic starter, pass `--framework /absolute/path/to/groot` to `groot new` or set `GROOT_FRAMEWORK` to keep a dependency on that checkout. Add `--pin-runtime` to vendor the local runtime. The [Books template](books-preview.md) always vendors the selected runtime, including when you choose a local framework. Unset the variable to use the installed toolkit by default.
 
@@ -162,6 +206,6 @@ Run `groot check`, `groot test`, `groot build` and `groot doctor`. Review the co
 
 ## What the CLI verifies
 
-Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations, the application bootstrap, port capabilities and native types. The introductory quote takes a string. For a typed operation, use [a handler with an explicit port](generation.md) and review the derived public fields. Keep `.groot.json` and `.groot-generated.json` under version control in Effect applications. Edit native declarations and run `groot wire` to refresh the composition.
+Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations, the application bootstrap, port capabilities and native types. The introductory quote takes a string. For a typed operation, use [a handler with an explicit port](generation.md) and review the derived public fields. Edit native declarations and run `groot wire` to refresh the composition.
 
 This introductory service uses no authentication or durable storage. Keep it on loopback. Separate [provider selection](providers.md) from data migration.

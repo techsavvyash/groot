@@ -93,6 +93,8 @@ for language in go typescript; do
     "$cli" new "demo-$language" --lang "$language" --framework "$source_root"
     cd "demo-$language"
     test -s groot.yaml
+    test -s .groot/state.json
+    test ! -f application.yaml
     test -s AGENTS.md
     if [[ $language == typescript ]]; then npm ci --no-audit --no-fund; fi
     "$cli" generate service shipping/quote
@@ -102,6 +104,7 @@ for language in go typescript; do
     "$cli" config sync
     "$cli" config validate --env test
     "$cli" inspect --json
+    "$cli" clean
     "$cli" check --json
     "$cli" test
     "$cli" build

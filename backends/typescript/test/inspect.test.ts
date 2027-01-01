@@ -21,3 +21,13 @@ test("resolves split declarations and rejects duplicate ports", () => {
     assert.throws(() => inspect(dir), /ambiguous ID/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+test("ignores pinned runtime and live copies during module discovery", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "groot-inspect-"))
+  try {
+    for (const destination of ["", ".groot/tmp/staging/candidate", ".groot/runtime", ".GROOT/tmp/another"]) {
+      fs.cpSync(fixture, path.join(root, destination), { recursive: true })
+    }
+    assert.deepEqual(inspect(root), inspect(fixture))
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})

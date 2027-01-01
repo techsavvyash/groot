@@ -28,7 +28,7 @@ func TestDevFingerprintIgnoresLogsAndDeploymentValues(t *testing.T) {
 	}
 	write("local.log", "writing a diagnostic\n")
 	write(".env", "SECRET=canary\n")
-	write(".groot/live.json", "{}\n")
+	write(".groot/tmp/live.json", "{}\n")
 	write("deployment/values/debug.go", "ignored configuration directory\n")
 	got, err := devFingerprint(dir, "config")
 	if err != nil || got != original {

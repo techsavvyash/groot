@@ -30,7 +30,7 @@ groot new books-go --lang go --template books
 groot new books-ts --lang typescript --template books
 ```
 
-Groot installs the project dependencies, pins the runtime under `.groot/runtime` and prepares the wiring and contracts. Each directory has its own `application.yaml`, `groot.yaml`, `README.md` and `AGENTS.md`. You can move a project outside the Groot checkout. Keep its pinned runtime and lockfiles in version control.
+Groot installs the project dependencies, pins the runtime under `.groot/runtime` and prepares the wiring and contracts. Each project has one `groot.yaml` containing settings and its plan. Commit `.groot/state.json` with the generated source. `groot clean` removes [disposable files](quickstart.md#project-files-and-cleanup) in `.groot/tmp/`. You can move a project outside the Groot checkout. Keep its pinned runtime and lockfiles in version control.
 
 Start the Go app in one terminal.
 
@@ -56,11 +56,11 @@ The client sends real HTTP requests, initializes MCP, lists tools and compares t
 
 ### Review the files before creating a project
 
-Each example has its own `application.yaml`. Copy the [Go declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-go/application.yaml) or [TypeScript declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/application.yaml) into an empty directory to [review a plan before creating a project](planning.md). Both support either target language. Replace `REVIEWED_ID` with the ID you approved.
+Each example has its own `groot.yaml`. Copy the [Go declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-go/groot.yaml) or [TypeScript declaration](https://github.com/techsavvyash/groot/blob/main/examples/books-ts/groot.yaml) into an empty directory to [review a plan before creating a project](planning.md). Both support either target language. Replace `REVIEWED_ID` with the ID you approved.
 
 ```sh
-groot plan application.yaml --project accounts --lang typescript --json
-groot apply application.yaml --project accounts --lang typescript --expect REVIEWED_ID
+groot plan groot.yaml --project accounts --lang typescript --json
+groot apply groot.yaml --project accounts --lang typescript --expect REVIEWED_ID
 cd accounts
 groot plan --json
 ```
@@ -178,7 +178,7 @@ groot contracts check
 
 The generator derives the new wire format from the port signature. POST `{"quantity":12,"unit_paise":10000}` to `/v1/invoices/estimate` for `{"result":{"subtotal":120000,"discount":6000,"total":114000}}`. Call `available_plans` with `{}` for `{"result":[1,3]}`. The original contracts remain unchanged. Give a custom public vocabulary or a multi-service composition its own explicit handler, as the preview tool does.
 
-Review `application.yaml` alongside any native changes. The [full IR](ir-v2.md) flags workflows as incomplete until the new operations have workflow declarations. An earlier claim of complete coverage cannot silently cover a new route.
+Review the `plan` in `groot.yaml` alongside any native changes. The [full IR](ir-v2.md) flags workflows as incomplete until the new operations have workflow declarations. An earlier claim of complete coverage cannot silently cover a new route.
 
 ### Recover from a missing generated file
 

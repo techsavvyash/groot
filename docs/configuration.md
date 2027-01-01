@@ -8,7 +8,7 @@ Define keys in native code. Supply deployment values through YAML, a provider or
 
 | Location | Owner and purpose |
 | --- | --- |
-| `groot.yaml` | Project language and tooling preferences |
+| `groot.yaml` | Project language, tooling preferences and optional [generation plan](planning.md) |
 | `internal/payments/config.go` or `src/modules/payments/config.ts` | Typed definitions, constraints, defaults and lifecycle |
 | `config/default.yaml` | Shared deployment defaults |
 | `config/development.yaml`, `test.yaml` or `production.yaml` | Environment overrides in the same directory |
@@ -19,10 +19,10 @@ Resolve from lowest to highest priority. Start with declaration defaults, overla
 
 ## Try it from a new service
 
-The scaffold includes `groot.yaml`, `config/default.yaml`, a list of ignored files and an agent guide. The [project schema](https://groot.techsavvyash.dev/spec/project/v1/project.schema.json) covers tooling preferences. For example, this service uses the standard configuration directory.
+The scaffold includes `groot.yaml`, `config/default.yaml`, a list of ignored files and an agent guide. The [project schema](https://groot.techsavvyash.dev/spec/project/v2/project.schema.json) covers the project header and optional `plan`. Groot leaves generation instructions out of the deployment profile in `dist/app/groot.yaml`. This service uses the standard configuration directory.
 
 ```yaml
-version: 1
+version: 2
 name: checkout
 language: go
 transports:

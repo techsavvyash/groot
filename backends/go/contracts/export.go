@@ -88,11 +88,12 @@ func ExportForEnvironment(root, environment string) (openapiJSON, toolsJSON []by
 			return nil, nil, err
 		}
 	}
-	temp, err := os.MkdirTemp("", "groot-contracts-")
+	workspace, err := project.NewStage(root, "contracts-")
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.RemoveAll(temp)
+	defer workspace.Close()
+	temp := workspace.Dir
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	var accessContract heimdallmap.Contract

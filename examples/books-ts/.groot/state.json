@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "operations": [
+    {
+      "feature": "invoices",
+      "name": "list-plans",
+      "http": true,
+      "mcp": false,
+      "transport": "http",
+      "uses": [
+        "PlanLister"
+      ]
+    },
+    {
+      "feature": "invoices",
+      "name": "plans",
+      "http": false,
+      "mcp": false
+    },
+    {
+      "feature": "invoices",
+      "name": "preview",
+      "http": false,
+      "mcp": false
+    },
+    {
+      "feature": "invoices",
+      "name": "preview",
+      "http": true,
+      "mcp": false,
+      "transport": "http",
+      "uses": [
+        "Preview"
+      ],
+      "controller": "Invoices"
+    },
+    {
+      "feature": "invoices",
+      "name": "preview-plan",
+      "http": false,
+      "mcp": true,
+      "transport": "mcp",
+      "uses": [
+        "Preview",
+        "PlanSplitter"
+      ],
+      "controller": "Payments"
+    }
+  ],
+  "families": [
+    {
+      "feature": "invoices",
+      "name": "catalog",
+      "ports": [
+        {
+          "symbol": "PlanStore",
+          "file": "plan-store"
+        }
+      ],
+      "candidates": [
+        "memory",
+        "postgres"
+      ],
+      "default": "memory"
+    }
+  ],
+  "bindings": [
+    {
+      "feature": "invoices",
+      "port": "PlanLister",
+      "portFile": "plan-lister",
+      "implementation": "PlansService",
+      "implementationFile": "plans"
+    },
+    {
+      "feature": "invoices",
+      "port": "PlanSplitter",
+      "portFile": "plan-splitter",
+      "implementation": "PlansService",
+      "implementationFile": "plans"
+    }
+  ],
+  "errors": [
+    {
+      "feature": "invoices",
+      "name": "invalid-line",
+      "kind": "invalid"
+    },
+    {
+      "feature": "invoices",
+      "name": "plan-unavailable",
+      "kind": "invalid"
+    },
+    {
+      "feature": "invoices",
+      "name": "plan-store-unavailable",
+      "kind": "unavailable"
+    }
+  ],
+  "sectionHashes": {
+    "bindings": "8e33a571a0c73bb88e81593551d2b9a5c149a56b4ad58877fc0d5641f3344277",
+    "errors": "bbfeff8cc2aaab37e3d5586ae017fc915f2d56d583243a080f4af1447f041b8d",
+    "families": "bd392b085f58a057b7ad6ed9e396f5ad7a71a82f6c3d7b9d70a47e5ee5a18b84",
+    "operations": "23206e3def2d2f869231aac8b7af4d20cb19b88ddc3f3a399b90b0a474e0b7b5"
+  },
+  "generatedFiles": {
+    "src/bootstrap/composition.generated.ts": "19889eaac46e5ee43abe17fd4be8e247998dd044d42710a4b0e3c76816a023fc",
+    "src/modules/invoices/adapters/inbound/http/invoices.controller.ts": "520485afec84a2865ab10df4d5e4b86fded389e6c28733163c2bd7958ddaef20",
+    "src/modules/invoices/adapters/inbound/mcp/payments.controller.ts": "a4ac658cb91ae90d7153e863250827801b177a6641434d5534d40d3040ee2602",
+    "src/modules/invoices/errors.ts": "ccb9f013170da36dc65dab86e1214ff5047ba2aaf28f15e067a0d5e677c76c2a",
+    "src/modules/invoices/families/adapter-postgres-postgres-config.ts": "9f26877645acb6ec78c7b56013fd64e3393fdc2b9a40fa2d39d08d1b392b2f95",
+    "src/modules/invoices/families/catalog-config.ts": "86de3eaff6d42fb85a44b350f44a17c11769ce4f42737270bf8b6eb3523094b1",
+    "src/modules/invoices/module.ts": "473b662952227f0736c4ec86ea6ed458c7f010c37638d388289da1333dcd634f",
+    "src/modules/invoices/services.ts": "c7cc4b697cc936bd80bedc43868fadb39eab4696866db48c42d1110e1346691a",
+    "src/settings.ts": "dab064eca783cea27d5c12ae4c2adce0f87a4ae55c62cb3acdbc060d7d507e69"
+  }
+}

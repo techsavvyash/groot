@@ -14,6 +14,12 @@ groot dev
 
 Use `groot test`, `groot build` and `groot doctor` to verify and package the service. `groot run` starts the checked application. The [Groot quickstart](https://groot.techsavvyash.dev/quickstart) explains the full workflow.
 
+## Project files
+
+Edit `groot.yaml` for project settings. Its optional `plan` describes generation steps. Preview them with `groot plan` and apply a reviewed plan with `groot apply --expect PLAN_ID`.
+
+Commit `.groot/state.json` with generated files. It records ownership checksums. Keep any pinned `.groot/runtime/` in Git too. After stopping `groot dev`, use `groot clean --dry-run` to preview cleanup or `groot clean` to remove only `.groot/tmp/`.
+
 ## Work on a feature
 
 Find domain rules, application services, ports and adapters under {{LOCATION}}. Native module and bootstrap declarations choose providers and transports. Keep generated wiring under Groot's control. The following example creates a feature using names that are not already in the project.

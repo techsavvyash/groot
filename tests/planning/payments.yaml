@@ -1,23 +1,23 @@
-version: 1
-application:
-  name: payments
-  language: typescript
-modules:
-  - name: payments
-    services:
-      - name: create
-        requires: [payment-store]
-    ports:
-      outbound:
-        - name: payment-store
-    adapters:
-      - name: memory
-        implements: payment-store
-    transports:
-      http:
-        - operation: create
-          method: POST
-          path: /v1/payments
-      mcp:
-        - operation: create
-          name: create_payment
+version: 2
+name: payments
+language: typescript
+plan:
+  modules:
+    - name: payments
+      services:
+        - name: create
+          requires: [payment-store]
+      ports:
+        outbound:
+          - name: payment-store
+      adapters:
+        - name: memory
+          implements: payment-store
+      transports:
+        http:
+          - operation: create
+            method: POST
+            path: /v1/payments
+        mcp:
+          - operation: create
+            name: create_payment

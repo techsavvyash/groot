@@ -18,17 +18,68 @@ import (
 	backend "github.com/techsavvyash/groot/backends/go"
 	check "github.com/techsavvyash/groot/backends/go/analysis"
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/irjson"
 	"github.com/techsavvyash/groot/internal/planning"
 	"github.com/techsavvyash/groot/internal/project"
 )
 
-const wireLedger = ".groot-wire.json"
+const wireLedger = project.StatePath
 
 var ownedWire = []string{"cmd/service/wire.go", "cmd/service/wire_gen.go"}
 
 func wireDigest(file filetree.File) string {
 	hash := sha256.Sum256(file.Data)
 	return hex.EncodeToString(hash[:])
+}
+
+type legacyWireState struct {
+	Version int               `json:"version"`
+	Files   map[string]string `json:"files"`
+}
+
+type wireRecord struct {
+	filetree.File
+	path  string
+	files map[string]string
+}
+
+func readLedger(root *os.Root, language string) (wireRecord, error) {
+	var record wireRecord
+	legacy := project.LegacyWire
+	if language == "typescript" {
+		legacy = project.LegacyGenerated
+	}
+	f, err := filetree.Read(root, wireLedger)
+	if err != nil {
+		return record, err
+	}
+	prior, err := filetree.Read(root, legacy)
+	if err != nil {
+		return record, err
+	}
+	if f.Exists() && prior.Exists() {
+		return record, errors.New("mixed generator state: remove the obsolete root ledger after verifying .groot/state.json")
+	}
+	record.path, record.File = wireLedger, f
+	if f.Exists() {
+		state, err := project.DecodeState(f.Data, language)
+		if err != nil {
+			return record, err
+		}
+		record.files = state.GeneratedFiles
+	} else if prior.Exists() {
+		record.path, record.File = legacy, prior
+		if language == "go" {
+			var data legacyWireState
+			if irjson.Decode(prior.Data, &data) != nil || data.Version != 1 {
+				return record, errors.New("invalid Wire ownership ledger")
+			}
+			record.files = data.Files
+		} else if irjson.Decode(prior.Data, &record.files) != nil || record.files == nil {
+			return record, errors.New("invalid TypeScript generated-file ledger")
+		}
+	}
+	return record, nil
 }
 
 // Report missing owned outputs before model extraction. With no composition
@@ -39,30 +90,17 @@ func checkWiringPresence(language string, asJSON bool) error {
 		return err
 	}
 	defer root.Close()
-	ledger := wireLedger
-	if language == "typescript" {
-		ledger = ".groot-generated.json"
-	}
-	file, err := filetree.Read(root, ledger)
-	if err != nil || !file.Exists() {
+	record, err := readLedger(root, language)
+	if err != nil {
 		return err
 	}
-	var outputs map[string]string
-	if language == "go" {
-		var record struct{ Files map[string]string }
-		if json.Unmarshal(file.Data, &record) == nil {
-			outputs = record.Files
-		}
-	} else {
-		_ = json.Unmarshal(file.Data, &outputs)
-	}
+	outputs := record.files
 	for _, path := range slices.Sorted(maps.Keys(outputs)) {
 		if language == "go" {
 			if !slices.Contains(ownedWire, path) {
 				continue
 			}
-		} else if path != ".groot.json" && path != "src/bootstrap/composition.generated.ts" &&
-			path != "src/settings.ts" && path != "src/index.ts" && !generatedControllerPath.MatchString(path) {
+		} else if path != ".groot.json" && !slices.Contains(typeScriptWireArtifacts, path) && !generatedControllerPath.MatchString(path) {
 			continue
 		}
 		if _, err := root.Lstat(filepath.FromSlash(path)); !errors.Is(err, os.ErrNotExist) {
@@ -79,20 +117,14 @@ func checkWiringPresence(language string, asJSON bool) error {
 	return nil
 }
 
-func wireOwnership(root *os.Root) (map[string]filetree.File, filetree.File, error) {
+func wireOwnership(root *os.Root) (map[string]filetree.File, wireRecord, error) {
 	files := map[string]filetree.File{}
-	ledger, err := filetree.Read(root, wireLedger)
+	ledger, err := readLedger(root, "go")
 	if err != nil {
 		return nil, ledger, err
 	}
-	var manifest struct {
-		Version int
-		Files   map[string]string
-	}
-	if ledger.Exists() {
-		if json.Unmarshal(ledger.Data, &manifest) != nil || manifest.Version != 1 || len(manifest.Files) != len(ownedWire) {
-			return nil, ledger, errors.New("invalid Wire ownership ledger")
-		}
+	if ledger.Exists() && len(ledger.files) != len(ownedWire) {
+		return nil, ledger, errors.New("invalid Wire ownership ledger")
 	}
 	for _, path := range ownedWire {
 		file, err := filetree.Read(root, filepath.FromSlash(path))
@@ -102,11 +134,11 @@ func wireOwnership(root *os.Root) (map[string]filetree.File, filetree.File, erro
 		if ledger.Exists() {
 			// An absent output can be recreated in a private stage. Never
 			// accept a malformed ledger or replace an edited output.
-			digest, err := hex.DecodeString(manifest.Files[path])
+			digest, err := hex.DecodeString(ledger.files[path])
 			if err != nil || len(digest) != sha256.Size {
 				return nil, ledger, errors.New("invalid Wire ownership ledger")
 			}
-			if file.Exists() && manifest.Files[path] != wireDigest(file) {
+			if file.Exists() && ledger.files[path] != wireDigest(file) {
 				return nil, ledger, fmt.Errorf("generated Wire file modified: %s", path)
 			}
 		}
@@ -115,16 +147,26 @@ func wireOwnership(root *os.Root) (map[string]filetree.File, filetree.File, erro
 	return files, ledger, nil
 }
 
-func wireImage(files map[string]filetree.File) filetree.File {
+func (record wireRecord) apply(root *os.Root, files map[string]filetree.File, changes []filetree.Change) error {
 	hashes := map[string]string{}
 	for path, file := range files {
 		hashes[path] = wireDigest(file)
 	}
-	data, _ := json.MarshalIndent(struct {
-		Version int               `json:"version"`
-		Files   map[string]string `json:"files"`
-	}{1, hashes}, "", "  ")
-	return filetree.ExistingFile(append(data, '\n'), 0644)
+	var next filetree.File
+	if record.path == project.LegacyWire {
+		data, err := json.MarshalIndent(legacyWireState{Version: 1, Files: hashes}, "", "  ")
+		if err != nil {
+			return err
+		}
+		next = filetree.ExistingFile(append(data, '\n'), 0644)
+	} else {
+		var err error
+		next, err = project.StateFile(project.State{Version: 1, GeneratedFiles: hashes})
+		if err != nil {
+			return err
+		}
+	}
+	return filetree.Apply(root, append(changes, filetree.Change{Path: record.path, Old: record.File, New: next}))
 }
 
 func seedWireLedger(dir string) error {
@@ -142,7 +184,7 @@ func seedWireLedger(dir string) error {
 			return errors.New("missing freshly generated Wire file")
 		}
 	}
-	return filetree.Apply(root, []filetree.Change{{Path: wireLedger, Old: ledger, New: wireImage(files)}})
+	return ledger.apply(root, files, nil)
 }
 
 func wireDiagnostics(update bool) []check.Diagnostic {
@@ -186,11 +228,12 @@ func managedWire(dir string, update bool) error {
 	if err != nil {
 		return err
 	}
-	stage, before, err := stageProject(dir, root, manifest.Config.Directory)
+	workspace, before, err := stageProject(root, manifest.Config.Directory)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer workspace.Close()
+	stage := workspace.Dir
 	if err := preserveStagedLegacyIdentity(stage, manifest); err != nil {
 		return err
 	}
@@ -220,11 +263,10 @@ func managedWire(dir string, update bool) error {
 			return fmt.Errorf("%s changed while generating Wire", path)
 		}
 	}
-	changes = append(changes, filetree.Change{Path: wireLedger, Old: ledger, New: wireImage(next)})
-	return filetree.Apply(root, changes)
+	return ledger.apply(root, next, changes)
 }
 
-func regenerateOwnedWire(ctx context.Context, original, stage string, files map[string]filetree.File, ledger filetree.File) (map[string]filetree.File, error) {
+func regenerateOwnedWire(ctx context.Context, original, stage string, files map[string]filetree.File, ledger wireRecord) (map[string]filetree.File, error) {
 	if diagnostics := backend.VerifyAtContext(ctx, stage, true); len(diagnostics) > 0 {
 		return nil, diagnosticsError(diagnostics)
 	}
@@ -271,27 +313,23 @@ func preserveStagedLegacyIdentity(dir string, manifest project.Manifest) error {
 	return project.PreserveLegacyIdentity(stage, manifest)
 }
 
-func stageProject(dir string, root *os.Root, configDirectory string, exclude ...func(string) bool) (string, map[string]filetree.File, error) {
-	absolute, err := filepath.Abs(dir)
-	if err != nil {
-		return "", nil, err
-	}
+func stageProject(root *os.Root, configDirectory string, exclude ...func(string) bool) (*project.Stage, map[string]filetree.File, error) {
 	files, err := planning.Inventory(root, configDirectory, exclude...)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
-	stage, err := os.MkdirTemp(filepath.Dir(absolute), ".groot-stage-")
+	stage, err := project.StageProject(root, ".groot-stage-", files)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	for path, file := range files {
-		target := filepath.Join(stage, path)
+		target := filepath.Join(stage.Dir, path)
 		if err = os.MkdirAll(filepath.Dir(target), 0755); err == nil {
 			err = os.WriteFile(target, file.Data, file.Mode.Perm())
 		}
 		if err != nil {
-			os.RemoveAll(stage)
-			return "", nil, err
+			stage.Close()
+			return nil, nil, err
 		}
 	}
 	return stage, files, nil

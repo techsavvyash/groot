@@ -52,4 +52,4 @@ groot new books-go --lang go --template books
 groot new books-ts --lang typescript --template books
 ```
 
-The [walkthrough](../docs/books-preview.md) covers requests, pricing changes, new operations and PostgreSQL. Each project has its own declaration in [books-go/application.yaml](books-go/application.yaml) or [books-ts/application.yaml](books-ts/application.yaml). The [template manifest](books.template.json) lists which files Groot copies from each project.
+The [walkthrough](../docs/books-preview.md) covers requests, pricing changes, new operations and PostgreSQL. Each project has its own declaration in [books-go/groot.yaml](books-go/groot.yaml) or [books-ts/groot.yaml](books-ts/groot.yaml). The [template manifest](books.template.json) lists which files Groot copies from each project.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -90,9 +91,12 @@ func TestLiveOperationOverlay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(dir, ".groot", "live.json")
+			path := filepath.Join(dir, ".groot", "tmp", "live.json")
 			t.Run("active", func(t *testing.T) {
 				base := startProfile(t, dir, []string{cli, "dev"}, env)
+				if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+					run(true, "clean")
+				}
 				client := http.Client{Timeout: 6 * time.Second}
 				post := func(body string) int {
 					t.Helper()

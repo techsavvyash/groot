@@ -1,3 +1,4 @@
+import { openState } from "./project-state.ts"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -58,9 +59,9 @@ export async function contracts(root: string, environment = "") {
 }
 
 export async function renderContracts(root: string, environment = "", shared?: { projected: ReturnType<typeof model>; reader: StaticTransportReader }) {
-  const metadata = JSON.parse(
-    fs.readFileSync(path.join(root, ".groot.json"), "utf8"),
-  ) as { feature: string; name: string; http: boolean; mcp: boolean }[]
+  const state = openState(root)
+  if (!state.hasOperations) throw new Error("missing .groot/state.json. Restore the committed generator state")
+  const metadata = state.read<{ feature: string; name: string; http: boolean; mcp: boolean }>("operations")
   if (
     !Array.isArray(metadata) ||
     metadata.some(

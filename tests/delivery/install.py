@@ -40,6 +40,9 @@ def exercise(cli, work, env, lang):
     name = f"moving-{lang}"
     run(work, env, cli, "new", name, "--lang", lang)
     app = work / name
+    assert (app / "groot.yaml").read_text().startswith("version: 2\n")
+    assert not (app / "application.yaml").exists() and not list(app.glob(".groot*.json"))
+    assert json.loads((app / ".groot/state.json").read_text())["version"] == 1
     for kind in ("service", "http", "mcp"):
         run(app, env, cli, "generate", kind, "shipping/quote")
     run(app, env, cli, "wire")
@@ -52,11 +55,24 @@ def exercise(cli, work, env, lang):
         data = (app / manifest).read_text()
         assert str(work) not in data and str(ROOT) not in data, "host-local path in generated project"
     run(app, env, "git", "-c", "core.hooksPath=/dev/null", "init", "-q", "-b", "main")
+    scratch = app / ".groot/tmp/cache"
+    scratch.mkdir(parents=True, exist_ok=True)
+    (scratch / "leftover").write_text("temporary")
     run(app, env, "git", "add", "--", ".")
     run(app, env, "git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
         "commit", "-qm", "Temporary source baseline")
     assert_clean_source_diff(cli, app, env)
     tracked = run(app, env, "git", "ls-files", "-z").rstrip("\0").split("\0")
+    assert ".groot/state.json" in tracked and ".groot/runtime/manifest.json" in tracked
+    assert not any(name.startswith(".groot/tmp/") for name in tracked)
+    dry = json.loads(run(app, env, cli, "clean", "--dry-run", "--json"))
+    assert dry["dryRun"] and dry["files"] == [{"action": "remove", "path": ".groot/tmp/"}]
+    assert (scratch / "leftover").exists()
+    run(app, env, cli, "clean")
+    assert not (app / ".groot/tmp").exists()
+    assert json.loads(run(app, env, cli, "clean", "--json"))["files"] == []
+    assert json.loads(run(app, env, cli, "project", "migrate", "--dry-run", "--json"))["files"] == []
+    assert not run(app, env, "git", "status", "--porcelain")
     # Simulate a fresh repository checkout rather than carrying dependencies and build outputs.
     moved = work / "fresh source" / name
     for item in tracked:

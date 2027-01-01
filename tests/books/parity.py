@@ -504,14 +504,12 @@ def verify_fixed_builds(cli, source, language, env):
     """Build both ways, checking executable contents, startup and ownership."""
     dist = source / "dist"
     choice_key = "GROOT_INVOICES__CATALOG__PROVIDER"
-    files = [source / name for name in ("application.yaml", "config/default.yaml", "config/schema.json")]
+    files = [source / name for name in ("groot.yaml", ".groot/state.json", "config/default.yaml", "config/schema.json")]
     if language == "go":
         files.extend(source.glob("internal/**/*.go"))
         files.extend(source.glob("cmd/**/*.go"))
-        files.append(source / ".groot-wire.json")
     else:
         files.extend(source.glob("src/**/*.ts"))
-        files.append(source / ".groot-generated.json")
     original = {path: path.read_bytes() for path in files if path.is_file()}
     previous_ir = None
     for choice, other in [("memory", "postgres"), ("postgres", "memory")]:
@@ -573,7 +571,9 @@ def build(args, work, language):
 
         def ignore(directory, names):
             if Path(directory) == project:
-                return {"dist", "node_modules", "service", ".env", ".git", ".groot"}
+                return {"dist", "node_modules", "service", ".env", ".git"}
+            if Path(directory) == project / ".groot":
+                return set(names) - {"state.json"}
             return {"local.yaml"} if Path(directory) == project / "config" else set()
 
         shutil.copytree(project, source, ignore=ignore)

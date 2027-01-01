@@ -1,3 +1,4 @@
+import { openState } from "./project-state.ts"
 import { parseBootstrap } from "./application-bootstrap.ts"
 import * as fs from "node:fs"
 import { spawnSync } from "node:child_process"
@@ -11,6 +12,8 @@ import { model } from "./model-cli.ts"
 import { readFaultCatalogSource } from "./fault-catalog.ts"
 import { memoryStore, postgresAdapter, storeMethods } from "./postgres-scaffold.ts"
 
+type Adapter = { feature: string; name: string; port: string; portFile: string }
+type Binding = Omit<Adapter, "name"> & { implementation: string; implementationFile: string }
 type Family = {
   feature: string
   name: string
@@ -60,7 +63,8 @@ function write(file: string, content: string, overwrite = true) {
 function digest(content: string) {
   return createHash("sha256").update(content).digest("hex")
 }
-let generated: Record<string, string> = {}
+let state: ReturnType<typeof openState>
+let generated: Record<string, string>
 let serviceRequirements: { feature: string; name: string; ports: { symbol: string; file: string }[] } | undefined
 let checkingWire = false
 let validatingWire = false
@@ -226,12 +230,17 @@ function reconcileNative(root: string, items: Item[]): Item[] {
 
 function recoverNativeMetadata(root: string): Item[] {
   const native = nativeTransports(root)
-  if (!native) throw new Error("missing .groot.json and native transport declarations; restore metadata")
+  if (!native) throw new Error("missing .groot/state.json and native transport declarations; restore metadata")
   const items: Item[] = []
   const modules = path.join(root, "src/modules")
   if (fs.existsSync(modules)) for (const entry of fs.readdirSync(modules, { withFileTypes: true })) {
     if (!entry.isDirectory() || !slug.test(entry.name)) continue
-    const app = path.join(modules, entry.name, "app")
+    const module = path.join(modules, entry.name)
+    // Operation declarations can be reconstructed in simple projects. A
+    // missing state must never drop a binding, family or owned error catalog.
+    if (!state.exists && !state.hasLegacySections && ["families", "adapters/outbound", "errors.ts"].some(name => fs.existsSync(path.join(module, name))))
+      throw new Error("cannot reconstruct provider or error ownership. Restore .groot/state.json")
+    const app = path.join(module, "app")
     if (!fs.existsSync(app)) continue
     for (const file of fs.readdirSync(app)) {
       const name = file.endsWith(".ts") ? file.slice(0, -3) : ""
@@ -274,10 +283,7 @@ function applicationModules(root: string, requested: readonly string[], update: 
 }
 function render(root: string, items: Item[], wiringOnly = false, preparingWire = false) {
   const moduleDir = path.join(root, "src/modules")
-  const familyManifest = path.join(root, ".groot-families.json")
-  const families = fs.existsSync(familyManifest)
-    ? (JSON.parse(fs.readFileSync(familyManifest, "utf8")) as Family[])
-    : []
+  const families = state.read<Family>("families")
   const configs = fs.existsSync(moduleDir)
     ? fs
         .readdirSync(moduleDir, { withFileTypes: true })
@@ -350,17 +356,8 @@ function render(root: string, items: Item[], wiringOnly = false, preparingWire =
     `import * as Context from "effect/Context"\nimport { Config } from "@groot/typescript-runtime"\n${configImports}\nexport const Schema = ${schema}\n${scopedExports}\nexport class Settings extends Context.Service<Settings, Config.ConfigService<typeof Schema.fields>>()("Settings") {}\n`,
   )
 
-  const adapterFile = path.join(root, ".groot-adapters.json")
-  const adapters = fs.existsSync(adapterFile)
-    ? (JSON.parse(fs.readFileSync(adapterFile, "utf8")) as {
-        feature: string
-        name: string
-        port: string
-        portFile: string
-      }[])
-    : []
-  const bindingFile = path.join(root, ".groot-port-bindings.json")
-  const portBindings = fs.existsSync(bindingFile) ? JSON.parse(fs.readFileSync(bindingFile, "utf8")) as {feature:string; port:string; portFile:string; implementation:string; implementationFile:string}[] : []
+  const adapters = state.read<Adapter>("adapters")
+  const portBindings = state.read<Binding>("bindings")
   let features = [
     ...new Set([
       ...items.map((x) => x.feature),
@@ -750,13 +747,9 @@ function special(): boolean {
   )
     return false
   const root = process.cwd()
-  const metadata = path.join(root, ".groot-generated.json")
-  if (!fs.existsSync(metadata))
-    throw new Error("not a Groot TypeScript project")
-  generated = JSON.parse(fs.readFileSync(metadata, "utf8")) as Record<
-    string,
-    string
-  >
+  state = openState(root)
+  if (!state.exists || !state.hasOperations) throw new Error("missing TypeScript generator state. Restore .groot/state.json")
+  generated = state.generatedFiles
   const safe = (target: string) => {
     let current = root
     for (const part of path.relative(root, target).split(path.sep)) {
@@ -795,12 +788,10 @@ function special(): boolean {
       (controller && !/^[A-Z][A-Za-z0-9_]*$/.test(controller))
     )
       throw new Error("invalid transport ports or controller")
-    const itemsPath = path.join(root, ".groot.json"),
-      items = JSON.parse(fs.readFileSync(itemsPath, "utf8")) as Item[]
+    const items = state.read<Item>("operations")
     if (items.some(x => x.feature === feature && x.name === name && (x.transport === kind || !x.transport && x[kind as "http" | "mcp"]))) throw new Error("operation already exists")
     const portNames = requested.map(symbol => {
-      const bindingsFile = path.join(root, ".groot-port-bindings.json")
-      const bindings = fs.existsSync(bindingsFile) ? JSON.parse(fs.readFileSync(bindingsFile, "utf8")) as {feature:string;port:string;portFile:string}[] : []
+      const bindings = state.read<Binding>("bindings")
       const item = items.find(x => x.feature === feature && !x.uses && pascal(x.name) === symbol)
       const portName = item?.name ?? bindings.find(b => b.feature === feature && b.port === symbol)?.portFile
       if (!portName || !fs.existsSync(path.join(modules, feature, "ports/inbound", `${portName}.ts`))) throw new Error(`unknown inbound port ${symbol}`)
@@ -946,7 +937,7 @@ function special(): boolean {
     items.sort((a, b) => byOperation(a, b))
     addNativeRegistration(root, items.find(item => item.feature === feature && item.name === name && item.transport === kind)!, kind as "http" | "mcp")
     render(root, items)
-    writeTracked(root, itemsPath, JSON.stringify(items, null, 2) + "\n")
+    state.set("operations", items)
   } else if (kind === "module") {
     if (!value || !slug.test(value)) throw new Error("expected module slug")
     const layoutIndex = args.indexOf("--layout")
@@ -1082,18 +1073,14 @@ function special(): boolean {
       throw new Error(`unknown module: ${feature}`)
     const catalog = path.join(modules, feature, "errors.ts"),
       catalogRel = path.relative(root, catalog)
-    const manifest = path.join(root, ".groot-errors.json")
     safe(catalog)
-    safe(manifest)
-    const entries = fs.existsSync(manifest)
-      ? (JSON.parse(fs.readFileSync(manifest, "utf8")) as {
-          feature: string
-          name: string
-          kind: string
-          message?: string
-          details?: Record<string, string>
-        }[])
-      : []
+    const entries = state.read<{
+      feature: string
+      name: string
+      kind: string
+      message?: string
+      details?: Record<string, string>
+    }>("errors")
     const existing = readFaultCatalogSource(root, feature)
     if (kind === "errors" && existing)
       throw new Error("error catalog already exists")
@@ -1141,7 +1128,7 @@ function special(): boolean {
     } else {
       generatedWrite(root, catalog, `import { Fault } from "@groot/typescript-runtime"\nexport const Errors = Fault.catalog([\n${declaration}\n])\n`)
     }
-    writeTracked(root, manifest, JSON.stringify(entries, null, 2) + "\n")
+    state.set("errors", entries)
   } else if (kind === "adapter") {
     if (action !== "generate" || value !== "outbound" || !args[0])
       throw new Error("expected generate adapter outbound FEATURE/NAME")
@@ -1176,10 +1163,7 @@ function special(): boolean {
     const available = fs.existsSync(portsDir)
       ? fs.readdirSync(portsDir).filter((f) => f.endsWith(".ts"))
       : []
-    const familyPath = path.join(root, ".groot-families.json")
-    const families = fs.existsSync(familyPath)
-      ? (JSON.parse(fs.readFileSync(familyPath, "utf8")) as Family[])
-      : []
+    const families = state.read<Family>("families")
     let family = families.find(
       (f) => f.feature === feature && f.name === familyName,
     )
@@ -1202,15 +1186,7 @@ function special(): boolean {
     )
     safe(target)
     if (fs.existsSync(target)) throw new Error("adapter already exists")
-    const manifest = path.join(root, ".groot-adapters.json"),
-      adapters = fs.existsSync(manifest)
-        ? (JSON.parse(fs.readFileSync(manifest, "utf8")) as {
-            feature: string
-            name: string
-            port: string
-            portFile: string
-          }[])
-        : []
+    const adapters = state.read<Adapter>("adapters")
     if (
       !familyName &&
       adapters.some((a) => a.feature === feature && a.port === ports[0]!.symbol)
@@ -1228,9 +1204,7 @@ function special(): boolean {
       )
         throw new Error(`generated file modified: ${file}`)
     }
-    const items = JSON.parse(
-      fs.readFileSync(path.join(root, ".groot.json"), "utf8"),
-    ) as Item[]
+    const items = state.read<Item>("operations")
     const store = ports.every(port => fs.readFileSync(path.join(portsDir, port.file + ".ts"), "utf8").includes(storeMethods))
     const postgres = driver === "postgres" ? postgresAdapter(feature, name, store) : undefined
     const configTarget = path.join(modules, feature, "families", `adapter-${name}-postgres-config.ts`)
@@ -1302,10 +1276,10 @@ function special(): boolean {
         config,
         `import { Config } from "@groot/typescript-runtime"\nexport const Settings = Config.group("${prefix}", { ${field}: Config.provider("${key}", { values: [${family.candidates.map((x) => `"${x}"`).join(", ")}], default: "${family.default}" }) })\n`,
       )
-      writeTracked(root, familyPath, JSON.stringify(families, null, 2) + "\n")
+      state.set("families", families)
     } else if (bind) {
       adapters.push({ feature, name, port: ports[0]!.symbol, portFile: ports[0]!.file })
-      writeTracked(root, manifest, JSON.stringify(adapters, null, 2) + "\n")
+      state.set("adapters", adapters)
     }
     const acquisition = postgres?.acquisition ?? (name === "memory"
       ? store ? memoryStore : "Effect.succeed({})"
@@ -1368,20 +1342,20 @@ function special(): boolean {
       binding = { feature, port: symbol, portFile: name, implementation, implementationFile: match.slice(0,-3) }
       for (const [file, hash] of Object.entries(generated)) { const full = path.join(root, file); safe(full); if (!fs.existsSync(full) || digest(fs.readFileSync(full, "utf8")) !== hash) throw new Error(`generated file modified: ${file}`) }
     }
-    const serviceItems = JSON.parse(fs.readFileSync(path.join(root, ".groot.json"), "utf8")) as Item[]
+    const serviceItems = state.read<Item>("operations")
     const boundService = binding && serviceItems.find(item => item.feature === feature && !item.uses && `${pascal(item.name)}Service` === binding!.implementation)
     const shape = boundService ? `Context.Service.Shape<typeof ${pascal(boundService.name)}>` : value === "outbound" ? storeMethods : "{}"
     const typeImport = boundService ? `import type { ${pascal(boundService.name)} } from "./${boundService.name}.js"\n` : value === "outbound" ? 'import type * as Effect from "effect/Effect"\n' : ""
     write(target, `import * as Context from "effect/Context"\n${typeImport}export class ${symbol} extends Context.Service<${symbol}, ${shape}>()("${feature}/${symbol}") {}\n`)
     if (binding) {
-      const bindingFile = path.join(root, ".groot-port-bindings.json")
-      const list = fs.existsSync(bindingFile) ? JSON.parse(fs.readFileSync(bindingFile, "utf8")) as typeof binding[] : []
-      list.push(binding); writeTracked(root, bindingFile, JSON.stringify(list, null, 2) + "\n")
-      render(root, JSON.parse(fs.readFileSync(path.join(root, ".groot.json"), "utf8")) as Item[])
+      const list = state.read<typeof binding>("bindings")
+      list.push(binding)
+      state.set("bindings", list)
+      render(root, serviceItems)
     }
   }
   if (kind === "module" && action === "generate" && value) applicationModules(root, [value], true)
-  write(metadata, JSON.stringify(generated, null, 2) + "\n")
+  state.save(write)
   return true
 }
 function main() {
@@ -1456,14 +1430,13 @@ function main() {
     )
     write(path.join(root, "src/bootstrap/transports.ts"), `import { Groot, Http, Mcp } from "@groot/typescript-runtime"\nexport const Transports = Groot.transports(Http.transport([]), Mcp.transport([]))\n`)
     write(path.join(root, "src/bootstrap/application.ts"), `import { Groot } from "@groot/typescript-runtime"\nimport { Transports } from "./transports.js"\nexport const Application = Groot.application({ name: "${name}", modules: [], transports: Transports })\n`)
-    writeTracked(root, path.join(root, ".groot.json"), "[]\n")
+    state = openState(root)
+    generated = state.generatedFiles
+    state.set("operations", [])
     write(path.join(root, ".gitignore"), "node_modules/\ndist/\n.env\n")
     write(path.join(root, ".npmrc"), value === "--pinned" ? "install-links=false\n" : "install-links=true\n")
     render(root, [])
-    write(
-      path.join(root, ".groot-generated.json"),
-      JSON.stringify(generated, null, 2) + "\n",
-    )
+    state.save(write)
   } else if (
     action === "generate" ||
     action === "wire" ||
@@ -1482,11 +1455,11 @@ function main() {
       )
         throw new Error("expected FEATURE/NAME using lowercase slugs")
     }
-    const root = process.cwd(),
-      metadata = path.join(root, ".groot.json")
-    let items = fs.existsSync(metadata)
-      ? JSON.parse(fs.readFileSync(metadata, "utf8")) as Item[]
-      : action === "wire" ? recoverNativeMetadata(root) : (() => { throw new Error("missing .groot.json; run groot wire") })()
+    const root = process.cwd()
+    state = openState(root, action === "wire")
+    if (action !== "wire" && (!state.exists || !state.hasOperations))
+      throw new Error("missing .groot/state.json. Run groot wire or restore the committed file")
+    let items = state.hasOperations ? state.read<Item>("operations") : recoverNativeMetadata(root)
     if (
       !Array.isArray(items) ||
       items.some(
@@ -1501,34 +1474,30 @@ function main() {
       )
     )
       throw new Error("invalid Groot metadata")
-    const manifest = path.join(root, ".groot-generated.json")
-    recoveringLedger = action === "wire" && !fs.existsSync(manifest)
-    generated = recoveringLedger ? {} : JSON.parse(fs.readFileSync(manifest, "utf8")) as Record<
-      string,
-      string
-    >
+    recoveringLedger = action === "wire" && !state.exists
+    generated = state.generatedFiles
     for (const [file, hash] of Object.entries(generated)) {
       if (editableModule(file)) continue
       if (
         (action === "wire" || action === "check-wire") &&
         file !== "src/index.ts" && file !== "src/bootstrap/composition.generated.ts" &&
-        file !== "src/settings.ts" && !file.startsWith(".groot")
+        file !== "src/settings.ts"
       )
         continue
       const target = path.resolve(root, file)
       if (
         !target.startsWith(root + path.sep) ||
-        (!fs.existsSync(target) ? action !== "wire" || ![".groot.json", "src/index.ts", "src/bootstrap/composition.generated.ts", "src/settings.ts"].includes(file) : digest(fs.readFileSync(target, "utf8")) !== hash)
+        (!fs.existsSync(target) ? action !== "wire" || !["src/index.ts", "src/bootstrap/composition.generated.ts", "src/settings.ts"].includes(file) : digest(fs.readFileSync(target, "utf8")) !== hash)
       )
         throw new Error(`generated file modified: ${file}`)
     }
-    if (!fs.existsSync(metadata)) {
+    if (!state.hasOperations) {
       const recovered = [...items].sort((a, b) => `${a.feature}/${a.name}`.localeCompare(`${b.feature}/${b.name}`))
       const content = JSON.stringify(recovered, null, 2) + "\n"
-      if (generated[".groot.json"] && digest(content) !== generated[".groot.json"])
-        throw new Error("cannot safely reconstruct .groot.json; restore the original metadata")
-      if (!generated[".groot.json"] && !fs.existsSync(path.join(root, "src/bootstrap/composition.generated.ts")))
-        throw new Error("cannot safely reconstruct .groot.json without existing composition; restore the original metadata")
+      if (state.operationsHash && digest(content) !== state.operationsHash)
+        throw new Error("cannot safely reconstruct operations. Restore the original generator state")
+      if (!state.operationsHash && !fs.existsSync(path.join(root, "src/bootstrap/composition.generated.ts")))
+        throw new Error("cannot safely reconstruct operations without existing composition. Restore .groot/state.json")
     }
     const previousItems = items
     if (action !== "generate") items = reconcileNative(root, items)
@@ -1601,9 +1570,8 @@ function main() {
       )
         throw new Error(`untracked generated target: ${rel}`)
     }
-    const metadataContent = JSON.stringify(items, null, 2) + "\n"
-    if ((recoveringLedger || !generated[".groot.json"]) && fs.existsSync(metadata) && fs.readFileSync(metadata, "utf8") !== metadataContent)
-      throw new Error("untracked generated target: .groot.json")
+    if (recoveringLedger && state.hasOperations && JSON.stringify(state.read<Item>("operations")) !== JSON.stringify(items))
+      throw new Error("untracked generated target: operations")
     checkingWire = action === "check-wire"
     if (action === "wire") {
       const trackedBeforeWire = new Set(Object.keys(generated))
@@ -1670,8 +1638,8 @@ function main() {
       }
     } else render(root, items, action !== "generate")
     if (checkingWire) return
-    writeTracked(root, metadata, metadataContent)
-    write(manifest, JSON.stringify(generated, null, 2) + "\n")
+    state.set("operations", items)
+    state.save(write)
   } else
     throw new Error(
       "usage: scaffold.ts new NAME | generate service|http|mcp FEATURE/NAME",

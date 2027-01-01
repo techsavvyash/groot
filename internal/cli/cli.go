@@ -21,6 +21,8 @@ import (
 
 const usage = `Usage:
   groot templates [--json]
+  groot project migrate [--dry-run] [--json]
+  groot clean [--dry-run] [--json]
   groot new [--lang go|typescript] [--template NAME] [--framework dir] [--module path] [--pin-runtime] name
   groot generate service feature/name [--requires PORT[,PORT]]
   groot generate http feature/name [--uses PORT[,PORT]] [--controller NAME] [--method METHOD] [--path PATH]
@@ -35,8 +37,8 @@ const usage = `Usage:
   groot generate error FEATURE/name --kind invalid|not_found|conflict|precondition_failed|unavailable [--detail name:type]...
   groot generate ... --dry-run [--json]
   groot refactor module FEATURE --layout compact|split
-  groot plan [application.yaml] [--lang go|typescript] [--project NAME] [--module PATH] [--json]
-  groot apply [application.yaml] [--lang go|typescript] [--project NAME] [--module PATH] [--expect ID] [--json]
+  groot plan [groot.yaml] [--lang go|typescript] [--project NAME] [--module PATH] [--json]
+  groot apply [groot.yaml] [--lang go|typescript] [--project NAME] [--module PATH] [--expect ID] [--json]
   groot inspect [--ir-version 1.0|2.0 | --full] [--env ENV] [--json]
   groot inspect module|service|provider|providers|workflow|errors|config [ID] [--json]
   groot inspect service ID --live [--json]
@@ -74,6 +76,21 @@ func Run(args []string) error {
 		return errors.New(usage)
 	}
 	switch args[0] {
+	case "clean", "project", "dev", "run", "routes", "openapi", "tools", "mcp", "contracts", "test", "check", "doctor", "inspect", "build", "wire", "plan", "apply", "generate", "refactor", "runtime":
+		unlock, err := lockLayout(args[0] == "clean" || args[0] == "project")
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	switch args[0] {
+	case "clean":
+		return runLayout("clean", args[1:])
+	case "project":
+		if len(args) < 2 || args[1] != "migrate" {
+			return errors.New(usage)
+		}
+		return runLayout("migrate", args[2:])
 	case "help", "--help", "-h":
 		fmt.Println(usage)
 		return nil

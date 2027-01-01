@@ -114,10 +114,10 @@ def exercise(cli, parent, language, env):
     name = "custom-books-" + language
     root = parent / name
     # Reuse one declaration for both targets, including the Go-to-Effect override.
-    spec = (ROOT / "examples/books-go/application.yaml").read_text().rstrip()
+    spec = (ROOT / "examples/books-go/groot.yaml").read_text().rstrip()
     (parent / REVIEWED_SPEC).write_text(spec + """
-  - {kind: service, target: invoices/bootstrap-status}
-  - {kind: http, target: invoices/bootstrap-status}
+    - {kind: service, target: invoices/bootstrap-status}
+    - {kind: http, target: invoices/bootstrap-status}
 """)
     # The fixture itself is outside this unrelated Go workspace's modules.
     # Default CLI invocation should isolate the customer's native project.
@@ -139,9 +139,10 @@ def exercise(cli, parent, language, env):
     unchanged(outside, snapshot(parent))
     files = {item["path"]: item for item in reviewed["files"]}
     assert {
-        "application.yaml", "groot.yaml", "README.md", "AGENTS.md",
+        ".groot/state.json", "groot.yaml", "README.md", "AGENTS.md",
         "api/openapi.json", "api/mcp.json", ".groot/runtime/manifest.json", "config/schema.json", ".env.example",
     } <= files.keys(), sorted(files)
+    assert "application.yaml" not in files and not any(path.startswith((".groot-", ".groot/tmp/")) or path == ".groot.json" for path in files)
     assert str(parent) not in json.dumps(reviewed)
     print(f"Books {language}: reviewed fresh project plan", flush=True)
 

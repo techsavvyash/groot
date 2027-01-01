@@ -3,19 +3,16 @@ package planning
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	scaffold "github.com/techsavvyash/groot/backends/go/generators"
+	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/runtimes/go/transport"
-	appspec "github.com/techsavvyash/groot/spec/application/v1"
 	"golang.org/x/mod/module"
 	"gopkg.in/yaml.v3"
 )
@@ -59,6 +56,10 @@ func WithTarget(data []byte, app Application) ([]byte, error) {
 	}
 	if app.Language == "go" && app.Module == "" {
 		app.Module = "example.com/" + app.Name
+	}
+	data, err := project.PlanInput(data)
+	if err != nil {
+		return nil, err
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -288,18 +289,11 @@ func ParseSpec(data []byte) ([]Step, error) {
 	return spec.Steps, err
 }
 
-var intentSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(appspec.Schema, &schema); err != nil {
-		return nil, err
-	}
-	return schema.Resolve(nil)
-})
-
 // ParseApplication validates the public contract before YAML can coerce e.g.
 // numbers into service names. Only the selected native generators see values.
 func ParseApplication(data []byte) (Spec, error) {
-	if err := validateApplicationDocument(data); err != nil {
+	data, err := project.PlanInput(data)
+	if err != nil {
 		return Spec{}, err
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))

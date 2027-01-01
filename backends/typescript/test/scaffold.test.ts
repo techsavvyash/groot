@@ -162,7 +162,7 @@ test("extends a native error catalog and preserves local edits and file ownershi
     assert.equal(generate("duplicate").status, 0)
     const relative = "src/modules/books/errors.ts"
     const catalog = path.join(project, relative)
-    const ledger = path.join(project, ".groot-generated.json")
+    const ledger = path.join(project, ".groot/state.json")
     const custom = fs.readFileSync(catalog, "utf8")
       .replace('message: "Duplicate"', 'message: "Invoice already issued"')
       .replace('}\n])', '}, // handwritten note\n] as const)')
@@ -175,7 +175,7 @@ test("extends a native error catalog and preserves local edits and file ownershi
     assert.ok(source.startsWith(custom.slice(0, custom.indexOf("] as const"))))
     assert.match(source, /books\.discount_limit.*"limit":"integer"/)
     assert.match(source, /books\.already_paid/)
-    assert.equal(JSON.parse(fs.readFileSync(ledger, "utf8"))[relative], undefined)
+    assert.equal(JSON.parse(fs.readFileSync(ledger, "utf8")).generatedFiles[relative], undefined)
 
     // The native catalog can be ahead of the generator's own manifest.
     for (const edit of [source.replace("books.duplicate", "books.overlap"),
@@ -261,8 +261,8 @@ test("native transport declarations govern exposure and metadata edits fail clos
     assert.notEqual(run(project, "check-wire").status, 0)
     assert.equal(run(project, "wire").status, 0)
     assert.doesNotMatch(fs.readFileSync(path.join(project, "src/bootstrap/composition.generated.ts"), "utf8"), /http: true &&/)
-    const metadata = path.join(project, ".groot.json")
-    const data = JSON.parse(fs.readFileSync(metadata, "utf8")); data[0].http = true
+    const metadata = path.join(project, ".groot/state.json")
+    const data = JSON.parse(fs.readFileSync(metadata, "utf8")); data.operations[0].http = true
     fs.writeFileSync(metadata, JSON.stringify(data))
     assert.notEqual(run(project, "wire").status, 0)
     assert.doesNotMatch(fs.readFileSync(path.join(project, "src/bootstrap/composition.generated.ts"), "utf8"), /http: true &&/)
@@ -940,7 +940,7 @@ test("wire recovers missing generated artifacts and removes obsolete typed handl
   const example = path.resolve(import.meta.dirname, "../../../examples/books-ts")
   const make = (name: string) => {
     const root = path.join(temp, name)
-    fs.cpSync(example, root, { recursive: true, filter: source => !["node_modules", "dist", ".groot"].includes(path.basename(source)) })
+    fs.cpSync(example, root, { recursive: true, filter: source => !["node_modules", "dist", "tmp", "runtime"].includes(path.basename(source)) })
     // A clean workspace installs the toolkit only. Examples are source fixtures.
     fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(root, "node_modules"), "dir")
     return root
@@ -949,25 +949,45 @@ test("wire recovers missing generated artifacts and removes obsolete typed handl
   try {
     for (const [name, removed, ledger] of [
       ["composition", "src/bootstrap/composition.generated.ts", true],
+      ["settings-with-state", "src/settings.ts", true],
       ["composition-no-ledger", "src/bootstrap/composition.generated.ts", false],
       ["settings", "src/settings.ts", false],
       ["metadata", ".groot.json", true],
       ["metadata-no-ledger", ".groot.json", false],
     ] as const) {
       const root = make(name)
+      // Pre-v2 projects can lose their operations list or their ledger
+      // separately. Keep testing repairs without implicitly migrating them.
+      if (!ledger || removed === ".groot.json") {
+        const file = path.join(root, ".groot/state.json")
+        const state = JSON.parse(fs.readFileSync(file, "utf8"))
+        for (const [key, name] of Object.entries({ operations: ".groot.json", families: ".groot-families.json", bindings: ".groot-port-bindings.json", errors: ".groot-errors.json" })) {
+          fs.writeFileSync(path.join(root, name), JSON.stringify(state[key], null, 2) + "\n")
+          state.generatedFiles[name] = state.sectionHashes[key]
+        }
+        fs.writeFileSync(path.join(root, ".groot-generated.json"), JSON.stringify(state.generatedFiles))
+        fs.rmSync(file)
+      }
       fs.rmSync(path.join(root, removed))
       if (!ledger) fs.rmSync(path.join(root, ".groot-generated.json"))
       const result = run(root)
       assert.equal(result.status, 0, `${name}: ${result.stderr}`)
       assert.ok(fs.existsSync(path.join(root, removed)))
     }
+    const lost = make("missing-complex-state")
+    fs.rmSync(path.join(lost, ".groot/state.json"))
+    const lostResult = run(lost)
+    assert.notEqual(lostResult.status, 0)
+    assert.match(lostResult.stderr, /restore .groot\/state.json/i)
+    assert.equal(fs.existsSync(path.join(lost, ".groot/state.json")), false)
+
     const edited = make("edited")
     const composition = path.join(edited, "src/bootstrap/composition.generated.ts")
     fs.appendFileSync(composition, "// user edit\n")
     const before = fs.readFileSync(composition, "utf8")
     assert.notEqual(run(edited).status, 0)
     assert.equal(fs.readFileSync(composition, "utf8"), before)
-    fs.rmSync(path.join(edited, ".groot-generated.json"))
+    fs.rmSync(path.join(edited, ".groot/state.json"))
     assert.notEqual(run(edited).status, 0)
     assert.equal(fs.readFileSync(composition, "utf8"), before)
 
@@ -980,7 +1000,7 @@ test("wire recovers missing generated artifacts and removes obsolete typed handl
     let disabledResult = run(disabled)
     assert.equal(disabledResult.status, 0, disabledResult.stderr)
     assert.equal(fs.readFileSync(disabledController, "utf8"), controllerBefore)
-    const disabledItem = JSON.parse(fs.readFileSync(path.join(disabled, ".groot.json"), "utf8")).find((item: {name:string; transport?:string}) => item.name === "preview" && item.transport === "http")
+    const disabledItem = JSON.parse(fs.readFileSync(path.join(disabled, ".groot/state.json"), "utf8")).operations.find((item: {name:string; transport?:string}) => item.name === "preview" && item.transport === "http")
     assert.equal(disabledItem?.http, false)
     fs.writeFileSync(disabledRegistration, registrationsBefore)
     disabledResult = run(disabled)
@@ -1039,11 +1059,14 @@ test("wire recovers metadata for an implicit service transport", () => {
     fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(root, "node_modules"), "dir")
     let result = run(root, "wire")
     assert.equal(result.status, 0, result.stderr)
-    const metadata = path.join(root, ".groot.json")
+    const metadata = path.join(root, ".groot/state.json")
     const before = fs.readFileSync(metadata, "utf8")
     fs.rmSync(metadata)
     result = run(root, "wire")
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(fs.readFileSync(metadata, "utf8"), before)
+    const repaired = JSON.parse(fs.readFileSync(metadata, "utf8"))
+    assert.deepEqual(repaired.operations, JSON.parse(before).operations)
+    assert.deepEqual(repaired.sectionHashes, JSON.parse(before).sectionHashes)
+    assert.equal(run(root, "check-wire").status, 0)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

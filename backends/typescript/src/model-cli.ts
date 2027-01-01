@@ -10,7 +10,7 @@ import { inspect } from "./inspect.ts"
 import { nativeTypes, standardWireTypes } from "./model-types.ts"
 import { projectTransportSchemas } from "./schema-projection.ts"
 import { StaticTransportReader } from "./transport-schema.ts"
-import { projectProgram } from "./project-program.ts"
+import { projectFiles, projectProgram } from "./project-program.ts"
 import { checkUncatalogedTaggedFailures, readFaultCatalog } from "./fault-catalog.ts"
 
 // The generated bootstrap can remain on disk after a developer replaced or
@@ -73,18 +73,16 @@ export function model(root: string, sharedProgram?: ts.Program, reader?: StaticT
   const files: string[] = []
   const nativeFiles: string[] = []
   const moduleRoot = path.join(root, "src/modules") + path.sep
-  function walk(dir: string) {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (e.isFile() && e.name.endsWith(".ts") && (dir + path.sep).startsWith(moduleRoot)) {
-        nativeFiles.push(path.join(dir, e.name))
-      }
-      if (e.isDirectory() && !["node_modules", "dist", ".git"].includes(e.name))
-        walk(path.join(dir, e.name))
-      else if (e.isFile() && (e.name === "module.ts" || e.name === "services.ts" && fs.existsSync(path.join(dir, "module.ts")) && /["']\.\/services(?:\.js|\.ts)?["']/.test(fs.readFileSync(path.join(dir, "module.ts"), "utf8"))))
-        files.push(path.join(dir, e.name))
+  for (const file of projectFiles(root)) {
+    if (!file.endsWith(".ts")) continue
+    if (file.startsWith(moduleRoot)) nativeFiles.push(file)
+    const name = path.basename(file)
+    if (name === "module.ts") files.push(file)
+    if (name === "services.ts") {
+      const moduleFile = path.join(path.dirname(file), "module.ts")
+      if (fs.existsSync(moduleFile) && /["']\.\/services(?:\.js|\.ts)?["']/.test(fs.readFileSync(moduleFile, "utf8"))) files.push(file)
     }
   }
-  walk(root)
   const familyIncomplete = !readFamilies(
     root, files.sort(), graph.modules.map(m => m.id.slice(7)),
     ({ familyId, moduleId, portIds, selectorKey, entries, source, providersCall }) => {

@@ -35,7 +35,7 @@ import (
 const devPoll = 400 * time.Millisecond
 
 type devRevision struct {
-	dir          string
+	stage        *project.Stage
 	target       http.Handler
 	command      *exec.Cmd
 	done         chan struct{}
@@ -60,7 +60,7 @@ func (revision *devRevision) stop() {
 	if revision.observations != nil {
 		revision.observations.Close()
 	}
-	_ = os.RemoveAll(revision.dir)
+	revision.stage.Close()
 }
 
 func runDev(manifest project.Manifest, launch launchOptions) error {
@@ -311,7 +311,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 		return nil, err
 	}
 	var owned map[string]filetree.File
-	var ledger filetree.File
+	var ledger wireRecord
 	if manifest.Language == "go" {
 		owned, ledger, err = wireOwnership(root)
 		if err != nil {
@@ -319,12 +319,13 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 			return nil, fmt.Errorf("GRT201 %w", err)
 		}
 	}
-	stage, _, err := stageProject(dir, root, ".", settings.exclude)
+	workspace, _, err := stageProject(root, ".", settings.exclude)
 	root.Close()
 	if err != nil {
 		return nil, err
 	}
-	revision := &devRevision{dir: stage}
+	stage := workspace.Dir
+	revision := &devRevision{stage: workspace}
 	fail := func(err error) (*devRevision, error) { revision.stop(); return nil, err }
 	if manifest.Language == "typescript" {
 		if err := os.Symlink(filepath.Join(dir, "node_modules"), filepath.Join(stage, "node_modules")); err != nil {
@@ -363,7 +364,7 @@ func prepareRevision(ctx context.Context, dir, executable string, manifest proje
 			staged.Close()
 			return fail(err)
 		}
-		err = filetree.Apply(staged, []filetree.Change{{Path: wireLedger, Old: ledger, New: wireImage(next)}})
+		err = ledger.apply(staged, next, nil)
 		staged.Close()
 		if err != nil {
 			return fail(err)
@@ -520,7 +521,7 @@ func devSettings(root *os.Root, configDirectory, language string) (devSettingsPa
 func (settings devSettingsPaths) exclude(path string) bool {
 	// Tracked public artifacts may share a directory with deployment settings.
 	switch path {
-	case "api", "api/" + contractOpenAPI, "api/" + contractTools, "groot.yaml", "application.yaml":
+	case project.StatePath, "api", "api/" + contractOpenAPI, "api/" + contractTools, "groot.yaml", "application.yaml":
 		return false
 	}
 	for _, directory := range settings.directories {
@@ -647,7 +648,7 @@ func walkBuildInputs(dir, configDirectory string, visit func(*os.Root, string, f
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(path, ".groot/") && path != ".groot/runtime" && !strings.HasPrefix(path, ".groot/runtime/") {
+		if project.Transient(path) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -675,7 +676,7 @@ func walkBuildInputs(dir, configDirectory string, visit func(*os.Root, string, f
 
 func devBuildInput(path string) bool {
 	switch path {
-	case "groot.yaml", "application.yaml", "go.mod", "go.sum", "go.work", "go.work.sum",
+	case project.StatePath, "groot.yaml", "application.yaml", "go.mod", "go.sum", "go.work", "go.work.sum",
 		"package.json", "package-lock.json", "tsconfig.json", ".npmrc", "api/openapi.json", "api/mcp.json":
 		return true
 	}

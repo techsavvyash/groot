@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/project"
 )
 
 func TestManagedControllersRequireOriginalOwnership(t *testing.T) {
@@ -100,4 +101,35 @@ if (process.argv[2] === "wire") {
 	}
 	assertFile("src/settings.ts", "generated")
 	assertFile("src/user.ts", "author source")
+}
+
+func TestWireStatePreservesUnrelatedOwnership(t *testing.T) {
+	sum := wireDigest(filetree.ExistingFile([]byte("[]\n"), 0644))
+	state := project.State{Version: 1, Operations: json.RawMessage("[]"), SectionHashes: map[string]string{"operations": sum}, GeneratedFiles: map[string]string{}}
+	snapshot := func() map[string]filetree.File {
+		file, err := project.StateFile(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]filetree.File{filepath.FromSlash(project.StatePath): file}
+	}
+	before := snapshot()
+	if _, err := typeScriptWireChanges(before, snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	state.GeneratedFiles["src/modules/invoices/services.ts"] = sum
+	if _, err := typeScriptWireChanges(before, snapshot()); err == nil {
+		t.Fatal("acquired unrelated source ownership")
+	}
+	delete(state.GeneratedFiles, "src/modules/invoices/services.ts")
+	state.Families = json.RawMessage("[]")
+	state.SectionHashes["families"] = sum
+	if _, err := typeScriptWireChanges(before, snapshot()); err == nil {
+		t.Fatal("introduced unrelated state")
+	}
+	before = snapshot()
+	state.Families = json.RawMessage("[{}]")
+	if _, err := typeScriptWireChanges(before, snapshot()); err == nil {
+		t.Fatal("edited family without updating state checksum")
+	}
 }

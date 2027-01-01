@@ -8,7 +8,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/techsavvyash/groot/internal/modelquery"
 	"github.com/techsavvyash/groot/internal/planning"
+	"github.com/techsavvyash/groot/internal/project"
 )
 
 func (runner *planRunner) ValidateIntent(dir string, steps []planning.Step) (string, error) {
@@ -281,7 +281,7 @@ func (runner planRunner) controller(dir, feature, name, transport string, regist
 			Feature, Name, Controller string
 			HTTP, MCP                 bool
 		}
-		data, err := os.ReadFile(filepath.Join(dir, ".groot.json"))
+		data, err := project.Operations(dir)
 		if err != nil {
 			return "", err
 		}

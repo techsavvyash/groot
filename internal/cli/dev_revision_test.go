@@ -110,7 +110,7 @@ func TestDevSettingsOverridePreservesMixedSourceDirectories(t *testing.T) {
 				override = filepath.Join(projectDir, override)
 			}
 			t.Setenv("GROOT_CONFIG_DIRECTORY", override)
-			public := []string{"groot.yaml", "application.yaml", "api/openapi.json", "api/mcp.json", tc.source, tc.authored}
+			public := []string{project.StatePath, "groot.yaml", "application.yaml", "api/openapi.json", "api/mcp.json", tc.source, tc.authored}
 			for _, path := range public {
 				writeDevFixture(t, projectDir, path, "source")
 			}
@@ -131,10 +131,11 @@ func TestDevSettingsOverridePreservesMixedSourceDirectories(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, files, err := stageProject(projectDir, root, ".", settings.exclude)
+			workspace, files, err := stageProject(root, ".", settings.exclude)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer workspace.Close()
 			for _, path := range public {
 				if !files[path].Exists() {
 					t.Fatalf("settings exclusion lost source file %s", path)

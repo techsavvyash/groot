@@ -71,21 +71,21 @@ func Prepare(dir string, manifest project.Manifest, steps []Step, runner Runner,
 	}
 	defer root.Close()
 
-	// A sibling checkout preserves relative paths to local Go and npm packages.
-	stageDir, err := os.MkdirTemp(filepath.Dir(absolute), ".groot-plan-")
+	before, err := Inventory(root, manifest.Config.Directory)
 	if err != nil {
 		return plan, err
 	}
-	defer os.RemoveAll(stageDir)
+	workspace, err := project.StageProject(root, ".groot-plan-", before)
+	if err != nil {
+		return plan, err
+	}
+	defer workspace.Close()
+	stageDir := workspace.Dir
 	stage, err := os.OpenRoot(stageDir)
 	if err != nil {
 		return plan, err
 	}
 	defer stage.Close()
-	before, err := Inventory(root, manifest.Config.Directory)
-	if err != nil {
-		return plan, err
-	}
 	for path, file := range before {
 		if err := stage.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return plan, err
@@ -272,14 +272,14 @@ func Inventory(root *os.Root, configDirectory string, exclude ...func(string) bo
 		if project.IsStagedLegacyIdentity(root, path) {
 			return nil
 		}
-		if strings.HasPrefix(path, ".groot/") && path != ".groot/runtime" && !strings.HasPrefix(path, ".groot/runtime/") {
+		if project.Transient(path) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
 		}
 		if name == ".git" || name == "node_modules" || path == "dist" ||
-			(name == "service" && path == name) || path == configDirectory ||
+			(name == "service" && path == name) || (path == configDirectory && path != ".groot") ||
 			slices.ContainsFunc(exclude, func(skip func(string) bool) bool { return skip(path) }) {
 			if entry.IsDir() {
 				return fs.SkipDir

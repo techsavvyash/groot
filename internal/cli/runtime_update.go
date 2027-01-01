@@ -81,11 +81,12 @@ func runRuntime(args []string) error {
 
 func updateRuntime(root *os.Root, manifest project.Manifest, framework string, options planOptions) (runtimeUpdate, error) {
 	plan := runtimeUpdate{Version: 1, ToolkitRevision: toolkit.CurrentRevision(), RuntimeABI: toolkit.RuntimeABI, Files: []planning.Edit{}}
-	stage, before, err := stageProject(root.Name(), root, manifest.Config.Directory)
+	workspace, before, err := stageProject(root, manifest.Config.Directory)
 	if err != nil {
 		return plan, err
 	}
-	defer os.RemoveAll(stage)
+	defer workspace.Close()
+	stage := workspace.Dir
 	if err := toolkit.ReplaceInStage(stage, framework, manifest.Language); err != nil {
 		return plan, err
 	}

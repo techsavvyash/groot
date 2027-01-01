@@ -17,6 +17,7 @@ func TestLoadManifestDefaultsAndOverrides(t *testing.T) {
 			}
 			manifest, err := Load(root)
 			want := Default("shipping", language)
+			want.Version = 1
 			want.Transports.HTTP.Enabled = false
 			want.Config.Directory = "deployment/settings"
 			if err != nil || manifest != want {
@@ -33,7 +34,7 @@ func TestManifestRejectsInvalidExplicitSettings(t *testing.T) {
 		"unknown":        "version: 1\nname: shipping\nlanguage: go\nconfig:\n  file: default.yaml\n",
 		"duplicate":      "version: 1\nname: shipping\nname: checkout\nlanguage: go\n",
 		"second doc":     "version: 1\nname: shipping\nlanguage: go\n---\n{}\n",
-		"wrong version":  "version: 2\nname: shipping\nlanguage: go\n",
+		"wrong version":  "version: 3\nname: shipping\nlanguage: go\n",
 		"quoted version": "version: '1'\nname: shipping\nlanguage: go\n",
 		"numeric name":   "version: 1\nname: 12\nlanguage: go\n",
 		"layout":         "version: 1\nname: shipping\nlanguage: go\ngenerators:\n  module:\n    layout: flat\n",

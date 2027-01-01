@@ -217,7 +217,7 @@ func TestToolkitEmbeddedSourcePinsGoWithoutNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"books.template.json", "books-go/go.mod", "books-ts/package.json", "books-go/application.yaml", "books-ts/application.yaml"} {
+	for _, name := range []string{"books.template.json", "books-go/go.mod", "books-ts/package.json", "books-go/groot.yaml", "books-ts/groot.yaml", "books-ts/.groot/state.json"} {
 		if _, err := os.Stat(filepath.Join(source, "examples", name)); err != nil {
 			t.Fatal(err)
 		}

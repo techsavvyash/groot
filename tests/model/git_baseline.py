@@ -51,7 +51,8 @@ def exercise(cli, work, language):
         ambient = {"NODE_OPTIONS": "--require=./poison-node.cjs"}
         watched = {path: (app / path).read_bytes() for path in ("package.json", "package-lock.json")}
     ambient["GROOT_TEST_POISON_MARKER"] = str(marker)
-    (app / ".groot/live.json").symlink_to(work / "missing-live-observations")
+    (app / ".groot/tmp").mkdir(exist_ok=True)
+    (app / ".groot/tmp/live.json").symlink_to(work / "missing-live-observations")
     local_tmp = app / "local temp"
     local_tmp.mkdir()
     ambient["TMPDIR"] = str(local_tmp)

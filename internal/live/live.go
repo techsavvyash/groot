@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	Path    = ".groot/live.json"
+	Path    = ".groot/tmp/live.json"
 	window  = 60
 	bins    = 260
 	maxLine = 4096

@@ -1,3 +1,4 @@
+import { projectFiles } from "./project-program.ts"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import ts from "typescript"
@@ -22,19 +23,7 @@ export interface Provider {
 /** Inspect explicit declarations without importing or executing application code. */
 export function inspect(directory: string, options: { allowAmbiguousPorts?: boolean } = {}): Application {
   const root = path.resolve(directory)
-  const files: string[] = []
-  function walk(dir: string) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (
-        entry.isDirectory() &&
-        !["node_modules", "dist", ".git"].includes(entry.name)
-      )
-        walk(path.join(dir, entry.name))
-      else if (entry.isFile() && entry.name === "module.ts")
-        files.push(path.join(dir, entry.name))
-    }
-  }
-  walk(root)
+  const files = [...projectFiles(root)].filter(file => path.basename(file) === "module.ts")
   const modules: Module[] = []
   const ids = new Set<string>()
   const add = (id: string) => {

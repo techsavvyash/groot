@@ -17,6 +17,7 @@ import (
 	"github.com/techsavvyash/groot/backends/go/declarations"
 	scaffold "github.com/techsavvyash/groot/backends/go/generators"
 	"github.com/techsavvyash/groot/backends/go/source"
+	"github.com/techsavvyash/groot/internal/project"
 )
 
 func New(name, path, local string) error { return scaffold.New(name, path, local) }
@@ -136,11 +137,12 @@ func Build(path string) error {
 
 // Launch the binary directly so SIGTERM reaches Groot's graceful shutdown path.
 func Serve(env ...string) error {
-	dir, err := os.MkdirTemp("", "groot-")
+	workspace, err := project.NewStage(".", "run-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer workspace.Close()
+	dir := workspace.Dir
 	binary := filepath.Join(dir, "service")
 	if err := Build(binary); err != nil {
 		return err

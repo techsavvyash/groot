@@ -133,8 +133,7 @@ func copyCurrentBaselineSource(current, snapshot *os.Root) error {
 		if path == "." {
 			return nil
 		}
-		transient := strings.HasPrefix(path, ".groot/") &&
-			path != ".groot/runtime" && !strings.HasPrefix(path, ".groot/runtime/")
+		transient := project.Transient(path)
 		if entry.Name() == ".git" || entry.Name() == "node_modules" || path == "dist" || transient {
 			if entry.IsDir() {
 				return fs.SkipDir

@@ -8,7 +8,8 @@
 - Keep domain, application and ports independent of `@groot`, Node I/O, transport, storage drivers and OpenTelemetry. Put I/O in adapters.
 - Return Effects from application services. Avoid `Effect.run*`, unmanaged promises and async I/O in core. Use Context service tags and scoped Layers at composition, and release resources through Effect scope.
 - Edit native module and bootstrap declarations. Leave `src/bootstrap/composition.generated.ts` generated.
-- Preview a change with `groot generate service tracking/lookup --dry-run`, using an unused module and operation name. When an `application.yaml` is present, use `groot plan` to preview it.
+- Preview a change with `groot generate service tracking/lookup --dry-run`, using an unused module and operation name. When `groot.yaml` contains a `plan`, preview it with `groot plan`.
+- Commit `.groot/state.json` and any pinned `.groot/runtime/` with generated code. Leave them under Groot's control. Use `groot clean` to clear only `.groot/tmp/`.
 - Declare typed module configuration and run `groot config sync`. Keep secrets in the environment and local overrides in `config/local.yaml`.
 - For projects using Heimdall, compare `groot access heimdall --json` with the reviewed permission map after wiring changes. Keep the SDK in bootstrap and resolve new grants against the product manifest.
 - Run `groot wire` after changing declarations or the provider graph. Run `groot check`, `groot test`, `groot build` and `groot doctor` before delivery. The native test command is `npm test`.

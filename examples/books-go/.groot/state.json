@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "files": {
+  "generatedFiles": {
     "cmd/service/wire.go": "936f55c78f316711a4182a8fd6837b147b3d3bf530bc804d3316fa5eac29a701",
     "cmd/service/wire_gen.go": "93262a323d15c6fdeb14ba96e1f90e5034da8f83b6ae8adf16c56abc1265f5a9"
   }

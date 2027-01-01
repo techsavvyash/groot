@@ -144,7 +144,26 @@ func runPlan(options planOptions, apply bool) error {
 		return err
 	}
 	defer root.Close()
-	specPath := "application.yaml"
+	specPath := "groot.yaml"
+	if len(options.Args) == 0 {
+		// Embedded declarations are authoritative. Continue to read projects
+		// whose generator input is a separate version 1 document.
+		profile, err := filetree.Read(root, specPath)
+		if err != nil {
+			return err
+		}
+		if profile.Exists() {
+			_, plan, err := project.ParseDocument(profile.Data)
+			if err != nil {
+				return fmt.Errorf("groot.yaml: %w", err)
+			}
+			if plan == nil {
+				specPath = "application.yaml"
+			}
+		} else {
+			specPath = "application.yaml"
+		}
+	}
 	if len(options.Args) == 1 {
 		specPath = options.Args[0]
 		if strings.HasPrefix(specPath, "-") || !filepath.IsLocal(specPath) || slices.Contains(strings.Split(filepath.ToSlash(specPath), "/"), "..") || !strings.HasSuffix(specPath, ".yaml") {
@@ -156,7 +175,10 @@ func runPlan(options planOptions, apply bool) error {
 		return err
 	}
 	if !file.Exists() {
-		return errors.New("application.yaml is required")
+		if len(options.Args) == 0 {
+			return errors.New("no generation plan found. Add plan.modules or plan.generate to groot.yaml, or preview a single generator with --dry-run")
+		}
+		return fmt.Errorf("generation plan %s is missing", specPath)
 	}
 	spec, err := planning.ParseApplication(file.Data)
 	if err != nil {
@@ -394,7 +416,7 @@ func (runner planRunner) Exists(dir string, step planning.Step) (bool, error) {
 		HTTP    bool
 		MCP     bool
 	}
-	data, err := os.ReadFile(filepath.Join(dir, ".groot.json"))
+	data, err := project.Operations(dir)
 	if err != nil {
 		return false, err
 	}

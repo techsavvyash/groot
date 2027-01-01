@@ -39,7 +39,19 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 		return planning.Plan{}, err
 	}
 	if current.Exists() {
-		return planExistingApplication(".", spec, runner, expected, apply)
+		// A copied groot.yaml in an empty directory can bootstrap a project.
+		// In an existing project its embedded plan targets the project itself.
+		existing := specPath != "groot.yaml"
+		for _, path := range []string{"go.mod", "package.json", project.StatePath} {
+			if _, err := root.Lstat(path); err == nil {
+				existing = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return planning.Plan{}, err
+			}
+		}
+		if existing {
+			return planExistingApplication(".", spec, runner, expected, apply)
+		}
 	}
 	if entry, err := root.Lstat(app.Name); err == nil {
 		if !entry.IsDir() {
@@ -80,7 +92,25 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 		}
 	}
 	projectDir := filepath.Join(stage, app.Name)
-	manifest, err := project.Load(projectDir)
+	// Keep the reviewed settings and optional steps together in the new
+	// project. Standalone version 1 inputs still work from a parent directory.
+	profilePath := filepath.Join(projectDir, "groot.yaml")
+	profile, err := os.ReadFile(profilePath)
+	if err != nil {
+		return planning.Plan{}, err
+	}
+	if _, plan, err := project.ParseDocument(reviewed.Data); err == nil && plan != nil {
+		profile = reviewed.Data
+	}
+	intent, err := planning.WithTarget(reviewed.Data, *app)
+	if err != nil {
+		return planning.Plan{}, err
+	}
+	combined, err := project.WithPlan(profile, intent)
+	if err != nil {
+		return planning.Plan{}, err
+	}
+	manifest, err := project.ConfigureScaffold(projectDir, combined)
 	if err != nil {
 		return planning.Plan{}, err
 	}
@@ -94,16 +124,6 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 	}
 	plan, err := planning.Prepare(projectDir, manifest, spec.Steps, &runner, true, "")
 	if err != nil {
-		return planning.Plan{}, err
-	}
-	// Save what was actually reviewed, including extensions to a template.
-	// This directory is private until publication. Existing projects never
-	// have their application declaration or API snapshots replaced here.
-	intent, err := planning.WithTarget(reviewed.Data, *app)
-	if err != nil {
-		return planning.Plan{}, err
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, "application.yaml"), intent, 0644); err != nil {
 		return planning.Plan{}, err
 	}
 	if err := runBootstrapCLI(executable, projectDir, "config", "sync"); err != nil {
@@ -228,7 +248,7 @@ func listBootstrapFiles(dir string) ([]planning.Edit, error) {
 			return err
 		}
 		if entry.IsDir() {
-			if path == "node_modules" {
+			if path == "node_modules" || path == project.TempPath {
 				return fs.SkipDir
 			}
 			return nil

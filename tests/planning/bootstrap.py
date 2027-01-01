@@ -41,7 +41,8 @@ def exercise(cli, work, language):
     assert creation["after"]["modules"][0]["id"] == "module:billing"
     assert creation["beforeFacts"] and creation["afterFacts"]
     files = {item["path"]: item for item in creation["files"]}
-    assert {"groot.yaml", "config/default.yaml", "config/schema.json", ".env.example",
+    assert "application.yaml" not in files and not any(path.startswith(".groot/tmp/") for path in files)
+    assert {"groot.yaml", ".groot/state.json", "config/default.yaml", "config/schema.json", ".env.example",
             ".groot/runtime/manifest.json"} <= files.keys(), sorted(files)
     assert str(work) not in json.dumps(creation) and ".groot-bootstrap-" not in json.dumps(creation)
     assert {entry.name for entry in work.iterdir()} == expected_parent

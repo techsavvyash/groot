@@ -15,13 +15,14 @@ import (
 	"strings"
 
 	"github.com/techsavvyash/groot/internal/filetree"
+	"github.com/techsavvyash/groot/internal/project"
 	"github.com/techsavvyash/groot/internal/toolkit"
 )
 
 // SourceDigest fingerprints build inputs without including deployment values.
 func SourceDigest(root *os.Root, language string) (string, error) {
 	sources := map[string]string{}
-	for _, name := range []string{"groot.yaml", "go.mod", "go.sum", "package.json", "package-lock.json", "tsconfig.json", ".groot.json", ".groot-generated.json"} {
+	for _, name := range []string{project.StatePath, "groot.yaml", "go.mod", "go.sum", "package.json", "package-lock.json", "tsconfig.json", ".groot.json", ".groot-generated.json"} {
 		file, err := filetree.Read(root, name)
 		if err != nil {
 			return "", err

@@ -17,6 +17,7 @@ import (
 	"github.com/techsavvyash/groot/internal/filetree"
 	"github.com/techsavvyash/groot/internal/planning"
 	"github.com/techsavvyash/groot/internal/project"
+	"gopkg.in/yaml.v3"
 )
 
 type Summary struct {
@@ -35,7 +36,7 @@ var slug = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*$`)
 var migration = regexp.MustCompile(`^migrations/[0-9]{3,}_[a-z0-9][a-z0-9_-]*\.sql$`)
 
 // One manifest lists the reviewed files for all languages. Each language
-// has a complete example project, including its own application.yaml.
+// has a complete example project, including its own groot.yaml.
 const manifestSuffix = ".template.json"
 
 func manifestPath(template string) string {
@@ -68,8 +69,8 @@ func readManifest(root *os.Root, name string) (manifest, error) {
 		if language != "go" && language != "typescript" {
 			return m, fmt.Errorf("invalid language in %s template", name)
 		}
-		if !slices.Contains(files, "application.yaml") {
-			return m, fmt.Errorf("missing application.yaml in %s template for %s", name, language)
+		if !slices.Contains(files, "groot.yaml") && !slices.Contains(files, "application.yaml") {
+			return m, fmt.Errorf("missing groot.yaml in %s template for %s", name, language)
 		}
 		for _, path := range files {
 			if !validSource(language, path) {
@@ -119,8 +120,11 @@ func validSource(language, path string) bool {
 		return false
 	}
 	switch path {
-	case "README.md", "AGENTS.md", ".gitignore", "application.yaml", "config/default.yaml":
+	case "README.md", "AGENTS.md", ".gitignore", "groot.yaml", "application.yaml", "config/default.yaml":
 		return true
+	}
+	if path == project.StatePath {
+		return language == "typescript"
 	}
 	if migration.MatchString(path) {
 		return true
@@ -178,7 +182,11 @@ func Create(framework, template, dir string, app planning.Application) error {
 		}
 		files[name] = file.Data
 	}
-	spec, err := planning.ParseApplication(files["application.yaml"])
+	sourcePlan := files["groot.yaml"]
+	if sourcePlan == nil {
+		sourcePlan = files["application.yaml"]
+	}
+	spec, err := planning.ParseApplication(sourcePlan)
 	if err != nil || spec.Application == nil || spec.Application.Name != example ||
 		spec.Application.Language != app.Language || spec.Application.Template != template {
 		return fmt.Errorf("invalid source application for template %s in %s", template, source)
@@ -204,7 +212,19 @@ func Create(framework, template, dir string, app planning.Application) error {
 			}
 		}
 	}
-	files["application.yaml"], err = planning.WithTarget(files["application.yaml"], app)
+	intent, err := planning.WithTarget(sourcePlan, app)
+	if err != nil {
+		return err
+	}
+	profile := files["groot.yaml"]
+	if profile == nil {
+		profile, err = yaml.Marshal(project.Default(app.Name, app.Language))
+		if err != nil {
+			return err
+		}
+	}
+	delete(files, "application.yaml")
+	files["groot.yaml"], err = project.WithPlan(profile, intent)
 	if err != nil {
 		return err
 	}

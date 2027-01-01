@@ -7,7 +7,9 @@ import sys
 from tempfile import TemporaryDirectory
 
 import yaml
-from jsonschema import Draft202012Validator
+
+sys.dont_write_bytecode = True
+from project_schema import SCHEMA
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = Path(__file__).with_name("repository.yaml").read_text()
@@ -17,9 +19,8 @@ SECRET = "GROOT_PAYMENTS__POSTGRES__DSN"
 
 def exercise(cli, work, language):
     spec = EXAMPLE.replace("language: go", "language: " + language)
-    schema = json.loads((ROOT / "spec/application/v1/application.schema.json").read_text())
-    Draft202012Validator(schema).validate(yaml.safe_load(spec))
-    (work / "application.yaml").write_text(spec)
+    SCHEMA.validate(yaml.safe_load(spec))
+    (work / "groot.yaml").write_text(spec)
     app = work / "payments"
     env = {key: value for key, value in os.environ.items() if not key.startswith("GROOT_")}
     env.update(GOWORK="off", GROOT_FRAMEWORK=str(ROOT))
