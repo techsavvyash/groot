@@ -28,6 +28,12 @@ go install github.com/techsavvyash/groot/cmd/groot@latest
 
 For a repeatable install, replace `@latest` with a release tag such as `@v0.4.0`. Add the directory reported by `go env GOBIN` to your PATH. If it is empty, Go uses the first GOPATH entry's `bin` directory, usually `$HOME/go/bin`.
 
+This guide follows the `main` branch. If `groot help` does not list `groot clean` and `groot project migrate`, install the current development version with Go 1.25+ to use the version 2 project layout.
+
+```sh
+go install github.com/techsavvyash/groot/cmd/groot@main
+```
+
 ### Check your installation
 
 ```sh

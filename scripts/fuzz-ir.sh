@@ -23,7 +23,7 @@ if [[ $# -gt 2 || ! $budget =~ ^[1-9][0-9]*(s|m|h|x)$ || ! $workers =~ ^[1-9][0-
 fi
 
 count=0
-for package in ./internal/irjson ./internal/ir ./internal/fullmodel ./internal/modelquery ./internal/cli ./backends/go/model; do
+for package in ./internal/irjson ./internal/ir ./internal/project ./internal/fullmodel ./internal/modelquery ./internal/cli ./backends/go/model; do
   targets=$(go test -list '^Fuzz' "$package")
   while IFS= read -r name; do
     [[ $name =~ ^Fuzz[A-Za-z0-9_]+$ ]] || continue

@@ -8,7 +8,7 @@ Write one file, inspect the proposed changes and apply the exact plan you review
 
 ## Start in an empty directory
 
-Install [the CLI](quickstart.md). Save this [tested example](https://github.com/techsavvyash/groot/blob/main/tests/planning/payments.yaml) as `groot.yaml`. To generate Go, change `language` to `go`. You can also give the Go project an import path by adding `module: example.org/payments` under `plan`.
+Install [a CLI with version 2 manifest support](quickstart.md#using-go). Save this [tested example](https://github.com/techsavvyash/groot/blob/main/tests/planning/payments.yaml) as `groot.yaml`. To generate Go, change `language` to `go`. You can also give the Go project an import path by adding `module: example.org/payments` under `plan`.
 
 ```yaml
 version: 2

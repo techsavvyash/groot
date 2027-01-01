@@ -2,6 +2,6 @@
 
 package cli
 
-func lockLayout(bool) (func(), error) {
+func lockLayout(string, bool) (func(), error) {
 	return func() {}, nil
 }

@@ -283,7 +283,7 @@ func validTransportFlags(kind string, args []string) bool {
 	return len(args) == 0
 }
 
-// ParseSpec converts a strict application.yaml document into generation steps.
+// ParseSpec reads a project plan or a standalone version 1 intent.
 func ParseSpec(data []byte) ([]Step, error) {
 	spec, err := ParseApplication(data)
 	return spec.Steps, err
@@ -300,10 +300,10 @@ func ParseApplication(data []byte) (Spec, error) {
 	decoder.KnownFields(true)
 	var spec applicationSpec
 	if err := decoder.Decode(&spec); err != nil {
-		return Spec{}, errors.New("invalid application.yaml")
+		return Spec{}, errors.New("invalid generation plan")
 	}
 	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
-		return Spec{}, errors.New("application.yaml must contain a single document")
+		return Spec{}, errors.New("a generation plan must contain a single document")
 	}
 	if spec.Application != nil {
 		if err := spec.Application.Validate(); err != nil {
@@ -317,13 +317,13 @@ func ParseApplication(data []byte) (Spec, error) {
 func (spec applicationSpec) steps() ([]Step, error) {
 	if spec.Version != 1 || len(spec.Modules)+len(spec.Generate) == 0 ||
 		(spec.Modules != nil && len(spec.Modules) == 0) || (spec.Generate != nil && len(spec.Generate) == 0) {
-		return nil, errors.New("application.yaml requires version 1 and nonempty modules or generate")
+		return nil, errors.New("the plan requires nonempty modules or generate")
 	}
 	steps := []Step{}
 	modules := map[string]bool{}
 	for _, module := range spec.Modules {
 		if !validSlug(module.Name) || modules[module.Name] || len(module.Services) == 0 {
-			return nil, errors.New("application.yaml requires unique module names and nonempty services")
+			return nil, errors.New("the plan requires unique module names and nonempty services")
 		}
 		modules[module.Name] = true
 		prefix := module.Name + "/"
@@ -331,7 +331,7 @@ func (spec applicationSpec) steps() ([]Step, error) {
 		services := map[string]bool{}
 		for _, service := range module.Services {
 			if !validSlug(service.Name) || services[service.Name] {
-				return nil, errors.New("application.yaml requires unique service names within each module")
+				return nil, errors.New("the plan requires unique service names within each module")
 			}
 			services[service.Name] = true
 			target := module.Name + "/" + service.Name

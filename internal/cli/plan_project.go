@@ -184,6 +184,15 @@ func prepareApplicationPlan(root *os.Root, specPath string, reviewed filetree.Fi
 }
 
 func planExistingApplication(dir string, spec planning.Spec, runner planRunner, expected string, apply bool) (planning.Plan, error) {
+	// A manifest in the parent can target an existing child project. Protect
+	// the child's staging area from a concurrent clean or migration there.
+	if dir != "." {
+		unlock, err := lockLayout(dir, false)
+		if err != nil {
+			return planning.Plan{}, err
+		}
+		defer unlock()
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return planning.Plan{}, err

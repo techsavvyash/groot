@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -25,7 +27,8 @@ var intentSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 func validateApplicationDocument(data []byte) error {
 	invalid := errors.New("invalid application.yaml, expected a version 1 application intent")
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || !jsonNode(&doc) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if decoder.Decode(&doc) != nil || decoder.Decode(&yaml.Node{}) != io.EOF || !jsonNode(&doc) {
 		return invalid
 	}
 	var raw any
@@ -162,6 +165,40 @@ func PlanInput(data []byte) ([]byte, error) {
 	return data, validateApplicationDocument(data)
 }
 
+// Comments on the old identity fields have no matching nodes in plan.
+// Keep them beside the plan and move any editor directive to the file header.
+func planComments(root *yaml.Node, retired ...*yaml.Node) string {
+	const modeline = "# yaml-language-server:"
+	const schema = "spec/project/v2/project.schema.json"
+	header := &root.Content[0].HeadComment
+	upgrade := strings.NewReplacer("spec/project/v1/project.schema.json", schema, "spec/application/v1/application.schema.json", schema)
+	lines := strings.Split(*header, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, modeline) {
+			lines[i] = upgrade.Replace(line)
+		}
+	}
+	*header = strings.Join(lines, "\n")
+	var notes []string
+	for _, node := range retired {
+		for _, comments := range []string{node.HeadComment, node.LineComment, node.FootComment} {
+			if comments == "" {
+				continue
+			}
+			for line := range strings.SplitSeq(comments, "\n") {
+				if strings.HasPrefix(line, modeline) && strings.Contains(line, "spec/application/v1/application.schema.json") {
+					if !strings.Contains(*header, modeline) {
+						*header = strings.TrimSuffix(upgrade.Replace(line)+"\n"+*header, "\n")
+					}
+					continue
+				}
+				notes = append(notes, line)
+			}
+		}
+	}
+	return strings.Join(notes, "\n")
+}
+
 // WithPlan folds a validated intent into a project document. Preserve the
 // original settings, declaration order and comments. A target override can
 // rename the project or select a different native backend.
@@ -175,7 +212,9 @@ func WithPlan(profile, intent []byte) ([]byte, error) {
 	}
 	root := doc.Content[0]
 	field(root, "version").Value = "2"
-	if intent != nil {
+	if intent == nil {
+		planComments(root)
+	} else {
 		if err := validateApplicationDocument(intent); err != nil {
 			return nil, err
 		}
@@ -185,12 +224,13 @@ func WithPlan(profile, intent []byte) ([]byte, error) {
 		}
 		source := spec.Content[0]
 		plan := mapping()
-		plan.HeadComment = source.HeadComment
+		retired := []*yaml.Node{&spec, source}
 		if app := field(source, "application"); app != nil {
 			for i := 0; i < len(app.Content); i += 2 {
 				k, v := app.Content[i], app.Content[i+1]
 				if k.Value == "name" || k.Value == "language" {
 					field(root, k.Value).Value = v.Value
+					retired = append(retired, k, v)
 				} else {
 					plan.Content = append(plan.Content, k, v)
 				}
@@ -200,12 +240,16 @@ func WithPlan(profile, intent []byte) ([]byte, error) {
 			k, v := source.Content[i], source.Content[i+1]
 			if k.Value == "generate" || k.Value == "modules" {
 				plan.Content = append(plan.Content, k, v)
+			} else {
+				retired = append(retired, k, v)
 			}
 		}
 		if old := field(root, "plan"); old != nil {
 			*old = *plan
 		} else {
-			root.Content = append(root.Content, scalar("plan"), plan)
+			key := scalar("plan")
+			key.HeadComment = planComments(root, retired...)
+			root.Content = append(root.Content, key, plan)
 		}
 	}
 	out, err := encodeDocument(&doc)

@@ -59,3 +59,16 @@ func TestPlanExistingApplicationRefusesDifferentGoModule(t *testing.T) {
 		t.Fatalf("existing project with the wrong module path: %v", err)
 	}
 }
+
+func TestPlanHonorsChildProjectLock(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := lockLayout(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	spec := planning.Spec{Application: &planning.Application{Name: "payments", Language: "go"}}
+	if _, err := planExistingApplication(dir, spec, planRunner{}, "", false); err == nil || !strings.Contains(err.Error(), "project is busy") {
+		t.Fatalf("plan against a child being cleaned: %v", err)
+	}
+}

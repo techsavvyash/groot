@@ -134,4 +134,18 @@ assert.equal(installer, readFileSync(new URL("../scripts/install-binary.sh", imp
 assert.deepEqual(JSON.parse(read("cli/latest.json")), releaseManifest(installer), "Release manifest differs from installer")
 const search = JSON.parse(read("static/contentIndex.json"))
 assert(search.documentation && search.index?.title === "Groot homepage", "Missing search entries")
-console.log("Verified homepage, release feed, " + chapters.length + " chapters and links across " + ids.size + " HTML pages")
+for (const term of ["groot clean", "groot project migrate", ".groot/state.json"]) {
+  assert(search.quickstart?.content.includes(term), "Missing project guide search term " + term)
+}
+// Editors follow the project schema's relative references from the public site.
+const project = JSON.parse(read("spec/project/v2/project.schema.json"))
+assert.equal(project.$id, origin + "/spec/project/v2/project.schema.json")
+for (const { $ref } of Object.values(project.properties.plan.properties)) {
+  const target = new URL($ref, project.$id)
+  assert.equal(target.origin, origin)
+  const schema = JSON.parse(read(target.pathname.slice(1)))
+  assert.equal(schema.$id, target.origin + target.pathname)
+  const keys = target.hash.slice(2).split("/")
+  assert(keys.reduce((value, key) => value?.[key], schema), "Unresolved project schema reference " + $ref)
+}
+console.log("Verified homepage, release feed, project schemas, " + chapters.length + " chapters and links across " + ids.size + " HTML pages")

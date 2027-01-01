@@ -12,8 +12,8 @@ import (
 
 // Lock the project directory itself. No persistent lock files, stale PIDs,
 // or races with removing the directory being cleaned.
-func lockLayout(exclusive bool) (func(), error) {
-	dir, err := os.Open(".")
+func lockLayout(path string, exclusive bool) (func(), error) {
+	dir, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}

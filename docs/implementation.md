@@ -98,6 +98,8 @@ From the framework checkout, run a short campaign across all IR targets, or isol
 
 ```sh
 ./scripts/fuzz-ir.sh 5s
+./scripts/fuzz-ir.sh 10000x FuzzProjectDocument
+./scripts/fuzz-ir.sh 10000x FuzzGeneratorState
 ./scripts/fuzz-ir.sh 10000x FuzzFaultDetails
 ./scripts/fuzz-ir.sh 10000x FuzzRequestCompatibility
 ./scripts/fuzz-ir.sh 10000x FuzzLinkAcceptancePermutations
@@ -124,7 +126,7 @@ python3 tests/conformance/mutations.py --seed 20261227 \
   --snapshot "$snapshots/books-go-v2.json" --snapshot "$snapshots/books-ts-v2.json"
 ```
 
-The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, model, query, CLI and Go projection packages. Go spends time shrinking inputs that reach new code, even when the check passes. The runner gives each reduction two seconds so short campaigns can keep exploring. Set `GROOT_FUZZ_MINIMIZE=60s` to allow more time for shrinking.
+The [runner](https://github.com/techsavvyash/groot/blob/main/scripts/fuzz-ir.sh) discovers Go fuzz targets in the IR, project, model, query, CLI and Go projection packages. Go spends time shrinking inputs that reach new code, even when the check passes. The runner gives each reduction two seconds so short campaigns can keep exploring. Set `GROOT_FUZZ_MINIMIZE=60s` to allow more time for shrinking.
 
 Each run stops on failure. Go prints the reproducer command and normally saves a minimized input under the affected package's `testdata/fuzz` directory. Preserve a failing input or turn it into a small regression test before fixing the implementation. Run the reproducer, the full package tests and the affected fuzz target again.
 
@@ -132,6 +134,7 @@ Each run stops on failure. Go prints the reproducer command and normally saves a
 | --- | --- |
 | JSON, YAML and exact numbers | Reject ambiguous keys, malformed Unicode and appended documents. Mutate entire module declarations and check that enrichment preserves native ownership. Compare decimal bounds with an independent rational calculation. An accepted number must survive serialization without changing value. |
 | Provider and application snapshots | Mutate published Go and Effect examples. Require deterministic validation, stable repeated builds and unchanged inputs. Compare the public schema with compiler acceptance for both versions. |
+| Project files | Round-trip version 1 and 2 project documents, preserve the generation plan and check that rewriting `.groot/state.json` keeps its ownership hashes and produces stable bytes. |
 | Declaration order | Shuffle accepted values, configuration aliases, permissions, storage guarantees and other sets independently. Removing an accepted value or a storage guarantee must still trigger the breaking-change gate. Separate tests check that changing middleware, composite key or index column order remains visible. |
 | Native compiler responses | Reject conflicting project headers, configuration and null inventories. Compare the TypeScript startup check against full validation so malformed diagnostics cannot hide errors. Check project identity before caching plans, reloading a service or comparing staged Git source. |
 | Native type extraction | Project recursive Go types and mutate paired Effect HTTP and MCP schemas. Check symbol identities, references and numeric constraints across declaration orderings. |

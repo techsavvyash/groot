@@ -152,3 +152,31 @@ func TestPrivateProjectStages(t *testing.T) {
 		t.Fatalf("wrote to link target: %v, %v", files, err)
 	}
 }
+
+func TestWithPlanMigratesCommentsAndSchemaHint(t *testing.T) {
+	const site = "# yaml-language-server: $schema=https://groot.techsavvyash.dev/spec/"
+	const profile = "# profile settings\nversion: 1\nname: orders\nlanguage: go\n"
+	const intent = site + "application/v1/application.schema.json\n" + `# Declarations for orders
+version: 1
+application: # Owned by payments
+  name: orders # public API
+  language: go
+  module: example.org/orders # Go package
+# Bootstrap
+generate: [{kind: config, target: shipping}]
+`
+	for _, hint := range []string{"", site + "project/v1/project.schema.json\n"} {
+		out, err := WithPlan([]byte(hint+profile), []byte(intent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{site, "spec/project/v2/project.schema.json", "# profile settings", "# Declarations for orders", "# Owned by payments", "# public API", "# Go package", "# Bootstrap"} {
+			if strings.Count(string(out), text) != 1 {
+				t.Fatalf("expected %q exactly once in:\n%s", text, out)
+			}
+		}
+	}
+	if _, err := WithPlan([]byte(profile), []byte(intent+"---\nunrelated: data\n")); err == nil {
+		t.Fatal("discarded trailing YAML document")
+	}
+}

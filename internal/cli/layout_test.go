@@ -194,7 +194,7 @@ func TestCleanRejectsUnsafeTargets(t *testing.T) {
 				if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 					t.Skip("requires project locking")
 				}
-				release, err := lockLayout(false)
+				release, err := lockLayout(".", false)
 				if err != nil {
 					t.Fatal(err)
 				}
