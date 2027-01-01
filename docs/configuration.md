@@ -1,5 +1,5 @@
 ---
-title: "06 · Typed configuration"
+title: "Typed configuration"
 ---
 
 # Configuration without mutable globals

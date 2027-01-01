@@ -114,6 +114,14 @@ function setupExplorer(nav: HTMLElement, signal: AbortSignal) {
 }
 
 document.addEventListener("nav", () => {
+  // Keep incoming links to the original architecture chapter working.
+  if (location.pathname === "/documentation" && [
+    "#groot-system-design", "#find-a-design-decision", "#the-problem", "#one-request-through-the-system",
+    "#decisions-and-trade-offs", "#reading-order", "#what-has-been-exercised",
+  ].includes(location.hash)) {
+    location.replace("/design" + location.hash)
+    return
+  }
   const menu = document.querySelector<HTMLButtonElement>("#docs-menu")
   const chapters = document.querySelector<HTMLElement>("#chapters")
   const theme = document.querySelector<HTMLButtonElement>("#docs-theme")
@@ -131,6 +139,15 @@ document.addEventListener("nav", () => {
     if (parts.length < 2) continue
     token.replaceChildren(parts[0])
     for (const part of parts.slice(1)) token.append("/", document.createElement("wbr"), part)
+  }
+  // Reuse the same tiny chapter icons in the feature directory. Each
+  // entry stays a normal Markdown link, usable even without scripting.
+  if (chapters && document.body.dataset.slug === "documentation") {
+    for (const entry of document.querySelectorAll<HTMLAnchorElement>("article > ul > li > a[data-slug]")) {
+      if (entry.querySelector("svg")) continue
+      const icon = chapters.querySelector('a[href="/' + entry.dataset.slug + '"] svg.file-icon')
+      if (icon) entry.prepend(icon.cloneNode(true))
+    }
   }
   const search = document.querySelector(".search-button")
   search?.setAttribute("aria-label", "Search documentation")

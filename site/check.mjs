@@ -50,9 +50,20 @@ for (const [file, target] of links) {
   }
 }
 
+// Match every synopsis in the public CLI, including optional arguments.
+// This check also runs on the documentation host without a Go installation.
+const source = readFileSync(new URL("../internal/cli/cli.go", import.meta.url), "utf8")
+const usage = source.split("const usage = `Usage:\n")[1].split("`")[0]
+const commands = usage.trim().split("\n").map(line => line.trim())
+const guide = readFileSync(new URL("../docs/cli.md", import.meta.url), "utf8")
+const documented = [...guide.matchAll(/^```text\n([\s\S]*?)^```$/gm)]
+  .flatMap(match => match[1].trim().split("\n"))
+assert.deepEqual(documented.sort(), commands.sort(), "Keep the command reference in sync with groot help")
+
 const home = ids.get("index.html")
 assert(home.has("start") && home.has("features"), "Missing homepage")
-assert(ids.get("documentation.html")?.has("groot-system-design"), "Missing design overview")
+assert(ids.get("design.html")?.has("groot-system-design"), "Missing design overview")
+assert(ids.get("documentation.html")?.has("groot-documentation"), "Missing documentation home")
 for (const language of ["go", "typescript"]) {
   assert.equal(text(home.get(language + "-commands")),
     "groot new books --template books --lang " + language + "\ncd books && groot dev")
@@ -134,6 +145,10 @@ assert.equal(installer, readFileSync(new URL("../scripts/install-binary.sh", imp
 assert.deepEqual(JSON.parse(read("cli/latest.json")), releaseManifest(installer), "Release manifest differs from installer")
 const search = JSON.parse(read("static/contentIndex.json"))
 assert(search.documentation && search.index?.title === "Groot homepage", "Missing search entries")
+for (const lang of ["go", "typescript"]) {
+  const lesson = search["quickstart-" + lang]
+  assert(lesson?.content.includes("groot dev") && lesson.content.includes("USD 5.00"), "Incomplete " + lang + " walkthrough")
+}
 for (const term of ["groot clean", "groot project migrate", ".groot/state.json"]) {
   assert(search.quickstart?.content.includes(term), "Missing project guide search term " + term)
 }

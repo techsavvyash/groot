@@ -1,5 +1,5 @@
 ---
-title: "07 · Contracts and telemetry"
+title: "Contract reference"
 ---
 
 # Contracts, errors and telemetry

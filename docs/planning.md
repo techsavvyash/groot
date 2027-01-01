@@ -1,5 +1,5 @@
 ---
-title: "03 · Plan from YAML"
+title: "Plan from YAML"
 ---
 
 # Create a service from a reviewed plan

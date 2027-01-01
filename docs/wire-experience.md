@@ -1,5 +1,5 @@
 ---
-title: "A · Wire study"
+title: "Wire study"
 ---
 
 # Wire and the developer experience
@@ -144,4 +144,4 @@ A separate v1.4.0 check used the updated Books listings. Wire constructed app.Pl
 
 ---
 
-[Design overview](documentation.md) · [Previous chapter](contracts.md) · [Next chapter](huma-experience.md)
+[Design overview](design.md) · [Current guides](documentation.md)

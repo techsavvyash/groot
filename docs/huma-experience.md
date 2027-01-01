@@ -1,5 +1,5 @@
 ---
-title: "B · Huma and OpenAPI study"
+title: "Huma and OpenAPI study"
 ---
 
 # HTTP and OpenAPI with Huma
@@ -116,4 +116,4 @@ Before freezing the public contract, test several modules with same-named DTOs, 
 
 ---
 
-[Design overview](documentation.md) · [Previous chapter](wire-experience.md) · [Next chapter](mcp-experience.md)
+[Design overview](design.md) · [Current guides](documentation.md)

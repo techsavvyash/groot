@@ -1,5 +1,5 @@
 ---
-title: "05 · Modules and providers"
+title: "Dependency injection"
 ---
 
 # One provider, multiple ports

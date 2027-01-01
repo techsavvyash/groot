@@ -1,5 +1,5 @@
 ---
-title: "08 · Host a service"
+title: "Host configuration"
 ---
 
 # Host access and lifecycle

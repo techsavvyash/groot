@@ -2,7 +2,7 @@
 
 Build microservices in Go and Effect TypeScript with hexagonal architecture. Define your domain and ports. Groot wires the adapters and checks that transport and storage dependencies stay out of your business logic.
 
-**[Homepage](https://groot.techsavvyash.dev/)** · [Quickstart](docs/quickstart.md) · [Live documentation](https://groot.techsavvyash.dev/documentation) · [Generate and ship](docs/generation.md) · [Public IR 2.0](docs/ir-v2.md)
+**[Homepage](https://groot.techsavvyash.dev/)** · [Install](docs/quickstart.md) · [Go quickstart](docs/quickstart-go.md) · [TypeScript quickstart](docs/quickstart-typescript.md) · [Live documentation](https://groot.techsavvyash.dev/documentation) · [Generate and ship](docs/generation.md) · [Public IR 2.0](docs/ir-v2.md)
 
 ## Install Groot
 
@@ -191,7 +191,7 @@ For Go, run `groot check` and `go test ./...` in CI. Direct Go build and run com
 
 ## Read and publish the design
 
-Open the [live site](https://groot.techsavvyash.dev) or [local design overview](docs/documentation.md). To preview the homepage and Quartz with Node.js 22+, npm 10.9.2+, Bash, curl and tar, run the following from the repository root.
+Browse the [live documentation](https://groot.techsavvyash.dev/documentation), [local feature directory](docs/documentation.md) or [design overview](docs/design.md). To preview the homepage and Quartz with Node.js 22+, npm 10.9.2+, Bash, curl and tar, run the following from the repository root.
 
 ```sh
 ./site/build.sh --serve
@@ -204,7 +204,7 @@ Visit [the local site](http://127.0.0.1:4317). Set `PORT=4318` to use another po
 ./site/deploy.sh techsavvyashs-projects
 ```
 
-The build serves `site/homepage/` at `/`, the Quartz guide at `/documentation` and versioned schemas and fixtures at `/spec/`. The deploy script stages only the rendered files from `.quartz/public`. The local transcript in `reference/` stays out of Git and the site.
+The build serves `site/homepage/` at `/`, the Quartz guide at `/documentation`, the design overview at `/design` and versioned schemas and fixtures at `/spec/`. The deploy script stages only the rendered files from `.quartz/public`. The local transcript in `reference/` stays out of Git and the site.
 
 ## Architecture references
 

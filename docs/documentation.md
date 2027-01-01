@@ -1,75 +1,62 @@
 ---
-title: "00 · Design overview"
+title: "Introduction"
 ---
 
-# Groot system design
+# Groot documentation
 
-**Groot is a microservice framework with a Go CLI.** A team writes its business rules once, chooses what HTTP and MCP clients can do, and binds storage through interfaces. Groot handles scaffolding, compile-time wiring, lifecycle and architecture checks.
+Build a microservice in Go or Effect TypeScript. Put the business rule in a service, expose it through HTTP and MCP, and choose a storage adapter when you need one.
 
-> **[Scaffold a Go or TypeScript service →](quickstart.md)** · [Generate a feature and ship it](generation.md) · [Host a service](hosting.md) · [Operate PostgreSQL](migrations.md)
+- [**Go quickstart** Build a shipping quote with Go interfaces and Wire.](quickstart-go.md)
+- [**TypeScript quickstart** Build the same quote with Effect services and Layers.](quickstart-typescript.md)
 
-You can [create an entire project from a reviewed YAML file](planning.md) or generate individual features. Both languages support HTTP with OpenAPI and MCP over HTTP or stdio. The Go backend uses Wire. The TypeScript backend generates native Effect Layers.
+[Install Groot and try Books](quickstart.md) to see a working invoice API before writing code. Already have a project? [Find a CLI command](cli.md) or [diagnose an error](troubleshooting.md).
 
-## Find a design decision
+## How a service fits together
 
-- [Modules and providers](providers.md) explains how one instance can supply multiple ports and how a startup setting selects its implementation.
-- [Typed configuration](configuration.md) covers immutable snapshots, secrets and deployment overrides.
-- [Heimdall access](heimdall.md) protects HTTP and MCP with verified sessions, workspace permissions and checks on composed operations.
-- [The compiler](compiler.md) emits [IR 1.0](ir-v1.md) for provider exports and [IR 2.0](ir-v2.md) for the full application. Use [architecture queries](queries.md) for impact and compatibility.
-- [Verification and acceptance](implementation.md) links the implementation to reproducible integration tests.
+An HTTP client posts a destination. An assistant calls an MCP tool with the same input. Each adapter translates its request and calls the same inbound port. The service decides the price. If the price depends on stored rates, it calls an outbound port.
 
-The quickstart and the guides above describe the current CLI. Earlier design sketches and library experiments remain available for context.
+That separation is the starting point of [hexagonal architecture](architecture.md). [Explore the project files](project-layout.md), then [move a price rule into the domain](domain.md) and see Groot catch a forbidden dependency.
 
-## The problem
+## Define your application
 
-Every service starts with the same decisions about package layout, dependency injection, routes, configuration, validation, and tests. Repeating those decisions costs time and context for developers and coding agents. A predictable structure lets either add a tool or change a rule in a few known files. A failed architecture check should point directly to the offending dependency.
+- [**Services** Write and test a business rule.](services.md)
+- [**Ports** Define what callers and dependencies can do.](ports.md)
+- [**Modules** Group declarations and split a growing feature.](modules.md)
+- [**Dependency injection** Share one provider across multiple ports.](providers.md)
+- [**Typed configuration** Set defaults, validate and reload values.](configuration.md)
+- [**Plan from YAML** Review the changes before generating code.](planning.md)
 
-A generated service starts locally without infrastructure. Adding a second client should leave the business rules and startup code untouched.
+## Expose an operation
 
-## One request through the system
+- [**HTTP routes** Choose methods, paths and handlers.](http.md)
+- [**MCP tools** List tools and make a real call.](mcp.md)
+- [**Controllers** Combine services in an adapter.](controllers.md)
+- [**Validation** Find the field that failed.](validation.md)
+- [**Public errors** Return a stable code with typed details.](errors.md)
+- [**OpenAPI** Inspect, export and check your contracts.](openapi.md)
 
-A seller asks what 12 notebooks at ₹100 each would cost in three payments. The HTTP endpoint returns the discounted total of ₹1,140. The MCP tool adds a breakdown of three ₹380 instalments. Both use the same preview service. The plans service asks a storage port which instalments are available.
+## Connect storage
 
-```mermaid
-flowchart TD
-  H["HTTP preview"] --> P["Previewer"]
-  M["MCP payment plan"] --> P
-  M --> S["PlanSplitter"]
-  P --> D["Invoice pricing rules"]
-  S --> R["PlanStore"]
-  R --> A["Memory adapter"]
-```
+- [**Storage adapters** Add a repository behind an outbound port.](adapters.md)
+- [**Provider selection** Choose an implementation at startup or build time.](provider-switching.md)
+- [**PostgreSQL** Review and apply migrations.](migrations.md)
+- [**Transactions** Commit related writes together.](transactions.md)
+- [**Outbox** Queue work for a later delivery.](outbox.md)
+- [**Books tutorial** Follow a real catalog from memory to PostgreSQL.](books-preview.md)
 
-[Run Books Preview in Go and Effect](books-preview.md) to compare both servers, change one pricing rule and switch the payment catalog to PostgreSQL.
+## Run and ship
 
-## Decisions and trade-offs
+- [**Local development** Reload a healthy revision and select transports.](development.md)
+- [**Middleware and CORS** Handle browser preflights.](middleware.md)
+- [**Authentication** Protect HTTP and MCP with Heimdall.](heimdall.md)
+- [**Tests** Check business rules and provider choices.](testing.md)
+- [**Observability** Inspect a live operation and trace failures.](telemetry.md)
+- [**Deployment** Build a portable service and check readiness.](build.md)
 
-| Decision | Status and rationale |
-| --- | --- |
-| Hexagonal architecture and DDD | Agreed. The application owns inbound and outbound ports. Adapters isolate protocols and persistence. |
-| Compile-time injection | Agreed. Reviewable Go calls and dependency checks are required. The Go backend uses [GoForj Wire](wire-experience.md). |
-| Typed configuration | Agreed. Validate on startup and inject only the relevant settings. |
-| HTTP and OpenAPI | [Huma on ServeMux](huma-experience.md) and the Effect HTTP API use native input and output types. Each projects a separate OpenAPI contract. |
-| MCP | The [official Go SDK](mcp-experience.md) and the Effect host support typed tool discovery, access checks and structured results. |
-| Data ownership | Application-owned transactions and outbox delivery have [memory and PostgreSQL tests](migrations.md). Each service defines its own consistency boundary. |
-| Dependencies | Prefer native APIs. Evaluate maintenance and licensing before taking on a fork. |
+## Which version should I use?
 
-## Reading order
+The [release installer](quickstart.md#using-curl) and `go install` with `@latest` work for both quickstarts. These guides also cover features on `main`. If `groot help` does not list `groot clean`, use the [development CLI](quickstart.md#using-go) for the single-manifest layout, project migration or `groot build --provider`.
 
-1. [Scaffold a service](quickstart.md), [add a feature](generation.md) or [review a YAML generation plan](planning.md).
-2. Follow the [architecture](architecture.md) into [modules and providers](providers.md) and [typed settings](configuration.md).
-3. Review [contracts and telemetry](contracts.md), configure [host access](hosting.md) and [plan database migrations](migrations.md).
-4. Read the [compiler design](compiler.md) and the public formats for [provider exports](ir-v1.md) and [application structure](ir-v2.md).
-5. Use [impact and compatibility checks](queries.md) before a change. The [verification guide](implementation.md) lists the corresponding tests.
+## Go deeper
 
-Appendices A–C record the [Wire](wire-experience.md), [Huma](huma-experience.md) and [MCP](mcp-experience.md) investigations. Appendix D is the [live Books walkthrough](books-preview.md). Appendices E–G preserve the [workflow proposal](framework.md), [wiring proposal](wiring.md) and [Shipping alternative](developer-api.md).
-
-## What has been exercised
-
-The [Books release tests](https://github.com/techsavvyash/groot/tree/main/tests/books) scaffold both languages, compare live contracts, change a rule during development and exercise PostgreSQL with a read-only application role. See the exported [Go contracts](https://github.com/techsavvyash/groot/tree/main/examples/books-go/api) and [Effect contracts](https://github.com/techsavvyash/groot/tree/main/examples/books-ts/api).
-
-The [first Go OpenAPI document](books.huma.openapi.json), [tool listing](books.mcp.tools.json) and [tool result](books.mcp.result.json) remain available as historical references.
-
-Both backends have acceptance tests for the same business rule reached over two transports, launch profiles, typed contracts, telemetry, staged generation and stand-alone packaging. The [database guide](migrations.md) covers provider selection, a rollback window and recovery. The [verification guide](implementation.md) explains how to reproduce these checks.
-
-[Scaffold your first service →](quickstart.md)
+Review [the complete transport contracts](contracts.md), compare [two API revisions](queries.md) or inspect [the compiler model](ir-v2.md). The [design overview](design.md) explains the decisions behind Groot. Earlier studies and proposals live in the **Design & research** folder.

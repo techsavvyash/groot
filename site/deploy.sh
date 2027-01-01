@@ -12,5 +12,5 @@ if [[ -n "$(find . \( -type l -o -name reference -o -name 'groot-chat*' \) -prin
   echo "Unexpected files in site output" >&2
   exit 1
 fi
-echo '{"cleanUrls":true,"trailingSlash":false}' >vercel.json
+echo '{"cleanUrls":true,"trailingSlash":false,"redirects":[{"source":"/docs","destination":"/documentation","permanent":false}]}' >vercel.json
 npx --yes vercel@69.10.0 deploy --prod --yes --scope "$scope"

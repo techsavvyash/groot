@@ -5,7 +5,7 @@ const overview = [
   "#reading-order", "#what-has-been-exercised",
 ]
 function followOverviewBookmark() {
-  if (overview.includes(location.hash)) location.replace("/documentation" + location.hash)
+  if (overview.includes(location.hash)) location.replace("/design" + location.hash)
 }
 window.addEventListener("hashchange", followOverviewBookmark)
 followOverviewBookmark()

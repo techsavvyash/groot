@@ -1,5 +1,5 @@
 ---
-title: "12 · Application IR 2.0"
+title: "Application IR 2.0"
 ---
 
 # Application IR 2.0

@@ -1,5 +1,5 @@
 ---
-title: "02 · Generate a feature"
+title: "Generate a feature"
 ---
 
 # From a private service to two public contracts

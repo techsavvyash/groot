@@ -41,6 +41,13 @@ replaceOnce("  await renderMermaid()", `  await renderMermaid()
 
 writeFileSync(path, source)
 
+// Highlighting inserts a space on blank lines to preserve their height.
+// Copy real blank lines so pasted Go and TypeScript pass whitespace checks.
+path = "quartz/components/scripts/clipboard.inline.ts"
+source = readFileSync(path, "utf8")
+replaceOnce(').replace(/\\n\\n/g, "\\n")', ').replace(/\\n\\n/g, "\\n").replace(/^ +$/gm, "")')
+writeFileSync(path, source)
+
 // A long-lived tab must not morph new navigation markup into an old app.
 // Older Quartz routers replace the unmarked stylesheet with the next page's.
 // Preserve it only when we know both pages share the same assets.

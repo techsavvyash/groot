@@ -1,10 +1,10 @@
 ---
-title: "13 · Impact and compatibility"
+title: "Inspect and compare"
 ---
 
 # Inspect a service before editing it
 
-Start from the [Shipping quickstart](quickstart.md). The same commands work in Go and Effect TypeScript. They inspect local architecture. No database or running service is needed.
+Start from the [Go](quickstart-go.md) or [TypeScript](quickstart-typescript.md) shipping quickstart. The same commands work in Go and Effect TypeScript. They inspect local architecture. No database or running service is needed.
 
 ```sh
 groot inspect --full --json

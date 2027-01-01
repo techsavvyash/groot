@@ -1,5 +1,5 @@
 ---
-title: "F · Early wiring proposal"
+title: "Early wiring proposal"
 ---
 
 # How Groot wires a Go application
@@ -210,4 +210,4 @@ Commit generated Go so a clean checkout supports ordinary Go builds. A direct go
 
 ---
 
-[Design overview](documentation.md) · [Previous chapter](books-preview.md) · [Next chapter](contracts.md)
+[Design overview](design.md) · [Current guides](documentation.md)

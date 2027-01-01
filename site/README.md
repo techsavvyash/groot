@@ -4,7 +4,7 @@ Run `./site/build.sh --serve` from the repository root. The preview at [127.0.0.
 
 The homepage lives in `homepage/`. Its four keyboard-accessible tabs switch between two install commands and the Go and Effect TypeScript starters. The copy button copies the selected command without shell prompts. The installer and `/cli/latest.json` use the same version and checksums from `scripts/install-binary.sh`.
 
-Quartz indexes `docs/index.md` for search. The build replaces the rendered root with the homepage and keeps the original design overview at [documentation](../docs/documentation.md). Links between chapters use the Quartz router. A link back to the homepage loads a fresh document so the scripts and styles are independent.
+Quartz indexes `docs/index.md` for search. The build uses the homepage for `/`, the [feature directory](../docs/documentation.md) for `/documentation` and the [design overview](../docs/design.md) for `/design`. The production URL `/docs` redirects to `/documentation`. Old design bookmarks still resolve to the same sections. Links between chapters use the Quartz router. A link back to the homepage loads a fresh document so the scripts and styles are independent.
 
 ## Documentation
 
@@ -14,9 +14,15 @@ Quartz indexes `docs/index.md` for search. The build replaces the rendered root 
 - `docs.inline.ts` wires up keyboard, theme and navigation controls per chapter. The fireflies respond to a click or keyboard activation. Reduced-motion mode shows them without animation. `prepare-quartz.mjs` uses the local Mermaid bundle and cancels work for chapters the reader has left.
 - `version-docs.mjs` gives the stylesheet, scripts and explorer sprite one revision based on the built assets and the shell template. `prepare-quartz.mjs` keeps the stylesheet during chapter navigation within that revision. Crossing revisions loads the destination as a new document. Keep explicit dimensions on the SVGs so a phone never sizes an icon to the full drawer width while loading styles.
 
-Each build runs `node site/check.mjs` against the output. It checks local assets, page and section links, the chapter list, current-page highlighting, command tabs, search entries and release metadata. See [release instructions](../README.md#read-and-publish-the-design) for deployment.
+Each build runs `node site/check.mjs` against the output. It checks local assets, page and section links, the chapter list, current-page highlighting, command tabs, search entries, release metadata and every command synopsis in `docs/cli.md` against the CLI's help text. See [release instructions](../README.md#read-and-publish-the-design) for deployment.
 
-To test the phone drawer across a deployment, start the preview and run these commands in a second terminal. The optional check uses WebKit and also tests a page with its stylesheet blocked.
+To run both quickstarts against an installed CLI, use the following command from the repository root. It requires Python 3.9+, Bash, curl, Go and Node.js with npm. It uses temporary directories and free loopback ports. It checks the installation snippets without changing your installation, then exercises the documented commands, file replacements, hot reload, validation, MCP calls, builds and domain boundary checks.
+
+```sh
+python3 tests/docs/quickstarts.py --cli "$(command -v groot)"
+```
+
+To test the phone drawer across a deployment, start the preview and run these commands in a second terminal. The optional check uses WebKit and checks both quickstarts' copy buttons against the Markdown, mobile search, old bookmarks and a page with its stylesheet blocked.
 
 ```sh
 npm install --prefix site --no-save --package-lock=false playwright@1.63.0

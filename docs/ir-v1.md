@@ -1,5 +1,5 @@
 ---
-title: "11 · Provider IR 1.0"
+title: "Provider IR 1.0"
 ---
 
 # Groot IR 1.0

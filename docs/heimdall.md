@@ -1,5 +1,5 @@
 ---
-title: "08a · Heimdall access"
+title: "Heimdall access"
 ---
 
 # Protect a service with Heimdall

@@ -1,5 +1,5 @@
 ---
-title: "C · MCP and routing study"
+title: "MCP and routing study"
 ---
 
 # Books with the official Go MCP SDK
@@ -107,4 +107,4 @@ The CLI must reject duplicate names before executing registrations. Inspecting t
 
 ---
 
-[Design overview](documentation.md) · [Previous chapter](huma-experience.md) · [Next chapter](developer-api.md)
+[Design overview](design.md) · [Current guides](documentation.md)

@@ -1,5 +1,5 @@
 ---
-title: "09 · PostgreSQL and recovery"
+title: "PostgreSQL and recovery"
 ---
 
 # Give a service durable storage

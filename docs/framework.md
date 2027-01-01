@@ -1,5 +1,5 @@
 ---
-title: "E · Early workflow proposal"
+title: "Early workflow proposal"
 ---
 
 # Building a service with Groot
@@ -166,4 +166,4 @@ A typed config can be an injector input. The runtime reads values and passes the
 
 ---
 
-[Design overview](documentation.md) · [Next chapter](architecture.md)
+[Design overview](design.md) · [Current guides](documentation.md)

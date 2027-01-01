@@ -1,5 +1,5 @@
 ---
-title: "D · Books Preview in Go and Effect"
+title: "Books tutorial"
 ---
 
 # Books Preview from end to end
@@ -30,7 +30,9 @@ groot new books-go --lang go --template books
 groot new books-ts --lang typescript --template books
 ```
 
-Groot installs the project dependencies, pins the runtime under `.groot/runtime` and prepares the wiring and contracts. Each project has one `groot.yaml` containing settings and its plan. Commit `.groot/state.json` with the generated source. `groot clean` removes [disposable files](quickstart.md#project-files-and-cleanup) in `.groot/tmp/`. You can move a project outside the Groot checkout. Keep its pinned runtime and lockfiles in version control.
+Groot installs the project dependencies, pins the runtime and prepares the wiring and contracts. You can run both services with the released CLI. If you see separate manifests, keep them together until you [migrate the project](quickstart.md#upgrade-an-existing-project).
+
+With the [development CLI](quickstart.md#using-go), each project has one `groot.yaml` containing settings and its plan. Commit `.groot/state.json` with the generated source. `groot clean` removes [disposable files](quickstart.md#project-files-and-cleanup) in `.groot/tmp/`. You can move a project outside the Groot checkout. Keep its pinned runtime and lockfiles in version control.
 
 Start the Go app in one terminal.
 
@@ -263,4 +265,4 @@ Move `dist/app` out of the checkout. Run `./service` for Go or `node index.js` f
 
 The [original design sketch](https://github.com/techsavvyash/groot/blob/4bbb1bb/docs/books-preview.md) records the earlier proposal. The current developer path is exercised by the [Books acceptance suite](https://github.com/techsavvyash/groot/tree/main/tests/books).
 
-[Design overview](documentation.md) · [Architecture](architecture.md) · [Generation and delivery](generation.md)
+[Design overview](design.md) · [Architecture](architecture.md) · [Generation and delivery](generation.md)

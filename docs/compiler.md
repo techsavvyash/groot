@@ -1,5 +1,5 @@
 ---
-title: "10 · Compiler design"
+title: "Compiler design"
 ---
 
 # What the compiler knows

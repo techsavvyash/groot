@@ -1,12 +1,16 @@
 ---
-title: "01 · Quickstart"
+title: "Install and try Books"
 ---
 
-# Scaffold a microservice
+# Install Groot and try Books
+
+Get a working invoice preview from one HTTP request. The Books template includes the business rule, HTTP routes, MCP tools and an in-memory catalog. **No database or framework checkout is needed.**
+
+Prefer an empty project? After installation, follow the [Go quickstart](quickstart-go.md) or [Effect TypeScript quickstart](quickstart-typescript.md).
 
 ## Install Groot
 
-Choose one of the following commands. Both install a single executable with the same starters and runtime sources. You can run either command outside a Groot checkout.
+Choose **one** installation method. The release works for the preview and the first shipping service. For the [version 2 project layout](#project-files-and-cleanup), `groot clean`, migration and build-time provider selection, use the [development CLI](#using-go).
 
 ### Using curl
 
@@ -44,105 +48,62 @@ groot templates
 
 Use Go 1.25+ for Go services or Node.js 22.19+ and npm for Effect TypeScript. The TypeScript tools are prepared with npm on first use and cached per toolkit revision. Go projects can run without Node.js. With the curl install, TypeScript projects can run without Go. For the optional [Heimdall example](heimdall.md), use Node.js 24+.
 
-On Apple silicon, use a native `linux/arm64` container for Docker. We saw intermittent startup failures when forcing a Linux x86-64 binary through emulation. The Go project tracks [similar failures under Docker on ARM Macs](https://github.com/golang/go/issues/76985).
-
-If you already know the required ports, adapters, HTTP routes and MCP tools, [create a service from a reviewed groot.yaml](planning.md). The walkthrough below shows how to add them individually.
-
-## Upgrade the CLI
-
-Run this from any directory on macOS or Linux (arm64 or x86-64), whether you used curl, `go install`, a GitHub download or the source installer.
-
-```sh
-groot upgrade
-```
-
-To preview the update, run `groot upgrade --check`. It fetches the [release metadata](https://groot.techsavvyash.dev/cli/latest.json) and shows your version, the latest stable version and the resolved executable path. `--dry-run` is an alias for `--check`. For scripts, use `groot upgrade --check --json` and read `status` (`available`, `current` or `ahead`). After a successful update, `groot upgrade --json` reports `upgraded` with the previous and current versions.
-
-Groot downloads the standalone binary, checks its SHA-256 and runs its version command before replacing the executable. You need write access to the installation directory and ownership of the executable. Symlinks keep pointing at the same path. If you have several installations, run each by its full path. A current or newer version stays in place.
-
-Upgrading a Go or source build switches that executable to the standalone release. The upgrade needs no Go, Node.js or Git installation. Any older `lib/groot` source trees remain on disk. Each service keeps its own runtime until you [update it separately](#upgrade-a-pinned-runtime).
-
-**Coming from v0.1.0?** That version predates the command. Repeat the [curl or Go installation](#install-groot) once, using the same installation directory. For a manually downloaded v0.1.0 release named `groot`, set `GROOT_INSTALL_DIR` to its directory when running the installer. For an older source build, rerun the source installer from an updated checkout. Confirm the active copy with `command -v groot` and `groot version`.
-
 ## Run a complete example
 
-To start with typed endpoints, a working business rule and tests, choose a [Books Preview](books-preview.md) starter. Both use an in-memory catalog until you select PostgreSQL.
+From a directory where you keep projects, choose **one** starter. Both create a folder named `books`. Use a different name for a second copy.
+
+### Go
 
 ```sh
-groot templates
-groot new books-go --template books --lang go
-groot new books-ts --template books --lang typescript
-```
-
-From either directory, run `groot dev`. To serve both at once, use `GROOT_ADDR=127.0.0.1:8081 groot dev` for the second service. The walkthrough includes the same pricing change in each project and a comparison client for both transports.
-
-## Choose a language
-
-Run **one** of these commands from outside the Groot workspace. The default is Go.
-
-```sh
-groot new shipping --lang go
-# or
-groot new shipping --lang typescript
-```
-
-On Linux and macOS, a normal pinned install prepares the service in a private directory. It runs native setup, verifies the runtime and publishes the completed directory only if the name is still available. A failed Go or npm setup leaves the name available for a retry. A project using an unpinned local framework is created directly.
-
-The new `README.md` and `AGENTS.md` describe the module layout, generator previews, wiring and native checks for your chosen language. Commit both with the project.
-
-## Add the first capability
-
-```sh
-cd shipping
-groot generate service shipping/quote
-groot generate http shipping/quote
-groot generate mcp shipping/quote
-groot inspect --json
+groot new books --template books --lang go
+cd books
 groot dev
 ```
 
-Inspection reads the module's declarations and prints [IR 1.0](ir-v1.md). Use `groot inspect --full --json` for [IR 2.0](ir-v2.md). To preview the same feature before writing files, use [generation plans](planning.md). The development command starts the application on `127.0.0.1:8080`. Set `GROOT_ADDR` to choose another loopback address. Leave `groot dev` running while editing the service. It keeps the previous revision active until the new build responds successfully on `/readyz`, including checks for declared dependencies.
-
-In a second terminal, check health, the contract and a request.
+### Effect TypeScript
 
 ```sh
-curl -fsS http://127.0.0.1:8080/healthz
-curl -fsS http://127.0.0.1:8080/openapi.json
-curl -fsS http://127.0.0.1:8080/v1/shipping/quote \
-  -H 'Content-Type: application/json' -d '{"value":"parcel"}'
+groot new books --template books --lang typescript
+cd books
+groot dev
 ```
 
-The last command returns `{"result":"parcel"}`. Connect a Streamable HTTP MCP client to `http://127.0.0.1:8080/mcp` and call `shipping_quote` with the same input. Both transports share the service. Replace the echo in the application file below.
+Wait for the service to start. Leave the first terminal open and send a request from **a second terminal**.
 
-| | Go | TypeScript |
-| --- | --- | --- |
-| Business logic | `internal/shipping/app/quote.go` | `src/modules/shipping/app/quote.ts` |
-| Composition | Explicit providers and Wire | Effect Context and Layers |
-| Before checking a changed graph | `groot wire` | `groot wire` |
-| Check and build | `groot check` then `groot build` | `groot check` then `groot build` |
-| Run from `dist/app` | `./service` | `node index.js` |
+```sh
+curl -fsS http://127.0.0.1:8080/v1/invoices/preview \
+  -H 'Content-Type: application/json' \
+  -d '{"quantity":12,"unit_price_paise":10000}'
+```
 
-See [Generate a feature and ship it](generation.md) for split declarations, grouped controllers, standalone handlers and a portable build under `dist/app`.
+```json
+{"subtotal_paise":120000,"discount_paise":6000,"total_paise":114000}
+```
+
+Twelve items at ₹100 each qualify for a 5% discount. The result is ₹1,140. The API uses integer paise. Try `"quantity":1` and expect a zero discount. The request previews a price without issuing an invoice.
+
+If port 8080 is busy, use `GROOT_ADDR=127.0.0.1:8081 groot dev` and change the port in the request. Stop the server with **Ctrl+C**.
+
+## Choose a language
+
+| What you want to try | Where to start |
+| --- | --- |
+| Create a service in Go | [Go quickstart](quickstart-go.md) |
+| Create a service in Effect TypeScript | [TypeScript quickstart](quickstart-typescript.md) |
+| Edit the discount and call an MCP tool | [Books tutorial](books-preview.md) |
+| Describe a project before creating files | [Plan from YAML](planning.md) |
+
+## Add the first capability
+
+The [service guide](services.md) generates a private operation. Attach [HTTP](http.md) or [MCP](mcp.md) independently. See [project structure](project-layout.md) for editable files and generated output.
 
 ## Change a rule while serving traffic
 
-In the service implementation, replace the echo with a string prefix. For Go, return `"quoted-" + value, ctx.Err()`. For TypeScript, return `Effect.succeed("quoted-" + value)` inside the operation. Repeat the request and look for `quoted-parcel`. Update the service tests when changing the rule.
-
-The development server prepares a candidate separately and keeps the current address stable. A compile error or startup failure leaves the last healthy service running. Correct the source and save again. The [developer reload test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/dev.py) exercises both failures, recovery and shutdown on Unix. Go MCP stdio runs as a single process without HTTP proxying.
-
-Run `groot wire` before committing changed declarations. The development server uses a temporary build, so a working dev server alone does not mean the tracked generated files are current. Commit `.groot/state.json` with the generated files. Groot checks their hashes before replacing them and reports conflicting edits.
-
-If a web client runs on another origin, [configure CORS and host middleware](hosting.md#use-a-separate-browser-origin) in the application bootstrap. [Per-route limits](hosting.md#set-limits-per-route) let attachment uploads use a larger budget. To plan future work in an existing PostgreSQL transaction, [schedule the first outbox delivery](migrations.md#schedule-a-reminder).
+Keep `groot dev` running and edit the application service. The host switches after the new revision passes readiness. [Development mode](development.md) explains how to tell which version is responding.
 
 ## Configuration and tests
 
-`groot.yaml` records project preferences and the optional [generation plan](planning.md). `config/default.yaml` holds shared deployment defaults. Keep `config/local.yaml` private. Add [typed keys](configuration.md) in the module, then run these from the service root.
-
-```sh
-groot config sync
-groot config validate --env test
-groot test
-```
+Start with [typed configuration](configuration.md) for settings and [testing](testing.md) for business rules, route contracts and provider selection.
 
 ## Project files and cleanup
 
@@ -194,6 +155,22 @@ Commit `groot.yaml`, `.groot/state.json`, `.groot/runtime/` and your language lo
 
 The [installation test](https://github.com/techsavvyash/groot/blob/main/tests/delivery/install.py) moves the installed toolkit, makes the original checkout unavailable, and rebuilds both applications from their Git-tracked files. For a basic starter, pass `--framework /absolute/path/to/groot` to `groot new` or set `GROOT_FRAMEWORK` to keep a dependency on that checkout. Add `--pin-runtime` to vendor the local runtime. The [Books template](books-preview.md) always vendors the selected runtime, including when you choose a local framework. Unset the variable to use the installed toolkit by default.
 
+## Upgrade the CLI
+
+Run this from any directory on macOS or Linux (arm64 or x86-64), whether you used curl, `go install`, a GitHub download or the source installer.
+
+```sh
+groot upgrade
+```
+
+To preview the update, run `groot upgrade --check`. It fetches the [release metadata](https://groot.techsavvyash.dev/cli/latest.json) and shows your version, the latest stable version and the resolved executable path. `--dry-run` is an alias for `--check`. For scripts, use `groot upgrade --check --json` and read `status` (`available`, `current` or `ahead`). After a successful update, `groot upgrade --json` reports `upgraded` with the previous and current versions.
+
+Groot downloads the standalone binary, checks its SHA-256 and runs its version command before replacing the executable. You need write access to the installation directory and ownership of the executable. Symlinks keep pointing at the same path. If you have several installations, run each by its full path. A current or newer version stays in place.
+
+Upgrading a Go or source build switches that executable to the standalone release. The upgrade needs no Go, Node.js or Git installation. Any older `lib/groot` source trees remain on disk. Each service keeps its own runtime until you [update it separately](#upgrade-a-pinned-runtime).
+
+**Coming from v0.1.0?** That version predates the command. Repeat the [curl or Go installation](#install-groot) once, using the same installation directory. For a manually downloaded v0.1.0 release named `groot`, set `GROOT_INSTALL_DIR` to its directory when running the installer. For an older source build, rerun the source installer from an updated checkout. Confirm the active copy with `command -v groot` and `groot version`.
+
 ## Upgrade a pinned runtime
 
 Keep the last tested source revision, including the runtime manifest and lockfiles, in version control. Run `groot upgrade` for the latest CLI or install a specific tag. Upgrading the CLI leaves the service’s pinned runtime alone. From the service directory, review and apply the runtime update separately.
@@ -212,6 +189,4 @@ Run `groot check`, `groot test`, `groot build` and `groot doctor`. Review the co
 
 ## What the CLI verifies
 
-Go checks active production imports, static registrations and Wire drift. TypeScript checks provider declarations, the application bootstrap, port capabilities and native types. The introductory quote takes a string. For a typed operation, use [a handler with an explicit port](generation.md) and review the derived public fields. Edit native declarations and run `groot wire` to refresh the composition.
-
-This introductory service uses no authentication or durable storage. Keep it on loopback. Separate [provider selection](providers.md) from data migration.
+Run `groot check` before committing and `groot doctor` after packaging. See the [command reference](cli.md) for the difference and [troubleshooting](troubleshooting.md) for recovery steps.

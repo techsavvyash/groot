@@ -1,5 +1,5 @@
 ---
-title: "14 · Verification"
+title: "Verification"
 ---
 
 # What is ready to use?
@@ -77,6 +77,14 @@ GROOT_VERIFY_POSTGRES=1 ./scripts/verify.sh --published "$(git rev-parse HEAD)"
 ```
 
 The published check fetches a fresh GitHub clone, verifies the selected revision is on `main`, runs the native and integration suites and installs two revisions to test runtime upgrades and rollback. Use `./scripts/verify.sh --clean` to check a local working copy. A local run can skip database tests if server binaries are missing. Setting `GROOT_VERIFY_POSTGRES=1` makes missing server tools an error.
+
+### Verify the tutorials
+
+With Groot on your PATH, run this from the repository root to test the [Go](quickstart-go.md) and [TypeScript](quickstart-typescript.md) quickstarts. It creates temporary projects and runs the instructions from the published Markdown. It leaves your installed binary untouched.
+
+```sh
+python3 tests/docs/quickstarts.py --cli "$(command -v groot)"
+```
 
 ## Check a protected service
 

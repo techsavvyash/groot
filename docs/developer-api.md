@@ -1,5 +1,5 @@
 ---
-title: "G · Shipping alternative"
+title: "Shipping alternative"
 ---
 
 # Earlier design alternative — Shipping
@@ -256,4 +256,4 @@ The first decision to settle is the controller authoring style. The same service
 
 ---
 
-[Design overview](documentation.md) · [Previous chapter](mcp-experience.md)
+[Design overview](design.md) · [Current guides](documentation.md)

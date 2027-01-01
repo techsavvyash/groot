@@ -4,11 +4,14 @@ import type { QuartzComponent, QuartzComponentProps } from "./quartz/components/
 import interactions from "./docs.inline"
 
 const groups = [
-  ["Get started", "documentation", "quickstart", "generation", "planning"],
-  ["Build a service", "architecture", "providers", "configuration", "contracts", "hosting", "heimdall", "migrations"],
-  ["Compiler & tooling", "compiler", "ir-v1", "ir-v2", "queries", "implementation"],
-  ["Studies & examples", "wire-experience", "huma-experience", "mcp-experience", "books-preview"],
-  ["Earlier proposals", "framework", "wiring", "developer-api"],
+  ["Get started", "documentation", "quickstart", "quickstart-go", "quickstart-typescript", "project-layout", "books-preview"],
+  ["Essentials", "services", "domain", "ports", "modules", "providers", "configuration"],
+  ["HTTP & MCP", "http", "controllers", "mcp", "validation", "errors", "openapi"],
+  ["Storage", "adapters", "provider-switching", "migrations", "transactions", "outbox"],
+  ["Hosting & access", "development", "middleware", "hosting", "heimdall", "telemetry"],
+  ["Tools & delivery", "generation", "planning", "testing", "build", "queries"],
+  ["Reference", "cli", "troubleshooting", "contracts", "compiler", "ir-v1", "ir-v2"],
+  ["Design & research", "design", "architecture", "implementation", "wire-experience", "huma-experience", "mcp-experience", "framework", "wiring", "developer-api"],
 ]
 
 function chapters({ allFiles, fileData }: QuartzComponentProps) {

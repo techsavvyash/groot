@@ -1,5 +1,5 @@
 ---
-title: "04 · Architecture"
+title: "Hexagonal architecture"
 ---
 
 # Architecture and reliability
@@ -264,4 +264,4 @@ Version public Go packages separately from service contracts. Start with an expe
 
 ---
 
-[Design overview](documentation.md) · [Previous chapter](framework.md) · [Next chapter](books-preview.md)
+[Design overview](design.md) · [Current guides](documentation.md)
